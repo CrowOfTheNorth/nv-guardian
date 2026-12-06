@@ -38,6 +38,7 @@ def load(name):
     ("held-20-days", TRAY_UPDATE),
     ("reboot-pending", TRAY_REBOOT),
     ("offline", TRAY_WARNING),
+    ("cant-verify", TRAY_WARNING),
     ("update-fails", TRAY_UPDATE),
     ("setup-incomplete", TRAY_WARNING),
 ])

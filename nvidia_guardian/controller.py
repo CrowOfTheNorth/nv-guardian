@@ -41,6 +41,7 @@ from nvidia_guardian.constants import (
     CHECK_BUSY_TEXT,
     EXIT_BUSY,
     EXIT_UNAVAILABLE,
+    EXIT_UNVERIFIED,
     EXIT_UPDATE_AVAILABLE,
     NOTHING_CHANGED_TEXT,
     PKEXEC_CANCELLED_EXITS,
@@ -59,6 +60,7 @@ from nvidia_guardian.settings import (
     set_autostart,
 )
 from nvidia_guardian.snapshot import (
+    CANT_VERIFY,
     CHECK_FAILED,
     Snapshot,
     TrayState,
@@ -385,6 +387,8 @@ class AppController(QObject):
         av = self.snapshot.available if self.snapshot else None
         if av is None:
             return ""
+        if av.unverified:
+            return CANT_VERIFY
         if av.error:
             return CHECK_FAILED
         return f"Last checked {friendly_time(av.checked_at)}." if av.checked_at else ""
@@ -438,7 +442,7 @@ class AppController(QObject):
             return True
         av = self.snapshot.available if self.snapshot else None
         if av is None or not av.has_update:
-            self.update_window.show_no_update(self._last_check_note())
+            self._show_no_update()
             return False
         self.notifications.close()
         self.update_window.open(av, self.snapshot.status, self.gpu,
@@ -455,7 +459,14 @@ class AppController(QObject):
             page.open(av, self.snapshot.status, self.gpu, self.settings.default_snooze_days,
                       present=False)
         else:
-            page.show_no_update(self._last_check_note(), present=False)
+            self._show_no_update(present=False)
+
+    def _show_no_update(self, present: bool = True) -> None:
+        av = self.snapshot.available if self.snapshot else None
+        unverified = av is not None and av.unverified
+        self.update_window.show_no_update(
+            self._last_check_note(), present=present, unverified=unverified,
+            details=(av.error or "") if unverified else "")
 
     def snooze_update(self, days: int) -> None:
         key = self._update_key()
@@ -925,6 +936,9 @@ class AppController(QObject):
             elif code == EXIT_BUSY:
                 self._manual_check = ""
                 self.message.emit(APP_NAME, CHECK_BUSY_TEXT)
+            elif code == EXIT_UNVERIFIED:
+                # The tray and the Driver update page say so; no popup.
+                self._manual_check = ""
             elif code not in CHECK_OK_EXITS:
                 self._manual_check = ""
                 log.warning("check-update exited %s", code)

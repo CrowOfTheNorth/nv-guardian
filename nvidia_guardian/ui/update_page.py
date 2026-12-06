@@ -81,6 +81,7 @@ END_CANCELLED = "cancelled"
 END_FAILED = "failed"
 
 NO_UPDATE_TITLE = "No driver update available"
+UNVERIFIED_TITLE = "New drivers can't be verified"
 NOTES_LINK_TEXT = "View NVIDIA's release notes"
 NOTES_UNAVAILABLE = "Release notes unavailable."
 GITHUB_RELEASE_PAGE = "https://github.com/NVIDIA/open-gpu-kernel-modules/releases/tag/{version}"
@@ -204,6 +205,7 @@ class UpdatePage(QObject):
         self.end_state: str | None = None
         self.has_update = False
         self.checking = False
+        self._check_details = ""
         self._build()
         if host is not None:
             host.add_page(PAGE_UPDATE, self.widget)
@@ -230,15 +232,21 @@ class UpdatePage(QObject):
         self.present()
         log.info("update page opened: %s", self.header_label.text())
 
-    def show_no_update(self, note: str = "", present: bool = True) -> None:
-        """No update to offer: say so, with the last check and a check button."""
+    def show_no_update(self, note: str = "", present: bool = True, unverified: bool = False,
+                       details: str = "") -> None:
+        """No update to offer: say so, with the last check and a check button.
+        ``unverified``: there may be one, but it couldn't be confirmed as genuine.
+        ``details`` goes under "Show details", which stays folded."""
         if self.running:
             if present:
                 self.present()
             return
         self.has_update = False
         self.end_state = None
-        self.header_label.setText(NO_UPDATE_TITLE)
+        self.header_label.setText(UNVERIFIED_TITLE if unverified else NO_UPDATE_TITLE)
+        if details != self._check_details:  # leave an update's own output alone
+            self._check_details = details
+            self.output_view.setPlainText(details)
         self.builds_label.setVisible(False)
         self.subtitle_label.setText(note)
         self.subtitle_label.setVisible(bool(note))
@@ -281,6 +289,7 @@ class UpdatePage(QObject):
         self.running = True
         self.end_state = None
         self._progress_box.reset()
+        self._check_details = ""
         self.output_view.clear()
         self._progress_box.setVisible(True)
         self.result_label.setVisible(False)
@@ -385,6 +394,7 @@ class UpdatePage(QObject):
         self._set_buttons(update=True, choices=True)
         index = self.snooze_combo.findData(snooze_days)
         self.snooze_combo.setCurrentIndex(max(0, index))
+        self._check_details = ""
         self.output_view.clear()
         self.set_details_visible(False)
         if av.available_driver and av.available_driver != self._version:

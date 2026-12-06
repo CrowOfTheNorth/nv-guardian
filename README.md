@@ -16,7 +16,7 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 | Phase | State |
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
-| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.4) |
+| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.5) |
 | 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup assistant | **Done** |
 | 4A. Settings applied at once, daily check, restore, logs, diagnostics, tray-only starts | **Done** |
@@ -208,6 +208,7 @@ tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 | `held-20-days` | Same, plus the security sentence |
 | `reboot-pending` | Reboot badge |
 | `offline` | Warning; "Check for updates" fails politely |
+| `cant-verify` | New drivers can't be confirmed as genuine: tray warning and Driver update page, no popup |
 | `update-fails` | Update stops at step 4, log opens, Update now can retry |
 | `setup-incomplete` | Warning; Game compatibility shows two ✘ items; Setup opens at the startup settings |
 | `setup-fresh` | RPM Fusion driver: walk the whole switch, from "What will happen" to the final screen (see below) |
@@ -567,6 +568,13 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   After "isn't available right now", NV Guardian turns on its autostart (during
   setup), looks again every 3 hours with `can-install` (no password) and sends
   one notification when the driver can be installed.
+- **Can't verify:** if an update check can't confirm that the driver image is
+  genuine (Universal Blue may have changed its key), the tray and the Driver
+  update page say so and that NV Guardian may need an update. No popup; the
+  reason is under "Show details". Nothing is offered until a check succeeds.
+- **negativo17's key:** dnf imports it to check one package. signed-nvidia removes
+  it again after each install or update, and on uninstall, but only if it
+  wasn't there before. Its repo cache goes too.
 - **No cosign dependency:** Fedora 45 doesn't package it. `skopeo` checks the
   same signature against Universal Blue's key and is required by the RPM.
 - **TEST_NO_GPU=1** (in `/etc/signed-nvidia.conf`) lets setup run in a VM:

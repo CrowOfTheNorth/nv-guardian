@@ -67,6 +67,8 @@ class AvailableInfo:
     # Can Fedora supply the exact kernel the new driver needs? None: unknown.
     kernel_available: bool | None = None
     note: str | None = None
+    # The check couldn't confirm that the new driver is genuine (``error`` says why).
+    unverified: bool = False
     error: str | None = None
 
     @classmethod
@@ -84,6 +86,7 @@ class AvailableInfo:
             flatpak_runtime_available=_bool(d, "flatpak_runtime_available"),
             kernel_available=_bool(d, "kernel_available"),
             note=_str(d, "note"),
+            unverified=_bool(d, "unverified") is True,
             error=_str(d, "error"),
         )
 
@@ -91,7 +94,7 @@ class AvailableInfo:
     def has_update(self) -> bool:
         """Only a real, complete update counts (never guessed)."""
         return bool(self.update_available and self.available_driver and self.available_kernel
-                    and self.kernel_available is not False)
+                    and self.kernel_available is not False and not self.unverified)
 
     @property
     def update_key(self) -> tuple[str, str] | None:

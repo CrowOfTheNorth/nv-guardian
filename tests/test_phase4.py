@@ -150,6 +150,7 @@ def test_home_status_line():
     ("update-available", "⚠ Ready for anti-cheat games · Driver update available"),
     ("reboot-pending", "⚠ Ready for anti-cheat games · Restart to finish the driver update"),
     ("offline", "⚠ Ready for anti-cheat games · Couldn't check for updates"),
+    ("cant-verify", "⚠ Ready for anti-cheat games · Couldn't confirm new drivers are genuine"),
 ])
 def test_home_summary_at_the_top(qapp, app_env, name, line):
     ctl, *_ = app_env(name)

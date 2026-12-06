@@ -28,6 +28,7 @@ from nvidia_guardian.constants import HELD_WARNING_DAYS
 from nvidia_guardian.driver_info import detect
 from nvidia_guardian.models import DriverVersionInfo
 from nvidia_guardian.snapshot import (
+    CANT_VERIFY,
     CHECK_FAILED,
     NO_STATUS,
     Snapshot,
@@ -224,8 +225,8 @@ class HomePage(QWidget):
             self.updates_label.setText("NV Guardian hasn't checked for driver updates yet.")
         else:
             line = f"Last update check: {friendly_time(av.checked_at)}"
-            if av.error:
-                line += f"\n{CHECK_FAILED}"
+            if av.error or av.unverified:
+                line += f"\n{CANT_VERIFY if av.unverified else CHECK_FAILED}"
                 if av.last_success_at:
                     line += f" (last successful check: {friendly_time(av.last_success_at)})"
             if av.update_available is False:

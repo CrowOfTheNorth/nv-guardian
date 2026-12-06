@@ -100,6 +100,8 @@ NO_STATUS = "Couldn't read the driver status."
 NO_CHECK = "Couldn't run the readiness check."
 KEY_NOT_ENROLLED = "The Universal Blue security key isn't installed yet."
 CHECK_FAILED = "Couldn't check for driver updates. NV Guardian will try again later."
+CANT_VERIFY = ("NV Guardian couldn't confirm that new drivers are genuine. NV Guardian itself may "
+               "need an update.")
 
 
 def setup_problems(snap: Snapshot) -> list[str]:
@@ -143,10 +145,10 @@ def derive_tray_state(snap: Snapshot, *, busy: bool = False, checking: bool = Fa
     if av is None:
         return TrayState(TRAY_WARNING, "NV Guardian hasn't checked for driver updates yet.",
                          ["Use “Check for updates”."])
-    if av.error:
+    if av.error or av.unverified:
         details = ([f"Last successful check: {friendly_time(av.last_success_at)}"]
                    if av.last_success_at else [])
-        return TrayState(TRAY_WARNING, CHECK_FAILED, details)
+        return TrayState(TRAY_WARNING, CANT_VERIFY if av.unverified else CHECK_FAILED, details)
 
     details = []
     if st is not None and st.loaded_driver:
@@ -231,6 +233,8 @@ def home_status_line(snap: Snapshot, *, skipped: bool = False) -> tuple[str, str
         driver = "Driver update available"
     elif av is None:
         driver = "Not checked for updates yet"
+    elif av.unverified:
+        driver = "Couldn't confirm new drivers are genuine"
     elif av.error:
         driver = "Couldn't check for updates"
     elif av.has_update:

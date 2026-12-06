@@ -237,6 +237,43 @@ def test_check_now_offline(qapp, app_env):
     assert messages[0] == "Couldn't check for driver updates. NV Guardian will try again later."
 
 
+def test_cant_verify_new_drivers(qapp, app_env):
+    """Tray state and Driver update page, never a popup; the reason only in the details."""
+    from nvidia_guardian.snapshot import CANT_VERIFY, CHECK_FAILED
+
+    ctl, tray, notes, page, messages, d = app_env("cant-verify")
+    assert tray.state.kind == TRAY_WARNING and tray.state.title == CANT_VERIFY
+    assert ctl.open_update_window() is False
+    for _ in range(3):  # at the start, after a manual check, after another one
+        assert page.header_label.text() == "New drivers can't be verified"
+        assert page.subtitle_label.text() == CANT_VERIFY
+        assert "signature verification failed" in page.output_text() and not page.details_visible()
+        assert "signature" not in tray.tooltip()
+        assert CANT_VERIFY in ctl.home.updates_label.text()
+        assert CHECK_FAILED not in ctl.home.updates_label.text()
+        assert not page.check_button.isHidden() and page.update_button.isHidden()
+        loaded = []
+        ctl.snapshot_changed.connect(loaded.append)
+        assert ctl.check_now() and wait_until(qapp, lambda: loaded and not ctl.busy())
+    assert messages == [] and notes.shown == []
+    # Verified again: all of it goes away.
+    av = json.loads((d / "available.json").read_text())
+    av.update(unverified=False, error=None, update_available=False)
+    (d / "available.json").write_text(json.dumps(av))
+    ctl.refresh()
+    assert wait_until(qapp, lambda: tray.state.kind == TRAY_OK)
+    assert page.header_label.text() == "No driver update available" and page.output_text() == ""
+
+
+def test_unverified_update_is_never_offered(qapp, app_env):
+    from nvidia_guardian.models import AvailableInfo
+
+    av = AvailableInfo(update_available=True, available_driver="1", available_kernel="2")
+    assert av.has_update
+    av.unverified = True
+    assert not av.has_update and av.update_key is None
+
+
 def test_reboot_pending(qapp, app_env):
     ctl, tray, notes, window, *_ = app_env("reboot-pending")
     assert tray.state.kind == TRAY_REBOOT and notes.shown == []
@@ -450,7 +487,8 @@ def visible_page_texts(main):
 
 
 @pytest.mark.parametrize("name", ["up-to-date", "update-available", "held-20-days", "reboot-pending",
-                                  "offline", "update-fails", "setup-incomplete"])
+                                  "offline", "cant-verify", "update-fails",
+                                  "setup-incomplete"])
 def test_no_internal_names_on_normal_screens(qapp, app_env, name):
     from nvidia_guardian.ui.main_window import PAGES
 

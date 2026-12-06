@@ -7,13 +7,13 @@
 # nvidia_guardian.__version__ is 0.2.0.dev0; RPM spells a pre-release ~dev0.
 %global pyversion 0.2.0.dev0
 # signed-nvidia is its own source repo, built into this package.
-%global sn_version 0.4.4
+%global sn_version 0.4.5
 %global app_id nvidia-guardian
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        5%{?dist}
+Release:        6%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -198,6 +198,11 @@ fi
 %{_presetdir}/80-signed-nvidia.preset
 
 %changelog
+* Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-6
+- Remove negativo17's signing key (only if it wasn't there before) and our repo
+  cache after each install or update, and on uninstall.
+- Say so when an update check can't confirm that new drivers are genuine.
+
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-5
 - Show "Checking for updates…" while a check runs.
 - Installing or updating waits for a running check instead of failing.

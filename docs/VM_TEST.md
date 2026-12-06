@@ -26,7 +26,7 @@ make rpm                          # from the last commit of both repos
 ls dist/*.noarch.rpm
 ```
 
-You should get one file, `nv-guardian-0.2.0~dev0-5.fc45.noarch.rpm`; signed-nvidia
+You should get one file, `nv-guardian-0.2.0~dev0-6.fc45.noarch.rpm`; signed-nvidia
 is inside it. Without mock, `make rpm-local` builds the same file with this
 machine's rpmbuild.
 
@@ -153,6 +153,8 @@ Check:
 mokutil --list-enrolled | grep -i -A2 'universal\|ublue'   # the key is listed
 cat /proc/cmdline                                          # the anti-cheat arguments are there
 uname -r                                                   # the driver's kernel
+rpm -qa gpg-pubkey --qf '%{SUMMARY}\n' | grep -i negativo   # expect: nothing
+ls /var/cache/libdnf5 | grep signed-nvidia                 # expect: nothing
 grep -c 'signed-nvidia managed block' /etc/dnf/dnf.conf    # expect: 2 (the hold)
 sudo dnf remove nv-guardian                                # expect: refused (protected)
 ```
