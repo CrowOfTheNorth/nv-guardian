@@ -318,6 +318,71 @@ sn "$T/noisy-status.sh" status --json
 expect "status --json: stdout starts with '{'" test "${OUT:0:1}" = "{"
 
 # ---------------------------------------------------------------------------
+echo "# adopt"
+cat > "$T/adopt.sh" <<'EOF'
+source "$SN_T/common.sh"
+OLD_TOOL_OVERRIDE="$SN_T/override.repo"
+installed_kmod_info() { INST_DRIVER=620.85.02 INST_KERNEL=7.3.6-300.fc45.x86_64 INST_SIGNER="${SN_INST_SIGNER-ublue kernel}"; }
+module_signer() { echo "${SN_RUN_SIGNER-ublue kernel}"; }
+collect_mok_facts() { UB_ENROLLED=${SN_UB_ENROLLED-1}; }
+unit_state() { if [[ $1 == "$CHECK_TIMER" ]]; then cat "$SN_T/timer_state"; else echo enabled; fi; }
+systemctl() {
+  echo "systemctl $*" >> "$SN_T/systemctl_calls"
+  if [[ $1 == list-unit-files ]]; then [[ -e $SN_T/old_timer ]] && echo "$2 enabled"; return 0; fi
+  return 0
+}
+EOF
+adopt_reset() {
+  rm -rf "${T:?}/state" "${T:?}/systemctl_calls" "${T:?}/override.repo" "${T:?}/old_timer"
+  printf '[main]\ngpgcheck=True\n' > "$T/dnf.conf"
+  echo "${1:-disabled}" > "$T/timer_state"
+}
+calls() { cat "$T/systemctl_calls" 2>/dev/null || true; }
+
+adopt_reset disabled; echo "[x]" > "$T/override.repo"; touch "$T/old_timer"
+sn "$T/adopt.sh" adopt
+expect "adopt (fortnite-on-linux): exit 0" test "$RC" = 0
+expect "adopt: fortnite timer disabled" grep -q 'disable --now fortnite-on-linux-update.timer' <<<"$(calls)"
+expect "adopt: fortnite override moved aside" test ! -e "$T/override.repo" -a -e "$T/state/80-fortnite-on-linux.repo.bak"
+expect "adopt: packages held in dnf.conf" grep -q 'managed block' "$T/dnf.conf"
+expect "adopt: state records the installed kernel" grep -qx 'KVER=7.3.6-300.fc45.x86_64' "$T/state/state"
+expect "adopt: state records the installed driver" grep -qx 'DRIVER_VER=620.85.02' "$T/state/state"
+expect "adopt: daily check turned on" grep -q 'enable --now signed-nvidia-check.timer' <<<"$(calls)"
+
+adopt_reset enabled
+sn "$T/adopt.sh" adopt --no-timer
+expect "adopt --no-timer: exit 0" test "$RC" = 0
+expect "adopt --no-timer: daily check turned off" grep -q 'disable --now signed-nvidia-check.timer' <<<"$(calls)"
+expect "adopt --no-timer: never enables it" bash -c '! grep -q "enable --now signed-nvidia-check" <<<"$1"' _ "$(calls)"
+
+adopt_reset "not installed"
+sn "$T/adopt.sh" adopt
+expect "adopt without timer unit: still exit 0" test "$RC" = 0
+expect "adopt without timer unit: says so" grep -q 'not installed' <<<"$ERR"
+expect "adopt without timer unit: no enable call" bash -c '! grep -q "enable" <<<"$1"' _ "$(calls)"
+
+adopt_reset; mkdir -p "$T/state"
+printf 'IMG_DIGEST=sha256:keep\nKVER=7.3.6-300.fc45.x86_64\nDRIVER_VER=620.85.02\nUPDATED=x\n' > "$T/state/state"
+sn "$T/adopt.sh" adopt
+expect "adopt: keeps the digest when it matches what is installed" grep -qx 'IMG_DIGEST=sha256:keep' "$T/state/state"
+printf 'IMG_DIGEST=sha256:old\nKVER=7.1.0-100.fc45.x86_64\nDRIVER_VER=610.0.0\nUPDATED=x\n' > "$T/state/state"
+sn "$T/adopt.sh" adopt
+expect "adopt: drops a digest for a different install" grep -qx 'IMG_DIGEST=' "$T/state/state"
+
+adopt_reset
+SN_INST_SIGNER="fedora_123" sn "$T/adopt.sh" adopt
+expect "adopt refuses a non-Universal Blue install" test "$RC" = 1 -a ! -e "$T/state/state"
+adopt_reset
+SN_RUN_SIGNER="" sn "$T/adopt.sh" adopt
+expect "adopt refuses when the running module isn't Universal Blue" test "$RC" = 1 -a ! -e "$T/state/state"
+adopt_reset
+SN_UB_ENROLLED=0 sn "$T/adopt.sh" adopt
+expect "adopt refuses without the Universal Blue key" test "$RC" = 1 -a ! -e "$T/state/state"
+expect "adopt refusal leaves dnf.conf alone" bash -c '! grep -q "managed block" "$1"' _ "$T/dnf.conf"
+sn - status --no-timer
+expect "--no-timer is only for adopt" test "$RC" = 2
+
+# ---------------------------------------------------------------------------
 echo "# read-only commands on this machine (no stubs)"
 sn - status --json
 expect "status --json is valid JSON" json_ok

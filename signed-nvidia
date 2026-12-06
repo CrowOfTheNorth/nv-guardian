@@ -44,10 +44,10 @@ LOCK_FILE="/run/lock/${PROG}.lock"
 DNF_CONF="/etc/dnf/dnf.conf"
 REBOOT_FLAG="/run/${PROG}/reboot-required"
 HASH_DIR="/run"
+OLD_TOOL_OVERRIDE="/etc/dnf/repos.override.d/80-fortnite-on-linux.repo"
 
 readonly MARK_BEGIN="# >>> ${PROG} managed block (do not edit) >>>"
 readonly MARK_END="# <<< ${PROG} managed block <<<"
-readonly OLD_TOOL_OVERRIDE="/etc/dnf/repos.override.d/80-fortnite-on-linux.repo"
 readonly OLD_TOOL_TIMER="fortnite-on-linux-update.timer"
 readonly CHECK_TIMER="${PROG}-check.timer"
 readonly UPDATE_TIMER="${PROG}-update.timer"
@@ -81,6 +81,7 @@ JSON=0
 PROGRESS=0
 PASSWORD_STDIN=0
 APPLY=0
+NO_TIMER=0
 WORKDIR=""
 CONTAINER=""
 GRUB_RESTORE=""
@@ -939,6 +940,58 @@ cmd_adopt_quiet() {
   return 0
 }
 
+# ---------------------------------------------------------------------------
+# adopt: take charge of a Universal Blue driver that is already installed and
+# running (put there by fortnite-on-linux, by hand, or by an earlier run).
+# Records it as managed, holds the packages and sets the daily check timer.
+# Never installs, removes or reboots anything.
+# ---------------------------------------------------------------------------
+timer_unit_exists() { [[ $(unit_state "$CHECK_TIMER") != "not installed" ]]; }
+
+cmd_adopt() {
+  need_root adopt
+  preflight
+  take_lock
+  mkdir -p "$STATE_DIR"
+  chmod 0755 "$STATE_DIR"
+
+  installed_kmod_info
+  installed_is_ublue \
+    || die "no Universal Blue-signed NVIDIA driver is installed (found: ${INST_SIGNER:-none}). Run setup and update instead."
+  local signer
+  signer=$(module_signer nvidia)
+  [[ -n $signer && ${signer,,} == *"${UBLUE_SIGNER_MATCH,,}"* ]] \
+    || die "the running NVIDIA module is not signed by Universal Blue (${signer:-not loaded}). Reboot into kernel $INST_KERNEL first."
+  collect_mok_facts
+  [[ $UB_ENROLLED == 1 ]] || die "the Universal Blue key is not enrolled. Run setup first."
+
+  cmd_adopt_quiet
+  write_excludes
+
+  load_state
+  KVER=$INST_KERNEL DRIVER_VER=$INST_DRIVER IMG_DIGEST=""
+  # Keep the image digest only if it describes what is installed.
+  if [[ $KVER_OLD == "$KVER" && $DRIVER_VER_OLD == "$DRIVER_VER" ]]; then IMG_DIGEST=$IMG_DIGEST_OLD; fi
+  if (( DRY_RUN )); then
+    info "[dry-run] would record kernel $KVER with NVIDIA $DRIVER_VER as managed"
+  else
+    save_state
+  fi
+  log "Managing kernel $KVER with NVIDIA $DRIVER_VER"
+
+  if (( NO_TIMER )); then
+    if timer_unit_exists; then
+      run systemctl disable --now "$CHECK_TIMER"
+      log "Daily update check turned off"
+    fi
+  elif timer_unit_exists; then
+    run systemctl enable --now "$CHECK_TIMER"
+    log "Daily update check turned on"
+  else
+    warn "$CHECK_TIMER is not installed (run 'make install'), so the daily update check is off"
+  fi
+}
+
 fortnite_on_linux_present() {
   [[ -e $OLD_TOOL_OVERRIDE ]] && return 0
   systemctl list-unit-files "$OLD_TOOL_TIMER" 2>/dev/null | grep -q "$OLD_TOOL_TIMER"
@@ -1455,6 +1508,9 @@ Commands:
   status           What's installed, what's running, whether a reboot is pending
   setup            First run: fetch + verify the Universal Blue key and queue it for enrollment;
                    takes over from fortnite-on-linux if that was used before
+  adopt            Take charge of a Universal Blue driver that is already installed and
+                   running (e.g. by fortnite-on-linux): hold the packages, record it,
+                   turn on the daily update check (--no-timer: turn it off)
   update           Install the latest signed driver and its matching Fedora kernel
   check-update     See whether a newer signed driver is available; writes
                    $STATE_DIR/available.json and never installs anything
@@ -1473,6 +1529,7 @@ Options:
       --password-stdin   Read the one-time MOK password from stdin (setup, mok-cleanup;
                          mok-cleanup also needs --yes)
       --apply            Add missing kernel arguments to every boot entry (kargs)
+      --no-timer         adopt without the daily update check (turns it off)
       --auto             Unattended mode for the optional auto-install timer (never switches drivers)
       --allow-downgrade  Install the image kernel even if a newer one is installed
 
@@ -1502,6 +1559,7 @@ main() {
       --progress) PROGRESS=1 ;;
       --password-stdin) PASSWORD_STDIN=1 ;;
       --apply) APPLY=1 ;;
+      --no-timer) NO_TIMER=1 ;;
       -h|--help) usage; exit 0 ;;
       -*) usage_die "unknown option: $1" ;;
       *) args+=("$1") ;;
@@ -1519,6 +1577,7 @@ main() {
     *) (( ! PASSWORD_STDIN )) || usage_die "--password-stdin is not supported by '$cmd'" ;;
   esac
   if (( APPLY )) && [[ $cmd != kargs ]]; then usage_die "--apply is only for 'kargs'"; fi
+  if (( NO_TIMER )) && [[ $cmd != adopt ]]; then usage_die "--no-timer is only for 'adopt'"; fi
   if (( PROGRESS )) && [[ $cmd != update ]]; then usage_die "--progress is only for 'update'"; fi
   if [[ $cmd == mok-cleanup ]] && (( PASSWORD_STDIN && ! ASSUME_YES && ! JSON )); then
     usage_die "mok-cleanup --password-stdin also needs --yes (stdin is used for the password)"
@@ -1531,6 +1590,7 @@ main() {
     check)        cmd_check ;;
     status)       cmd_status ;;
     setup)        cmd_setup ;;
+    adopt)        cmd_adopt ;;
     update)       cmd_update ;;
     check-update) cmd_check_update ;;
     kargs)        cmd_kargs ;;

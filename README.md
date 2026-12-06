@@ -37,6 +37,19 @@ sudo signed-nvidia update           # switch / update; reboot when it says so
 sudo signed-nvidia mok-cleanup      # queue removal of your old akmods MOK, then reboot
 ```
 
+Already running the Universal Blue driver (for example from fortnite-on-linux)?
+Nothing needs installing; let signed-nvidia take charge of it:
+
+```bash
+sudo signed-nvidia adopt            # take over from fortnite-on-linux, hold the packages,
+                                    # record the driver, turn the daily check on
+sudo signed-nvidia adopt --no-timer # same, with the daily check off
+```
+
+`adopt` never installs, removes or reboots anything. It refuses unless the
+installed and running `nvidia` module are both signed by Universal Blue and
+the Universal Blue key is enrolled.
+
 Then keep it current. The daily timer only *checks*; it never installs:
 
 ```bash
