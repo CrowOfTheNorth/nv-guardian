@@ -25,38 +25,41 @@ uninstall-helper:
 	rm -f $(DESTDIR)$(LIBEXECDIR)/helper $(DESTDIR)$(POLKITDIR)/$(POLICY)
 	-rmdir $(DESTDIR)$(LIBEXECDIR)
 
-# ---- RPMs (Fedora 45, x86_64) --------------------------------------------------
-# "make rpm" builds both packages with mock into dist/: nv-guardian from this
-# checkout and signed-nvidia from ../signed-nvidia. Each is built from its last
-# commit (git archive HEAD), never from uncommitted files.
+# ---- RPM (Fedora 45, x86_64) ---------------------------------------------------
+# "make rpm" builds one package, nv-guardian, with mock into dist/: this checkout
+# with ../signed-nvidia built in. Both sources come from their last commit (git
+# archive HEAD), never from uncommitted files.
 # Needs mock: sudo dnf install mock; sudo usermod -aG mock $$USER; log in again.
 PYVERSION := $(shell sed -n 's/^__version__ = "\(.*\)"/\1/p' nvidia_guardian/__init__.py)
 SPEC_PYVERSION := $(shell sed -n 's/^%global pyversion *//p' nv-guardian.spec)
+SPEC_SN_VERSION := $(shell sed -n 's/^%global sn_version *//p' nv-guardian.spec)
 MOCK_ROOT ?= fedora-45-x86_64
 DIST ?= $(CURDIR)/dist
 SIGNED_NVIDIA ?= ../signed-nvidia
 TARBALL_REF ?= HEAD
+SIGNED_NVIDIA_REF ?= HEAD
 
 tarball:
 	@test "$(PYVERSION)" = "$(SPEC_PYVERSION)" || { echo "nvidia_guardian is $(PYVERSION) but nv-guardian.spec says $(SPEC_PYVERSION)"; exit 1; }
-	@git diff --quiet HEAD || echo "warning: uncommitted changes are NOT in the RPM (it builds from HEAD)"
+	@v=$$($(MAKE) -s --no-print-directory -C $(SIGNED_NVIDIA) version); test "$$v" = "$(SPEC_SN_VERSION)" || { echo "signed-nvidia is $$v but nv-guardian.spec says $(SPEC_SN_VERSION)"; exit 1; }
+	@git diff --quiet HEAD || echo "warning: uncommitted changes are NOT in the RPM (it builds from $(TARBALL_REF))"
 	mkdir -p $(DIST)
+	rm -f $(DIST)/*.rpm $(DIST)/*.tar.gz
 	git archive --format=tar.gz --prefix=nv-guardian-$(PYVERSION)/ -o $(DIST)/nv-guardian-$(PYVERSION).tar.gz $(TARBALL_REF)
+	$(MAKE) -C $(SIGNED_NVIDIA) tarball DIST=$(DIST) TARBALL_REF=$(SIGNED_NVIDIA_REF)
 
 srpm: tarball
 	mock -r $(MOCK_ROOT) --buildsrpm --spec nv-guardian.spec --sources $(DIST) --resultdir $(DIST)
 
 rpm: srpm
 	mock -r $(MOCK_ROOT) --rebuild $(DIST)/nv-guardian-*.src.rpm --resultdir $(DIST)
-	$(MAKE) -C $(SIGNED_NVIDIA) rpm DIST=$(DIST) MOCK_ROOT=$(MOCK_ROOT)
 	@echo; echo "Built:"; ls -1 $(DIST)/*.noarch.rpm
 
-# Quicker build without mock (uses this machine's packages), both packages.
+# Quicker build without mock (uses this machine's packages).
 rpm-local: tarball
 	rpmbuild -ba nv-guardian.spec --define "_topdir $(DIST)/rpmbuild" \
 	  --define "_sourcedir $(DIST)" --define "_rpmdir $(DIST)" --define "_srcrpmdir $(DIST)" \
 	  --define "_build_name_fmt %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm"
-	$(MAKE) -C $(SIGNED_NVIDIA) rpm-local DIST=$(DIST)
 	@echo; echo "Built:"; ls -1 $(DIST)/*.noarch.rpm
 
 clean:

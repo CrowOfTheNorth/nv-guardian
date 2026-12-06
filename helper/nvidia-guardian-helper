@@ -13,8 +13,8 @@ mok-cleanup, restore, remove-key) arrive on stdin and go straight to
 signed-nvidia's stdin.
 
 "remove-packages" (the last step of uninstalling) doesn't go through
-signed-nvidia: it removes whichever of the fixed PACKAGE_NAMES are installed
-as RPMs, with dnf.
+signed-nvidia: it removes the nv-guardian RPM with dnf, then checks with rpm
+that it's gone.
 
 signed-nvidia must be root-owned and not writable by anyone else
 (/usr/bin from the RPM, /usr/sbin, or /usr/local/sbin from "make install").
@@ -57,8 +57,8 @@ ACTIONS = {
 }
 # Done here, not by signed-nvidia (see remove_packages).
 PACKAGE_ACTIONS = ("remove-packages",)
-# The RPMs that make up NV Guardian (Phase 4B part 2 builds them).
-PACKAGE_NAMES = ("nv-guardian", "signed-nvidia")
+# The RPM NV Guardian ships in (signed-nvidia is built into it).
+PACKAGE_NAMES = ("nv-guardian",)
 RPM = "/usr/bin/rpm"
 DNF = "/usr/bin/dnf"
 # Actions that don't go through signed-nvidia.
@@ -69,9 +69,13 @@ SYSTEM_ACTIONS = {
 # install one verified Guardian RPM; see docs/REBUILD_PLAN.md.
 RESERVED_ACTIONS = ("self-update",)
 
+EX_FAILED = 1
 EX_USAGE = 2
 EX_BACKEND = 3
-CLEAN_ENV = {"PATH": "/usr/sbin:/usr/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+# The whole environment of every command started here; nothing is inherited
+# from the caller.
+CLEAN_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin", "HOME": "/root",
+             "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
 
 
 def err(msg):
@@ -149,15 +153,36 @@ def installed_packages(run=None):
     return found
 
 
-def remove_packages(run=None, execve=os.execve):
+def selinux_context():
+    try:
+        with open("/proc/self/attr/current", encoding="ascii", errors="replace") as fh:
+            return fh.read().strip("\0\n") or "none"
+    except OSError:
+        return "none"
+
+
+def remove_packages(run=None):
+    """dnf remove, then ask rpm whether the packages are really gone: that,
+    not dnf's exit code alone, decides success. This file is deleted on the
+    way, so everything needed afterwards is loaded first."""
+    import subprocess
+
+    run = run or subprocess.run
     names = installed_packages(run)
     if not names:
         print("No NV Guardian packages are installed; nothing to remove.", flush=True)
         return 0
     print("Removing: " + " ".join(names), flush=True)
-    cmd = [DNF, "remove", "-y", "--noautoremove", *names]
-    execve(cmd[0], cmd, CLEAN_ENV)
-    return 1  # not reached
+    r = run([DNF, "remove", "-y", "--noautoremove", *names], env=CLEAN_ENV, cwd="/",
+            stdin=subprocess.DEVNULL)
+    left = installed_packages(run)
+    if left:
+        err(f"still installed: {' '.join(left)} (dnf exit code {r.returncode})")
+        err(f"PATH={CLEAN_ENV['PATH']} SELinux={selinux_context()}; more in /var/log/dnf5.log")
+        return EX_FAILED
+    if r.returncode != 0:
+        err(f"dnf reported a problem (exit code {r.returncode}), but the package is removed")
+    return 0
 
 
 def main(argv):

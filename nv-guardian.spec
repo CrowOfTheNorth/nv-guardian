@@ -6,30 +6,49 @@
 
 # nvidia_guardian.__version__ is 0.2.0.dev0; RPM spells a pre-release ~dev0.
 %global pyversion 0.2.0.dev0
+# signed-nvidia is its own source repo, built into this package.
+%global sn_version 0.4.1
 %global app_id nvidia-guardian
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
+Vendor:         CrowOfTheNorth
+Packager:       CrowOfTheNorth <https://github.com/CrowOfTheNorth>
 Source0:        %{name}-%{pyversion}.tar.gz
+Source1:        signed-nvidia-%{sn_version}.tar.gz
 BuildArch:      noarch
 
 BuildRequires:  python3-devel
 BuildRequires:  desktop-file-utils
 BuildRequires:  appstream
+BuildRequires:  make
+BuildRequires:  systemd-rpm-macros
 %if %{with tests}
 BuildRequires:  python3-pytest
 BuildRequires:  python3-pyside6
 BuildRequires:  python3-qrcode
 BuildRequires:  qt6-qtsvg
+# signed-nvidia's tests: the only real programs they use (REAL_TOOLS in
+# its tests/run.sh), plus dnf5.
+BuildRequires:  bash
+BuildRequires:  coreutils
+BuildRequires:  diffutils
+BuildRequires:  dnf5
+BuildRequires:  findutils
+BuildRequires:  gawk
+BuildRequires:  grep
+BuildRequires:  jq
+BuildRequires:  openssl
+BuildRequires:  sed
+BuildRequires:  util-linux-core
 %endif
 
-# The backend does every privileged step; the app is only its front end.
-Requires:       signed-nvidia >= 0.4.0
+# ---- the app ----
 Requires:       python3-pyside6
 Requires:       python3-qrcode
 # SVG pictures of the blue key screen.
@@ -38,25 +57,50 @@ Requires:       qt6-qtsvg
 Requires:       polkit
 # notify-send: popups with buttons, and every other notification.
 Requires:       libnotify
-# lspci: which graphics card this is.
-Requires:       pciutils
-# rpm -q: which NV Guardian packages are installed (uninstall).
-Requires:       rpm
-# systemctl reboot after uninstalling.
-Requires:       systemd
 Requires:       hicolor-icon-theme
+# ---- signed-nvidia (the backend, built in) ----
+Requires:       bash
+Requires:       coreutils
+Requires:       util-linux-core
+Requires:       grep
+Requires:       sed
+Requires:       gawk
+Requires:       findutils
+Requires:       rpm
+Requires:       cpio
+Requires:       dnf5
+Requires:       grubby
+Requires:       mokutil
+Requires:       kmod
+Requires:       dracut
+Requires:       curl
+Requires:       openssl
+# lspci: which graphics card this is (the app uses it too).
+Requires:       pciutils
+Requires:       podman
+Requires:       skopeo
+Requires:       sudo
+Requires:       systemd
+%{?systemd_requires}
+
+# The first test builds had signed-nvidia as a package of its own.
+Provides:       signed-nvidia = %{sn_version}
+Obsoletes:      signed-nvidia < 0.4.1
 
 %description
 NV Guardian sets up and updates the NVIDIA driver built and signed by
 Universal Blue, so Secure Boot stays on and anti-cheat games such as Fortnite
 can start on Fedora KDE. It sits in the system tray, checks for new drivers,
-asks before installing anything and walks you through setup.
+asks before installing anything and walks you through setup. It includes
+signed-nvidia, the command-line tool that does the work. Installing this
+package changes nothing on its own; the driver switch only happens in setup.
 
 Open NV Guardian from your app menu. To remove it completely and put another
-driver back, use "Uninstall NV Guardian" in the app menu.
+driver back, use "Uninstall NV Guardian" in the app menu. While the signed
+driver is installed, dnf and Discover refuse to remove this package.
 
 %prep
-%autosetup -n %{name}-%{pyversion}
+%autosetup -n %{name}-%{pyversion} -a 1
 
 %generate_buildrequires
 %pyproject_buildrequires
@@ -68,14 +112,22 @@ driver back, use "Uninstall NV Guardian" in the app menu.
 %pyproject_install
 %pyproject_save_files nvidia_guardian
 
+# signed-nvidia: the script, the daily check timer, the Flatpak oneshot.
+%make_install -C signed-nvidia-%{sn_version} PREFIX=%{_prefix} SBINDIR=%{_sbindir} UNITDIR=%{_unitdir}
+install -Dpm0644 signed-nvidia-%{sn_version}/packaging/80-signed-nvidia.preset \
+  %{buildroot}%{_presetdir}/80-signed-nvidia.preset
+cp -p signed-nvidia-%{sn_version}/README.md README.signed-nvidia.md
+
 # Root helper and its polkit policy (the policy names this exact path).
 install -Dpm0755 helper/nvidia-guardian-helper %{buildroot}%{_libexecdir}/%{app_id}/helper
 install -Dpm0644 helper/org.katahdin.nvidia-guardian.policy \
   %{buildroot}%{_datadir}/polkit-1/actions/org.katahdin.nvidia-guardian.policy
 
-# App menu entries: "NV Guardian" and "Uninstall NV Guardian".
+# App menu entries: "NV Guardian" and "Uninstall NV Guardian". Discover's
+# Launch button opens the first .desktop file in the package, so the
+# uninstall entry's name must sort after the app's.
 desktop-file-install --dir=%{buildroot}%{_datadir}/applications data/%{app_id}.desktop
-desktop-file-install --dir=%{buildroot}%{_datadir}/applications data/%{app_id}-uninstall.desktop
+desktop-file-install --dir=%{buildroot}%{_datadir}/applications data/uninstall-%{app_id}.desktop
 install -Dpm0644 data/%{metainfo_id}.metainfo.xml \
   %{buildroot}%{_metainfodir}/%{metainfo_id}.metainfo.xml
 
@@ -87,30 +139,63 @@ done
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
-desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}-uninstall.desktop
+desktop-file-validate %{buildroot}%{_datadir}/applications/uninstall-%{app_id}.desktop
 appstreamcli validate --no-net %{buildroot}%{_metainfodir}/%{metainfo_id}.metainfo.xml
 %pyproject_check_import
 %if %{with tests}
 export QT_QPA_PLATFORM=offscreen
-%pytest -q
+%pytest -q tests
+make -C signed-nvidia-%{sn_version} test
 %endif
 
-# No scriptlets: installing or removing NV Guardian never touches the driver,
-# the keys or the update hold (signed-nvidia keeps those). The autostart
-# entry is written per user by the app itself (Settings / setup).
+# The scriptlets only handle systemd units. Installing or removing the package
+# never touches the driver, the keys or the dnf.conf hold; that's setup's and
+# the guided uninstall's job. The autostart entry is written per user by the
+# app itself (Settings / setup).
+%post
+%systemd_post signed-nvidia-check.timer signed-nvidia-flatpak.service
+
+%preun
+# Only reached by a forced removal: dnf refuses while protected.d names us.
+if [ "$1" -eq 0 ] && [ -e /var/lib/signed-nvidia/state ]; then
+  cat >&2 <<'MSG' || :
+NV Guardian is being removed while it still manages your NVIDIA driver.
+The hold on kernel and driver updates in /etc/dnf/dnf.conf stays in place,
+so a kernel update can't arrive without a matching signed driver.
+To finish properly, install NV Guardian again and use "Uninstall NV Guardian".
+MSG
+fi
+%systemd_preun signed-nvidia-check.timer signed-nvidia-check.service signed-nvidia-flatpak.service
+
+%postun
+%systemd_postun signed-nvidia-check.timer signed-nvidia-flatpak.service
+# The protection only names this package; once it's gone, so is its reason.
+if [ "$1" -eq 0 ]; then
+  rm -f /etc/dnf/protected.d/nv-guardian.conf || :
+fi
 
 %files -f %{pyproject_files}
 %license LICENSE
-%doc README.md
+%doc README.md README.signed-nvidia.md
 %{_bindir}/%{app_id}
 %{_libexecdir}/%{app_id}/
 %{_datadir}/polkit-1/actions/org.katahdin.nvidia-guardian.policy
 %{_datadir}/applications/%{app_id}.desktop
-%{_datadir}/applications/%{app_id}-uninstall.desktop
+%{_datadir}/applications/uninstall-%{app_id}.desktop
 %{_metainfodir}/%{metainfo_id}.metainfo.xml
 %{_datadir}/icons/hicolor/*/apps/%{app_id}.png
+%{_sbindir}/signed-nvidia
+%{_unitdir}/signed-nvidia-check.service
+%{_unitdir}/signed-nvidia-check.timer
+%{_unitdir}/signed-nvidia-flatpak.service
+%{_presetdir}/80-signed-nvidia.preset
 
 %changelog
+* Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-2
+- One package: signed-nvidia is built in, and dnf protects nv-guardian while
+  the Universal Blue driver is installed.
+- Fixes from the first virtual machine test (uninstall, security key, setup).
+
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-1
 - First RPM: the app, the root helper and polkit policy, both app menu
   entries, icons and AppStream metadata.

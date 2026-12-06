@@ -133,6 +133,9 @@ class StatusInfo:
     old_tool_backups: list[str] = field(default_factory=list)
     protected: bool | None = None
     flatpak_sync_pending: str | None = None
+    nvidia_gpu: bool | None = None
+    nvidia_packages: bool | None = None           # any NVIDIA driver package installed
+    flatpak_nvidia_runtimes: bool | None = None
     # TEST_NO_GPU=1 in /etc/signed-nvidia.conf: a test machine without a GPU.
     test_no_gpu: bool = False
     boot_id: str | None = None
@@ -171,6 +174,9 @@ class StatusInfo:
             old_tool_backups=[b for b in backups if isinstance(b, str) and b],
             protected=_bool(d, "protected"),
             flatpak_sync_pending=_str(d, "flatpak_sync_pending"),
+            nvidia_gpu=_bool(d, "nvidia_gpu"),
+            nvidia_packages=_bool(d, "nvidia_packages"),
+            flatpak_nvidia_runtimes=_bool(d, "flatpak_nvidia_runtimes"),
             test_no_gpu=d.get("test_no_gpu") is True,
             boot_id=_str(d, "boot_id"),
             enroll_requested_boot=_str(req, "enroll"),

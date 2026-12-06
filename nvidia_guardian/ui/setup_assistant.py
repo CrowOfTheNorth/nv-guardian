@@ -46,6 +46,9 @@ from PySide6.QtWidgets import (
 from nvidia_guardian.constants import APP_NAME, PKEXEC_CANCELLED_EXITS, SUCCESS_EXITS
 from nvidia_guardian.icons import asset_path
 from nvidia_guardian.setup_stage import (
+    DRIVER_NOUVEAU,
+    DRIVER_NVIDIA,
+    DRIVER_RPMFUSION,
     STAGE_DONE,
     STAGE_ENROLL,
     STAGE_ENROLL_REBOOT,
@@ -62,6 +65,7 @@ from nvidia_guardian.setup_stage import (
     STAGE_UNSUPPORTED,
     SetupFacts,
     StageResult,
+    current_driver,
     derive_stage,
 )
 from nvidia_guardian.ui.main_window import PAGE_HOME, PAGE_SETUP, title_font
@@ -78,13 +82,19 @@ PASSWORD_MIN, PASSWORD_MAX = 8, 256
 # ---- texts -------------------------------------------------------------------
 
 INTRO_TITLE = "What will happen"
+# The driver being replaced, as it's called in INTRO_TEXT and INSTALL_TEXT.
+DRIVER_NAMES = {
+    DRIVER_RPMFUSION: "the RPM Fusion driver",
+    DRIVER_NVIDIA: "your current NVIDIA driver",
+    DRIVER_NOUVEAU: "the open-source nouveau driver",
+}
 INTRO_TEXT = (
-    "NV Guardian will replace your NVIDIA driver with the same driver signed by "
+    "NV Guardian will replace {driver} with the NVIDIA driver signed by "
     "Universal Blue, so anti-cheat games like Fortnite accept it. It takes 2–3 restarts "
     "and about 15 minutes. NV Guardian opens again by itself after each restart and "
     "shows you the next step.\n\n"
-    "You'll be able to go back to the RPM Fusion driver from Settings in a later version "
-    "of NV Guardian."
+    "You can go back at any time: open “Uninstall NV Guardian” from your app menu and "
+    "choose which driver to use instead."
 )
 
 KARGS_TITLE = "Change startup settings"
@@ -160,7 +170,7 @@ GUIDE_STEPS = {
 INSTALL_TITLE = "Install the signed driver"
 INSTALL_TEXT = (
     "NV Guardian now downloads the NVIDIA driver signed by Universal Blue and installs it "
-    "in place of the RPM Fusion driver. This takes a few minutes. You'll be asked for your "
+    "in place of {driver}. This takes a few minutes. You'll be asked for your "
     "password, and a restart is needed afterwards."
 )
 INSTALL_REBOOT_TITLE = "Restart to start using the new driver"
@@ -451,8 +461,11 @@ class SetupAssistant(QObject):
         p.finish_layout()
         return p
 
+    def _driver_name(self) -> str:
+        return DRIVER_NAMES[current_driver(self.facts.status if self.facts else None)]
+
     def _intro_page(self) -> Page:
-        p = Page(PAGE_INTRO, INTRO_TITLE, INTRO_TEXT)
+        p = Page(PAGE_INTRO, INTRO_TITLE, INTRO_TEXT.format(driver=self._driver_name()))
         p.add_button("later", "Not now", self._close)
         p.add_button("continue", "Continue", self._intro_continue, default=True)
         p.finish_layout()
@@ -574,7 +587,7 @@ class SetupAssistant(QObject):
         return self._guide_step + 1, len(GUIDE_STEPS[self._guide_kind])
 
     def _install_page(self, r: StageResult) -> Page:
-        p = Page(STAGE_INSTALL, INSTALL_TITLE, INSTALL_TEXT)
+        p = Page(STAGE_INSTALL, INSTALL_TITLE, INSTALL_TEXT.format(driver=self._driver_name()))
         self.progress = ProgressPanel()
         self.progress.setVisible(False)
         p.add_widget(self.progress)

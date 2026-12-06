@@ -64,19 +64,52 @@ def _fake_rpm(installed):
     return run
 
 
-def test_remove_packages_only_removes_installed_ones(capsys):
+class FakeSystem:
+    """rpm and dnf for the helper: ``dnf_works`` decides if the package goes."""
+
+    def __init__(self, installed, dnf_works=True, dnf_code=0):
+        self.installed, self.dnf_works, self.dnf_code = set(installed), dnf_works, dnf_code
+        self.dnf, self.envs = [], []
+
+    def __call__(self, cmd, **kw):
+        self.envs.append(kw.get("env"))
+        if cmd[0] == "/usr/bin/dnf":
+            self.dnf.append(cmd)
+            if self.dnf_works:
+                self.installed -= set(cmd)
+            return subprocess.CompletedProcess(cmd, self.dnf_code)
+        return _fake_rpm(self.installed)(cmd)
+
+
+def test_remove_packages_removes_the_one_package():
     h = load_helper()
-    called = []
-    h.remove_packages(_fake_rpm({"signed-nvidia"}), execve=lambda p, a, e: called.append((p, a, e)))
-    assert called == [("/usr/bin/dnf", ["/usr/bin/dnf", "remove", "-y", "--noautoremove",
-                                        "signed-nvidia"], h.CLEAN_ENV)]
+    system = FakeSystem({"nv-guardian"})
+    assert h.remove_packages(system) == 0
+    assert system.dnf == [["/usr/bin/dnf", "remove", "-y", "--noautoremove", "nv-guardian"]]
+    # Every command gets the same fixed environment, with a full PATH.
+    assert all(env == h.CLEAN_ENV for env in system.envs)
+    assert h.CLEAN_ENV["PATH"] == "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
+
+
+@pytest.mark.parametrize("dnf_code", [0, 1, 127])
+def test_remove_packages_fails_when_the_package_is_still_there(capsys, monkeypatch, dnf_code):
+    """Whatever dnf says; and never 126/127, which would look like a cancelled prompt."""
+    h = load_helper()
+    monkeypatch.setattr(h, "selinux_context", lambda: "none")
+    assert h.remove_packages(FakeSystem({"nv-guardian"}, False, dnf_code)) == h.EX_FAILED == 1
+    assert f"still installed: nv-guardian (dnf exit code {dnf_code})" in capsys.readouterr().err
+
+
+def test_remove_packages_ok_when_gone_despite_a_dnf_error(capsys):
+    h = load_helper()
+    assert h.remove_packages(FakeSystem({"nv-guardian"}, True, 1)) == 0
+    assert "but the package is removed" in capsys.readouterr().err
 
 
 def test_remove_packages_with_none_installed_does_nothing(capsys):
     h = load_helper()
-    called = []
-    assert h.remove_packages(_fake_rpm(set()), execve=lambda *a: called.append(a)) == 0
-    assert called == []
+    system = FakeSystem(set())
+    assert h.remove_packages(system) == 0 and system.dnf == []
     assert "nothing to remove" in capsys.readouterr().out
 
 
@@ -167,11 +200,11 @@ def test_summary_mentions_key_kept_by_default():
 
 
 def test_changed_lines_only_real_ones():
-    out = ["==> Restored.", "    removed: /etc/dnf/protected.d/signed-nvidia.conf",
+    out = ["==> Restored.", "    removed: /etc/dnf/protected.d/nv-guardian.conf",
            "    changed: /etc/dnf/dnf.conf (the hold on kernel and NVIDIA packages is removed)",
            "    put back: /etc/dnf/repos.override.d/80-fortnite-on-linux.repo", "removing akmod"]
     assert un.changed_lines(out) == [
-        "removed: /etc/dnf/protected.d/signed-nvidia.conf",
+        "removed: /etc/dnf/protected.d/nv-guardian.conf",
         "changed: /etc/dnf/dnf.conf (the hold on kernel and NVIDIA packages is removed)",
         "put back: /etc/dnf/repos.override.d/80-fortnite-on-linux.repo"]
 
@@ -356,7 +389,7 @@ def test_uninstall_rpmfusion_everything(qapp, started, tmp_path):
     assert all(t.startswith('<span style="color:') and "✔" in t for t in page.checklist_texts())
     removed = page.removed_list.toPlainText()
     assert "changed: /etc/dnf/dnf.conf" in removed
-    assert "removed: /etc/dnf/protected.d/signed-nvidia.conf" in removed
+    assert "removed: /etc/dnf/protected.d/nv-guardian.conf" in removed
     assert "put back: /etc/dnf/repos.override.d/80-fortnite-on-linux.repo" in removed
     assert f"removed: {d / 'settings.json'}" in removed
     assert not (d / "settings.json").exists() and not (d / "autostart.desktop").exists()
@@ -432,6 +465,104 @@ def test_key_option_disabled_when_key_not_enrolled(qapp, started):
     settle(qapp, ctl)
     page = open_uninstall(qapp, ctl)
     assert not page.remove_key.isEnabled() and not page.choices().remove_key
+
+
+def change_status(d, **changes):
+    status = json.loads((d / "status.json").read_text())
+    status.update(changes)
+    (d / "status.json").write_text(json.dumps(status))
+
+
+def test_uninstall_shows_a_failed_package_removal(qapp, started):
+    from nvidia_guardian.ui.uninstall_page import FAILED_TEXT
+
+    ctl, d = started("uninstall")
+    (d / "remove-packages.out").write_text("Transaction failed\nstill installed: nv-guardian\n")
+    (d / "remove-packages.exit").write_text("1\n")
+    page = open_uninstall(qapp, ctl)
+    page.nouveau.click()
+    page.continue_button.click()
+    page.uninstall_button.click()
+    assert wait_until(qapp, lambda: page.retry_button.isVisibleTo(ctl.main))
+    assert page.run_status.text() == FAILED_TEXT and page.current_part() == "running"
+    assert "✘" in page.step_texts()[-1]
+    assert page.output.isVisibleTo(ctl.main) and "still installed" in page.output.toPlainText()
+    # Removed by hand in the meantime: "Try again" finishes instead of failing.
+    (d / "packages.txt").unlink()
+    page.retry_button.click()
+    assert wait_until(qapp, lambda: page.current_part() == "done")
+
+
+def test_uninstall_never_stuck_on_an_unexpected_error(qapp, started, monkeypatch):
+    ctl, d = started("uninstall")
+    page = open_uninstall(qapp, ctl)
+    page.nouveau.click()
+    page.continue_button.click()
+    monkeypatch.setattr(un, "changed_lines", lambda out: 1 / 0)
+    page.uninstall_button.click()
+    assert wait_until(qapp, lambda: page.retry_button.isVisibleTo(ctl.main))
+    assert "ZeroDivisionError" in page.output.toPlainText()
+
+
+def test_step_list_is_rich_text_and_updated_in_place(qapp):
+    from PySide6.QtCore import Qt
+
+    from nvidia_guardian.ui.uninstall_page import UninstallPage
+
+    page = UninstallPage()
+    steps = un.plan_steps(un.Choices(un.DRIVER_NOUVEAU), ["nv-guardian"])
+    page.set_steps(steps)
+    labels = [page._steps_layout.itemAt(i).widget() for i in range(len(steps))]
+    assert all(w.textFormat() == Qt.TextFormat.RichText for w in labels)
+    steps[0].state, steps[1].state = un.DONE, un.RUNNING
+    page.set_steps(steps)
+    assert [page._steps_layout.itemAt(i).widget() for i in range(len(steps))] == labels
+    assert "✔" in labels[0].text() and labels[1].text().startswith("…")
+
+
+def test_uninstall_without_a_card_defaults_to_nouveau(qapp, started):
+    ctl, d = started("setup-test-no-gpu")
+    ctl.open_uninstall()
+    page = ctl.uninstall_page
+    assert page.nouveau.isChecked() and "recommended" in page.nouveau.text()
+    assert "recommended" not in page.rpmfusion.text()
+    assert not page.password_box.isVisibleTo(ctl.main)
+    page.continue_button.click()
+    text = " ".join(page.summary_texts())
+    assert "there's none to remove" in text
+    assert "Flatpak" not in text and "Remove the NVIDIA driver" not in text
+    assert "security key" not in text  # not enrolled: neither kept nor removed
+
+
+def test_password_only_when_the_blue_screen_needs_it(qapp, started):
+    from nvidia_guardian.ui.uninstall_page import PASSWORD_KEY_TEXT, PASSWORD_RPMFUSION_TEXT
+
+    ctl, _ = started("uninstall")
+    page = open_uninstall(qapp, ctl)
+    page.nouveau.click()
+    assert not page.password_box.isVisibleTo(ctl.main)
+    page.remove_key.setChecked(True)
+    assert page.password_box.isVisibleTo(ctl.main)
+    assert page.password_note.text() == PASSWORD_KEY_TEXT
+    page.remove_key.setChecked(False)
+    assert not page.password_box.isVisibleTo(ctl.main)
+    page.rpmfusion.click()  # its own key has to be trusted
+    assert page.password_box.isVisibleTo(ctl.main)
+    assert page.password_note.text() == PASSWORD_RPMFUSION_TEXT
+
+
+def test_status_arriving_late_sets_the_default_but_not_the_users_choice(qapp, started):
+    ctl, d = started("uninstall")
+    page = open_uninstall(qapp, ctl)
+    assert page.rpmfusion.isChecked()
+    change_status(d, nvidia_gpu=False)
+    ctl.refresh()
+    settle(qapp, ctl)
+    assert page.nouveau.isChecked()
+    page.rpmfusion.click()
+    ctl.refresh()
+    settle(qapp, ctl)
+    assert page.rpmfusion.isChecked()
 
 
 # ---- About / support ---------------------------------------------------------------------------
@@ -513,7 +644,7 @@ def test_cli_flags():
 def test_desktop_entries():
     data = Path(__file__).resolve().parent.parent / "data"
     main = (data / "nvidia-guardian.desktop").read_text()
-    remove = (data / "nvidia-guardian-uninstall.desktop").read_text()
+    remove = (data / "uninstall-nvidia-guardian.desktop").read_text()
     assert "Name=NV Guardian\n" in main and "Exec=nvidia-guardian --show\n" in main
     assert "Name=Uninstall NV Guardian\n" in remove
     assert "Exec=nvidia-guardian --uninstall\n" in remove
@@ -582,3 +713,44 @@ def test_rpm_copy_of_signed_nvidia_comes_first():
     h = load_helper()
     assert tuple(str(p) for p in SIGNED_NVIDIA_PATHS) == h.SIGNED_NVIDIA_PATHS
     assert h.SIGNED_NVIDIA_PATHS[0] == "/usr/bin/signed-nvidia"
+
+
+def test_spec_matches_the_desktop_files():
+    """Discover's Launch button opens the first .desktop file in the package."""
+    root = Path(__file__).resolve().parents[1]
+    assert sorted(p.name for p in (root / "data").glob("*.desktop"))[0] == "nvidia-guardian.desktop"
+
+
+# ---- setup: queued keys and the driver's name ---------------------------------------------------
+
+@pytest.mark.parametrize("pending, requested, stage", [
+    (True, "boot-1", "enroll-reboot"),
+    (None, "boot-1", "enroll-reboot"),   # only root can read the request
+    (None, None, "enroll"),
+    (False, None, "enroll"),
+    (False, "boot-0", "enroll"),         # restarted, blue screen missed
+])
+def test_queued_key_moves_on_to_the_blue_screen_steps(pending, requested, stage):
+    from test_setup import facts_from
+
+    from nvidia_guardian.setup_stage import derive_stage
+
+    facts = facts_from("setup-key-missed")
+    facts.status.boot_id = "boot-1"
+    facts.status.ublue_key_pending = pending
+    facts.status.enroll_requested_boot = requested
+    assert derive_stage(facts).stage == stage
+
+
+@pytest.mark.parametrize("name, driver", [
+    ("setup-fresh", "the RPM Fusion driver"), ("setup-test-no-gpu", "the open-source nouveau driver")])
+def test_setup_names_the_real_driver(qapp, started, name, driver):
+    from test_setup import facts_from
+
+    ctl, _ = started(name)
+    from nvidia_guardian.setup_stage import current_driver
+    from nvidia_guardian.ui.setup_assistant import DRIVER_NAMES, INSTALL_TEXT, INTRO_TEXT
+
+    assert DRIVER_NAMES[current_driver(facts_from(name).status)] == driver
+    assert f"in place of {driver}." in INSTALL_TEXT.format(driver=driver)
+    assert "Uninstall NV Guardian" in INTRO_TEXT and "later version" not in INTRO_TEXT

@@ -37,8 +37,9 @@ HELPER_ACTIONS = ("check-update", "update", "setup", "mok-cleanup", "kargs", "ad
                   "adopt-no-timer", "timer-on", "timer-off", "restore", "remove-old-tool",
                   "remove-old-flatpak-sync", "flatpak-sync", "restore-nouveau", "remove-key",
                   "purge", "purge-put-back", "remove-packages", "reboot")
-# The RPMs that make up NV Guardian; keep in step with the helper's PACKAGE_NAMES.
-PACKAGE_NAMES = ("nv-guardian", "signed-nvidia")
+# The RPM NV Guardian ships in (signed-nvidia included); keep in step with the
+# helper's PACKAGE_NAMES.
+PACKAGE_NAMES = ("nv-guardian",)
 READ_COMMANDS = ("status", "check", "kargs")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -144,7 +145,7 @@ class RealBackend:
         return Command("pkexec", (str(self.helper), action))
 
     def installed_packages(self) -> list[str]:
-        """Which NV Guardian RPMs are installed (rpm -q needs no root)."""
+        """The NV Guardian RPM, if installed (rpm -q needs no root)."""
         import subprocess
 
         found = []

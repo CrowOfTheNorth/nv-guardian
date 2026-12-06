@@ -46,6 +46,7 @@ from nvidia_guardian.uninstall import (
     PENDING,
     RUNNING,
     Choices,
+    Facts,
     Step,
     summary_lines,
 )
@@ -54,7 +55,8 @@ TITLE = "Uninstall NV Guardian"
 INTRO = ("NV Guardian first puts a driver back, so your screen keeps working, and then "
          "removes itself. You'll see a summary before anything changes.")
 DRIVER_QUESTION = "Which driver should your computer use afterwards?"
-RPMFUSION_LABEL = "The RPM Fusion NVIDIA driver (recommended)"
+RPMFUSION_LABEL = "The RPM Fusion NVIDIA driver"
+RECOMMENDED = " (recommended)"
 RPMFUSION_TEXT = ("The usual NVIDIA driver for Fedora, with full graphics speed. Anti-cheat games "
                   "such as Fortnite won't run with it.")
 NOUVEAU_LABEL = "The open-source nouveau driver"
@@ -67,8 +69,13 @@ KEY_TEXT = ("Keeping it is harmless: it only lets your computer trust drivers si
 PUT_BACK_LABEL = "Put back the settings of the tools NV Guardian took over from"
 PUT_BACK_TEXT = ("NV Guardian kept a copy of {tools} settings when it took over. Only put them "
                  "back if you're going to use that tool again; otherwise they're deleted.")
-PASSWORD_TEXT = ("A blue screen will appear when your computer restarts and ask for a "
-                 "one-time password. Choose one now.")
+PASSWORD_KEY_TEXT = ("To remove the security key, a blue screen will appear when your computer "
+                     "restarts and ask for a one-time password. Choose one now.")
+# RPM Fusion's driver is signed on this computer, so Secure Boot refuses it
+# until its key is trusted on the blue screen.
+PASSWORD_RPMFUSION_TEXT = ("The RPM Fusion driver needs its own security key. A blue screen may "
+                           "appear when your computer restarts and ask for a one-time password. "
+                           "Choose one now.")
 SUMMARY_TITLE = "Here's what will happen"
 SUMMARY_NOTE = ("Nothing has changed yet. You may be asked for your administrator password "
                 "more than once.")
@@ -119,6 +126,8 @@ class UninstallPage(QWidget):
         self._packages: list[str] = []
         self._backups: list[str] = []
         self._password: bytes | None = None
+        self._facts = Facts()
+        self._driver_picked = False
 
         self.choose = self._build_choose()
         self.summary = self._build_summary()
@@ -151,6 +160,7 @@ class UninstallPage(QWidget):
             note.setContentsMargins(24, 0, 0, 4)
             bl.addWidget(note)
             button.toggled.connect(self._update_choose)
+            button.clicked.connect(self._on_driver_picked)
         pl.addWidget(box)
 
         box, bl = card()
@@ -169,7 +179,8 @@ class UninstallPage(QWidget):
         pl.addWidget(box)
 
         self.password_box, wl = card()
-        wl.addWidget(_note(PASSWORD_TEXT))
+        self.password_note = _note()
+        wl.addWidget(self.password_note)
         self.password_fields = (QLineEdit(), QLineEdit())
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -284,20 +295,39 @@ class UninstallPage(QWidget):
 
     # ---- state ----------------------------------------------------------------------
 
+    def set_facts(self, facts: Facts) -> None:
+        """What's on this computer. Sets the default driver (nouveau without an
+        NVIDIA card) unless the user already picked one."""
+        self._facts = facts
+        no_gpu = facts.nvidia_gpu is False
+        self.rpmfusion.setText(RPMFUSION_LABEL + ("" if no_gpu else RECOMMENDED))
+        self.nouveau.setText(NOUVEAU_LABEL + (RECOMMENDED if no_gpu else ""))
+        if not self._driver_picked:
+            (self.nouveau if no_gpu else self.rpmfusion).setChecked(True)
+        # Nothing to remove when the key isn't enrolled.
+        self.remove_key.setEnabled(facts.key_enrolled is not False)
+        self._update_choose()
+
+    def set_backups(self, backups: list[str]) -> None:
+        self._backups = list(backups)
+        tools = " and ".join(_tool_name(b) for b in self._backups)
+        self.put_back_note.setText(PUT_BACK_TEXT.format(tools=f"{tools}'s" if tools else "their"))
+        self.put_back_box.setVisible(bool(self._backups))
+
+    def _on_driver_picked(self, *_args) -> None:
+        self._driver_picked = True
+
     def reset(self, packages: list[str] | None = None, old_tool_backups: list[str] | None = None,
-              ublue_key_enrolled: bool | None = None) -> None:
+              facts: Facts | None = None) -> None:
         """Back to the first part, with nothing chosen but the defaults."""
         self._packages = list(packages or [])
         self._backups = list(old_tool_backups or [])
         self._password = None
-        self.rpmfusion.setChecked(True)
+        self._driver_picked = False
         self.remove_key.setChecked(False)
-        # Nothing to remove when the key isn't enrolled.
-        self.remove_key.setEnabled(ublue_key_enrolled is not False)
+        self.set_facts(facts or Facts())
         self.put_back.setChecked(False)
-        tools = " and ".join(_tool_name(b) for b in self._backups)
-        self.put_back_note.setText(PUT_BACK_TEXT.format(tools=f"{tools}'s" if tools else "their"))
-        self.put_back_box.setVisible(bool(self._backups))
+        self.set_backups(self._backups)
         for f in self.password_fields:
             f.clear()
         self.choose_status.setVisible(False)
@@ -326,7 +356,10 @@ class UninstallPage(QWidget):
             p.setVisible(p is part)
 
     def _update_choose(self, *_args) -> None:
-        self.password_box.setVisible(self.choices().needs_password)
+        choices = self.choices()
+        self.password_note.setText(PASSWORD_RPMFUSION_TEXT if choices.driver == DRIVER_RPMFUSION
+                                   else PASSWORD_KEY_TEXT)
+        self.password_box.setVisible(choices.needs_password)
 
     def _on_continue(self) -> None:
         from nvidia_guardian.ui.setup_assistant import password_problem
@@ -346,7 +379,8 @@ class UninstallPage(QWidget):
             item = self._summary_layout.takeAt(0)
             if item.widget() is not None:
                 item.widget().setParent(None)
-        for n, line in enumerate(summary_lines(choices, self._packages, self._backups), 1):
+        for n, line in enumerate(summary_lines(choices, self._packages, self._backups,
+                                              self._facts), 1):
             self._summary_layout.addWidget(_note(f"{n}. {line}"))
         self._show_part(self.summary)
 
@@ -374,12 +408,7 @@ class UninstallPage(QWidget):
     # ---- called by the controller ----------------------------------------------------------
 
     def set_steps(self, steps: list[Step]) -> None:
-        while self._steps_layout.count():
-            item = self._steps_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().setParent(None)
-        for step in steps:
-            self._steps_layout.addWidget(QLabel(_step_html(step)))
+        _show_steps(self._steps_layout, steps)
 
     def step_texts(self) -> list[str]:
         return [self._steps_layout.itemAt(i).widget().text()
@@ -407,12 +436,7 @@ class UninstallPage(QWidget):
                   delete_queued: bool) -> None:
         from nvidia_guardian.ui.setup_assistant import GUIDE_STEPS
 
-        while self._check_layout.count():
-            item = self._check_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().setParent(None)
-        for step in steps:
-            self._check_layout.addWidget(QLabel(_step_html(step)))
+        _show_steps(self._check_layout, steps)
         blue = []
         for queued, intro, kind in ((enroll_queued, BLUE_ENROLL, "enroll"),
                                     (delete_queued, BLUE_DELETE, "delete")):
@@ -438,6 +462,20 @@ class UninstallPage(QWidget):
 
 def _tool_name(backup: str) -> str:
     return "nvidia-flatpak-sync" if backup.startswith("nvidia-flatpak-sync") else "fortnite-on-linux"
+
+
+def _show_steps(layout: QVBoxLayout, steps: list[Step]) -> None:
+    """One label per step, kept and updated in place as the steps run."""
+    while layout.count() > len(steps):
+        layout.takeAt(layout.count() - 1).widget().deleteLater()
+    while layout.count() < len(steps):
+        label = QLabel()
+        # Not auto-detected: a line without tags would show "&nbsp;" literally.
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+    for i, step in enumerate(steps):
+        layout.itemAt(i).widget().setText(_step_html(step))
 
 
 def _step_html(step: Step) -> str:

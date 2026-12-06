@@ -21,9 +21,15 @@
     <p>
       Open NV Guardian from your app menu. To remove it completely and put
       another NVIDIA or open-source driver back, use "Uninstall NV Guardian"
-      in the app menu, not your software center.
+      in the app menu. While the signed driver is installed, your software
+      center can't remove it.
     </p>
   </description>
+  <icon type="stock">nvidia-guardian</icon>
+  <categories>
+    <category>Settings</category>
+    <category>HardwareSettings</category>
+  </categories>
   <launchable type="desktop-id">nvidia-guardian.desktop</launchable>
   <url type="homepage">https://github.com/CrowOfTheNorth/nv-guardian</url>
   <url type="bugtracker">https://github.com/CrowOfTheNorth/nv-guardian/issues</url>

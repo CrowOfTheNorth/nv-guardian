@@ -16,12 +16,12 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 | Phase | State |
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
-| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.0) |
+| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.1) |
 | 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup assistant | **Done** |
 | 4A. Settings applied at once, daily check, restore, logs, diagnostics, tray-only starts | **Done** |
 | 4B part 1. Flatpak runtime sync, guided uninstall, package protection, About/Support | **Done** |
-| 4B part 2a. Local RPM packaging (two packages, mock), no-GPU test mode | **Done** |
+| 4B part 2a. Local RPM packaging (one RPM, mock), no-GPU test mode, fixes from the first VM test | **Done** |
 | 4B part 2b. Signing key, GitHub repos and releases, COPR, self-update | Not started |
 
 What works now:
@@ -181,7 +181,7 @@ From this folder (no `PYTHONPATH` needed):
 ```
 
 `data/nvidia-guardian.desktop` ("NV Guardian", `--show`) and
-`data/nvidia-guardian-uninstall.desktop` ("Uninstall NV Guardian",
+`data/uninstall-nvidia-guardian.desktop` ("Uninstall NV Guardian",
 `--uninstall`) are the two app menu entries; the RPM installs them (see
 "Packaging").
 
@@ -221,7 +221,7 @@ tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 | `flatpak-runtime-behind` | Game compatibility: ⚠ Flatpak runtime, **Fix now** installs it |
 | `update-no-flatpak-runtime` | Update available, but Flathub has no matching runtime yet: warning on the Driver update page |
 | `old-flatpak-sync` | Set up before 0.4.0 with nvidia-flatpak-sync still active: Settings → **Take over**, then **Remove** |
-| `uninstall` | Everything to uninstall: both old tools' backups, the two packages. Settings → Uninstall NV Guardian… |
+| `uninstall` | Everything to uninstall: both old tools' backups, the package. Settings → Uninstall NV Guardian… |
 | `uninstall-no-rpmfusion` | RPM Fusion's non-free source is off: the uninstall stops at the first step and says why |
 
 **Uninstall** works in every scenario (it's safe: only the fake helper runs).
@@ -269,8 +269,9 @@ Privileged actions only go through
 (`helper/nvidia-guardian-helper`) takes exactly one action from a fixed list
 (`check-update`, `update`, `setup`, `mok-cleanup`, `kargs`, `adopt`,
 `adopt-no-timer`, `timer-on`, `timer-off`, `restore` (password on stdin),
+`restore-nouveau`, `remove-key`, `purge`, `purge-put-back`, `remove-packages`,
 `remove-old-tool`, `reboot`;
-`self-update` is reserved and refused until Phase 4B) and runs one fixed
+`self-update` is reserved and refused until Phase 4B part 2b) and runs one fixed
 `signed-nvidia` command line with a clean environment. It only trusts a
 root-owned, non-writable `signed-nvidia` in `/usr/bin`, `/usr/sbin` or
 `/usr/local/sbin`, in that order.
@@ -291,29 +292,38 @@ removes the helper and policy.
 
 ## Packaging
 
-Two noarch RPMs, built for Fedora 45 x86_64 with mock:
+One noarch RPM, `nv-guardian`, built for Fedora 45 x86_64 with mock. It
+contains the app and signed-nvidia, which stays its own source repo in
+`../signed-nvidia`:
 
 ```bash
 sudo dnf install mock && sudo usermod -aG mock $USER   # once; log out and in again
-make rpm            # nv-guardian and ../signed-nvidia, both into dist/
-make rpm-local      # quicker rpmbuild on this machine (no mock), also both
+make rpm            # dist/nv-guardian-<version>.noarch.rpm
+make rpm-local      # quicker rpmbuild on this machine (no mock)
 ```
 
-`make rpm` builds from the last commit (`git archive HEAD`), so commit first;
-it warns if the tree has uncommitted changes. The version in `pyproject.toml`
-must match `nv-guardian.spec`. Both RPMs are unsigned until Phase 4B part 2b.
+`make rpm` builds from the last commit of both repos (`git archive HEAD`), so
+commit first; it warns about uncommitted changes. The versions in
+`pyproject.toml` and the `signed-nvidia` script must match `nv-guardian.spec`.
+Both test suites run in `%check`. The RPM is unsigned until Phase 4B part 2b.
 
-| Package | Installs |
+| From | Installs |
 |---|---|
-| `nv-guardian` (`nv-guardian.spec`) | The Python package; `/usr/bin/nvidia-guardian`; the root helper at `/usr/libexec/nvidia-guardian/helper` and its polkit policy; the two app menu entries (**NV Guardian**, **Uninstall NV Guardian**); the icon in `/usr/share/icons/hicolor/<size>/apps/nvidia-guardian.png`; AppStream metadata (`io.github.CrowOfTheNorth.NVGuardian`, so Discover can show it). Requires `signed-nvidia`, `python3-pyside6`, `python3-qrcode`, `qt6-qtsvg`, `polkit`, `libnotify`, `pciutils` and the rest |
-| `signed-nvidia` (`../signed-nvidia/signed-nvidia.spec`) | `/usr/bin/signed-nvidia`, the daily check timer (off until setup turns it on), `signed-nvidia-flatpak.service` (enabled; only does work after an update) |
+| this repo | The Python package; `/usr/bin/nvidia-guardian`; the root helper at `/usr/libexec/nvidia-guardian/helper` and its polkit policy; the two app menu entries (**NV Guardian**, **Uninstall NV Guardian**); the icon in `/usr/share/icons/hicolor/<size>/apps/nvidia-guardian.png`; AppStream metadata (`io.github.CrowOfTheNorth.NVGuardian`) |
+| `../signed-nvidia` | `/usr/bin/signed-nvidia`, the daily check timer (off until setup turns it on), `signed-nvidia-flatpak.service` (enabled; only does work after an update) |
 
 The autostart entry (Settings) is written per user when the setting is on; in
 an installed copy it runs `/usr/bin/nvidia-guardian` with the theme
 icon, never a path into a checkout. The package is called `nv-guardian`; the
-command, module and icon names stay `nvidia-guardian`. `signed-nvidia` must be
-installed before (or together with) `nv-guardian`, since no repository has it
-yet. `docs/VM_TEST.md` walks through testing both RPMs in a virtual machine.
+command, module and icon names stay `nvidia-guardian`. `docs/VM_TEST.md` walks
+through testing the RPM in a virtual machine.
+
+**What Discover shows:** for a downloaded `.rpm`, Discover takes the title from
+the file name up to the first dot ("nv-guardian-0") and always uses a generic
+icon. Nothing in the package can change that page. The real name, icon and
+developer come from the AppStream metadata once it's installed. Its **Launch**
+button opens the first `.desktop` file in the package, which is why the
+uninstall entry is called `uninstall-nvidia-guardian.desktop`.
 
 ## Tests
 
@@ -424,8 +434,9 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   place they appear; the wording test allows them only inside “quotes”.
 - The illustrations are drawn mockups generated by `tools/make_mok_screens.py`,
   not screenshots.
-- The "What will happen" screen promises the RPM Fusion restore "in a later
-  version", since restore is Phase 4.
+- The "What will happen" and install screens name the driver in use now (RPM
+  Fusion, another NVIDIA driver or nouveau) and point to **Uninstall NV
+  Guardian** for going back.
 - `adopt` and `adopt-no-timer` were added to the helper's allowlist. The daily-check
   checkbox picks between them, so the helper still takes exactly one argument.
 
@@ -499,14 +510,14 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   `VAAPI.nvidia` or anything else; an old one is removed only once the new
   one of the same kind is installed.
 - **Package protection:** while the Universal Blue driver is installed,
-  `/etc/dnf/protected.d/signed-nvidia.conf` makes dnf (and Discover) refuse to
-  remove signed-nvidia. `restore` deletes it as its very last step, so the
-  uninstall can only remove the packages after the driver is back.
+  `/etc/dnf/protected.d/nv-guardian.conf` makes dnf (and Discover) refuse to
+  remove `nv-guardian`. `restore` deletes it as its very last step, so the
+  uninstall can only remove the package after the driver is back.
 - **Uninstall order:** driver (`restore` / `restore-nouveau`) → key
   (`remove-key`, optional) → `purge` (or `purge-put-back`) → the user's files
   (in the app: settings, autostart, logs, cache) → `remove-packages` (in the
-  helper: `dnf remove` of whichever of `nv-guardian` and `signed-nvidia`
-  are installed as RPMs; skipped when none are). The one-time password is
+  helper: `dnf remove nv-guardian`, then `rpm -q` to check it's really gone;
+  skipped when it isn't installed as an RPM). The one-time password is
   asked once and kept in memory only until the last step that needs it.
   "Restart to finish" asks logind directly (`systemctl reboot`), because the
   helper may be gone by then.
@@ -521,11 +532,18 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 - **Names:** the RPM is `nv-guardian` (matching the repo); the command, Python
   module, desktop files and icon stay `nvidia-guardian`, so settings and
   autostart entries from earlier runs keep working.
-- **No scriptlets in nv-guardian.** signed-nvidia's RPM uses the systemd
-  macros plus a preset (timer disabled, Flatpak service enabled). Removing it
-  never touches the driver, keys or dnf.conf; on a full erase it only deletes
-  the `protected.d` file (which `restore` normally removed already) and warns
-  if signed-nvidia still manages the driver.
+- **One RPM.** The first test build had signed-nvidia as a package of its own;
+  it's now built into `nv-guardian`, which obsoletes the old one.
+- **Scriptlets** only handle signed-nvidia's systemd units, with a preset (timer
+  disabled, Flatpak service enabled). Removing the package never touches the
+  driver, keys or dnf.conf; on a full erase it only deletes its own
+  `protected.d` file (which `restore` normally removed already) and warns if
+  it still manages the driver.
+- **The uninstall password** is asked for when "remove the key" is ticked, and
+  when going back to RPM Fusion, whose own key may have to be trusted on the
+  blue screen. Otherwise the fields are hidden.
+- **Without an NVIDIA card** the uninstall suggests nouveau, and the summary
+  leaves out drivers and Flatpak runtimes that aren't installed.
 - **TEST_NO_GPU=1** (in `/etc/signed-nvidia.conf`) lets setup run in a VM:
   signed-nvidia warns instead of stopping, reports `test_no_gpu` in
   `status --json`, and NV Guardian shows a red **TEST MODE** tag in the

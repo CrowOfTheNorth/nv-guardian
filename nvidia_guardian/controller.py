@@ -283,6 +283,10 @@ class AppController(QObject):
         self.snapshot_changed.emit(snap)
         self.compat.show_check(snap.check)
         self._refresh_update_page()
+        # "Uninstall NV Guardian" can open before the first status is in.
+        if snap.status is not None and self.uninstall_page.current_part() == "choose":
+            self.uninstall_page.set_facts(un.Facts.from_status(snap.status))
+            self.uninstall_page.set_backups(snap.status.old_tool_backups)
         manual = self._manual_check == "done"
         if manual:
             self._manual_check = ""
@@ -610,7 +614,7 @@ class AppController(QObject):
             st = self.snapshot.status if self.snapshot else None
             page.reset(packages=self.backend.installed_packages(),
                        old_tool_backups=st.old_tool_backups if st else [],
-                       ublue_key_enrolled=st.ublue_key_enrolled if st else None)
+                       facts=un.Facts.from_status(st))
         self.main.show_page(PAGE_UNINSTALL)
 
     def leave_uninstall(self) -> None:
@@ -631,6 +635,9 @@ class AppController(QObject):
         for step in self._un_steps:
             if step.state in (un.FAILED, un.NOT_RUN):
                 step.state = un.PENDING
+                # Gone after all (then the helper is gone too and can't be asked).
+                if step.key == un.STEP_PACKAGES and not self.backend.installed_packages():
+                    step.state = un.DONE
         return self._uninstall_next()
 
     def _uninstall_next(self) -> bool:
@@ -832,7 +839,13 @@ class AppController(QObject):
             return
         elif self._uninstall_step_running(action):
             self._current_action = ""
-            self._uninstall_step_finished(code, cancelled)
+            step = self._un_steps[self._un_index]
+            try:
+                self._uninstall_step_finished(code, cancelled)
+            except Exception as exc:  # never leave the page on "Uninstalling…"
+                log.exception("uninstall step %s", step.key)
+                self.uninstall_page.append_output(f"{type(exc).__name__}: {exc}")
+                self._uninstall_step_failed(self._un_steps[self._un_index], "failed")
             self.update_tray()
             if not self.uninstalled:
                 self.refresh()

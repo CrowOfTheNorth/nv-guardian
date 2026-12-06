@@ -71,7 +71,8 @@ def status(boot: str, **changes) -> dict:
         "akmods_mok_enrolled": False, "foreign_moks": [], "mok_delete_pending": False,
         "akmod_installed": False, "fortnite_on_linux": False,
         "nvidia_flatpak_sync": False, "old_tool_backups": [], "protected": True,
-        "flatpak_sync_pending": None,
+        "flatpak_sync_pending": None, "nvidia_gpu": True, "nvidia_packages": True,
+        "flatpak_nvidia_runtimes": True,
         "boot_id": boot, "requested_in_boot": {"enroll": None, "delete": None, "kargs": None},
     }
     req = changes.pop("requested", {})
@@ -253,7 +254,8 @@ def main() -> None:
     d = fixture("setup-test-no-gpu")
     write_state(d, rpmfusion("boot-1", test_no_gpu=True, loaded_driver=None,
                              module_signer=None, akmod_installed=False,
-                             akmods_mok_enrolled=False, foreign_moks=[]),
+                             akmods_mok_enrolled=False, foreign_moks=[], nvidia_gpu=False,
+                             nvidia_packages=False, flatpak_nvidia_runtimes=False),
                 check("kargs", "module_signer"), kargs(True))
     (d / "lspci.txt").write_text(VM_GPU, encoding="utf-8")
 
@@ -293,13 +295,13 @@ def phase4b_fixtures() -> None:
     write_patch(d / "after-adopt", "status",
                 {"old_tool_backups": ["nvidia-flatpak-sync.actions.bak"]})
 
-    # Everything there is to uninstall: both old tools' backups, the packages.
+    # Everything there is to uninstall: both old tools' backups, the package.
     d = fixture("uninstall")
     write_state(d, status("boot-1", old_tool_backups=["80-fortnite-on-linux.repo.bak",
                                                       "nvidia-flatpak-sync.actions.bak"]),
                 check(), kargs(False))
     write_available(d, update=False)
-    (d / "packages.txt").write_text("nv-guardian\nsigned-nvidia\n", encoding="utf-8")
+    (d / "packages.txt").write_text("nv-guardian\n", encoding="utf-8")
 
     # The same, but RPM Fusion's non-free source is off: restore stops at once.
     d = fixture("uninstall-no-rpmfusion")
@@ -340,7 +342,7 @@ def uninstall_actions(d: Path) -> None:
         "dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda kernel-devel-" + KERNEL,
         "==> Queuing the akmods key; enroll it on the blue screen at next boot",
         "akmods --force",
-        "    removed: /etc/dnf/protected.d/signed-nvidia.conf",
+        "    removed: /etc/dnf/protected.d/nv-guardian.conf",
         "==> Restored. Reboot. Normal kernel and driver updates are back on."])
     write_patch(d / "after-restore", "status", {**GONE, "akmod_installed": True})
     write_action(d, "restore-nouveau", [
@@ -358,7 +360,7 @@ def uninstall_actions(d: Path) -> None:
         "    removed: Flatpak runtime org.freedesktop.Platform.GL.nvidia-620-85-02 (system)",
         "==> Removing the Flatpak graphics runtime org.freedesktop.Platform.GL32.nvidia-620-85-02 (system)",
         "    removed: Flatpak runtime org.freedesktop.Platform.GL32.nvidia-620-85-02 (system)",
-        "    removed: /etc/dnf/protected.d/signed-nvidia.conf",
+        "    removed: /etc/dnf/protected.d/nv-guardian.conf",
         "==> Restored. Reboot. Normal kernel and driver updates are back on."])
     write_patch(d / "after-restore-nouveau", "status", {**GONE, "akmod_installed": False,
                                                         "loaded_driver": None})
@@ -383,8 +385,8 @@ def uninstall_actions(d: Path) -> None:
         "    put back: /etc/dnf/repos.override.d/80-fortnite-on-linux.repo",
         "    put back: /etc/dnf/libdnf5-plugins/actions.d/nvidia-flatpak-sync.actions", *purge])
     write_action(d, "remove-packages", [
-        "Removing: nv-guardian signed-nvidia",
-        "[FAKE BACKEND] (dnf remove -y --noautoremove nv-guardian signed-nvidia)",
+        "Removing: nv-guardian",
+        "[FAKE BACKEND] (dnf remove -y --noautoremove nv-guardian)",
         "Complete!"])
 
 

@@ -33,6 +33,9 @@
   "old_tool_backups": [],
   "protected": true,
   "flatpak_sync_pending": null,
+  "nvidia_gpu": true,
+  "nvidia_packages": true,
+  "flatpak_nvidia_runtimes": true,
   "boot_id": "boot-2",
   "requested_in_boot": {
     "enroll": null,

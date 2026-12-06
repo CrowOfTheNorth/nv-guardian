@@ -1,6 +1,6 @@
-# Testing the RPMs in a virtual machine
+# Testing the RPM in a virtual machine
 
-This walks through testing both RPMs in a virt-manager VM: a fresh Fedora 45
+This walks through testing the `nv-guardian` RPM in a virt-manager VM: a fresh Fedora 45
 KDE install with Secure Boot and TPM. It covers installing by double-click,
 setup up to the blue key screen, and the guided uninstall. The VM has no
 NVIDIA card, so it uses signed-nvidia's `TEST_NO_GPU=1` override. Nothing here
@@ -9,7 +9,7 @@ touches the host's driver, keys or boot settings.
 Write down anything that differs from what's described here; that's what the
 test is for.
 
-## 1. Build the RPMs (host)
+## 1. Build the RPM (host)
 
 Once (root, so run it yourself):
 
@@ -22,13 +22,13 @@ Then:
 
 ```bash
 cd ~/nvidia-guardian-v2
-make rpm                          # builds both, from the last commit
+make rpm                          # from the last commit of both repos
 ls dist/*.noarch.rpm
 ```
 
-You should get `nv-guardian-0.2.0~dev0-1.fc45.noarch.rpm` and
-`signed-nvidia-0.4.0-1.fc45.noarch.rpm`. Without mock, `make rpm-local` builds
-the same two files with this machine's rpmbuild.
+You should get one file, `nv-guardian-0.2.0~dev0-2.fc45.noarch.rpm`; signed-nvidia
+is inside it. Without mock, `make rpm-local` builds the same file with this
+machine's rpmbuild.
 
 ## 2. Create the VM (host)
 
@@ -69,8 +69,9 @@ ls /sys/class/iommu                           # expect: dmar0 (anything, not emp
 If Secure Boot shows disabled, the VM was created with non-Secure-Boot
 firmware or without enrolled keys. Recreate it with the `secboot` firmware.
 
-Optional: in virt-manager, take a snapshot now ("fresh") so you can repeat the
-test from here.
+In virt-manager, take a snapshot now ("fresh") so you can repeat the test from
+here. If you tested the earlier two-RPM build, go back to that snapshot first
+instead of installing over it.
 
 Turn on the test override (root, in the VM):
 
@@ -78,7 +79,7 @@ Turn on the test override (root, in the VM):
 echo 'TEST_NO_GPU=1' | sudo tee /etc/signed-nvidia.conf
 ```
 
-## 4. Copy the RPMs into the VM
+## 4. Copy the RPM into the VM
 
 On the host:
 
@@ -87,31 +88,30 @@ sudo firewall-cmd --zone=libvirt --add-port=8000/tcp     # until the host's next
 /usr/bin/python3 -m http.server 8000 --directory ~/nvidia-guardian-v2/dist
 ```
 
-In the VM's browser, open `http://192.168.122.1:8000/` and download both
-`.rpm` files to Downloads. Stop the server with Ctrl+C afterwards; the
+In the VM's browser, open `http://192.168.122.1:8000/` and download the
+`.rpm` file to Downloads. Stop the server with Ctrl+C afterwards; the
 firewall port closes when the host reboots (or now, with
 `sudo firewall-cmd --zone=libvirt --remove-port=8000/tcp`).
 
 ## 5. Install by double-click
 
-signed-nvidia isn't in any repository yet, so install it **first**:
-
-1. In Dolphin → Downloads, double-click `signed-nvidia-…rpm`. Discover should
-   open it; click **Install** and type your password.
-2. Then double-click `nv-guardian-…rpm` → **Install**.
+In Dolphin → Downloads, double-click `nv-guardian-…rpm`. Discover should open
+it; click **Install** and type your password. That's the whole install.
 
 What to note:
-- Does Discover open the files at all? Does it refuse them because they're
-  unsigned? Signing comes in part 2b, so a refusal is a finding, not a
-  failure. The fallback, in Konsole:
-  `sudo dnf install ~/Downloads/signed-nvidia-*.rpm ~/Downloads/nv-guardian-*.rpm`
-- Does Discover show the name, summary, description and icon for
-  nv-guardian?
+- Before installing, Discover shows "nv-guardian-0" and a generic icon. It
+  takes both from the file itself, and the package can't change them.
+- After installing, does **Launch** open NV Guardian (not the uninstall page)?
+  Search Discover for "NV Guardian": does it show the real name, icon and
+  developer? (It may need a restart of Discover.)
+- If Discover refuses the file, in Konsole:
+  `sudo dnf install ~/Downloads/nv-guardian-*.rpm`
 
 Check:
 
 ```bash
-rpm -q nv-guardian signed-nvidia
+rpm -q nv-guardian
+rpm -qi nv-guardian | grep -E 'Vendor|Packager'   # expect: CrowOfTheNorth
 systemctl is-enabled signed-nvidia-check.timer signed-nvidia-flatpak.service
                                   # expect: disabled, enabled
 signed-nvidia status --json | grep -o '"test_no_gpu":[a-z]*'    # expect: true
@@ -132,7 +132,8 @@ both with the NV Guardian icon.
    anti-cheat games (password prompt), then **Restart**.
 4. After the restart, open NV Guardian again (or let autostart open it, if
    you turned that on). Setup continues at the **security key** step. Choose
-   a one-time password (write it down), and it queues the key. The VM needs
+   a one-time password (write it down), and it queues the key. Setup must then
+   move on to the blue-screen steps, not ask for the password again. The VM needs
    internet here, since it downloads the Universal Blue key. Then
    **Restart**.
 5. **Blue screen** (in the VM window, within about 10 seconds): press a key →
@@ -157,13 +158,18 @@ in odd places.
 
 1. App menu → **Uninstall NV Guardian**.
 2. Choose **nouveau** as the driver (RPM Fusion would need its repository and
-   a real card). Tick **Also remove the Universal Blue security key**, so the
+   a real card). It should already be selected and marked as recommended,
+   because there's no NVIDIA card. The password fields stay hidden until you
+   tick the key box. Tick **Also remove the Universal Blue security key**, so the
    blue-screen Delete step gets tested too.
-3. Read the summary, then start. Enter a one-time password when asked (for
-   removing the key).
+3. Enter a one-time password (for removing the key) and continue. The summary
+   shouldn't list removing an NVIDIA driver or Flatpak runtimes, since none are
+   installed. Then start.
 4. Watch the checklist: switch to nouveau → remove key → remove what NV
    Guardian added (including the startup settings) → your files → remove the
-   programs. Each step should show real "removed: …" / "changed: …" lines.
+   program. Steps get ticked off as they finish. Each step should show real "removed: …" / "changed: …" lines.
+   If a step fails, the page must say so and offer **Try again**. Please send
+   the text under Details and `/var/log/dnf5.log` if that happens.
 5. **Restart to finish.** Blue screen: press a key → **Delete MOK** →
    **Continue** → **Yes** → the password → **Reboot**.
 
@@ -173,7 +179,8 @@ Check for leftovers:
 rpm -qa | grep -E 'nv-guardian|signed-nvidia'      # expect: nothing
 grep -n exclude /etc/dnf/dnf.conf                  # expect: no kernel/nvidia hold
 systemctl list-timers --all | grep -i nvidia       # expect: nothing
-ls /etc/dnf/protected.d/ /var/lib/signed-nvidia 2>&1
+ls /etc/dnf/protected.d/                           # expect: no nv-guardian.conf
+ls -d /var/lib/signed-nvidia /etc/pki/signed-nvidia 2>&1   # expect: No such file, twice
 mokutil --list-enrolled | grep -i 'universal\|ublue'   # expect: nothing
 cat /proc/cmdline                                  # anti-cheat arguments gone
 ls ~/.config/autostart ~/.config/nvidia-guardian 2>&1
@@ -184,7 +191,7 @@ with `sudo rm /etc/signed-nvidia.conf`.
 
 ## Not covered here
 
-- Package protection (dnf refusing to remove signed-nvidia) only starts once
-  the driver is installed, so it needs real hardware.
+- Package protection (dnf and Discover refusing to remove nv-guardian) only
+  starts once the driver is installed, so the real thing needs real hardware.
 - Updates, Flatpak runtime sync and anything needing a working NVIDIA driver.
 - Signed packages, the repository and self-update (part 2b).

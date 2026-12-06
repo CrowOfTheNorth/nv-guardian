@@ -95,6 +95,24 @@ def _rebooted_since(requested: str | None, current: str | None) -> bool:
     return bool(requested) and bool(current) and requested != current
 
 
+def _queued(pending: bool | None, requested: str | None, current: str | None) -> bool:
+    """A key request is waiting for the blue screen. Only root can read the
+    request itself, so "unknown" counts when we queued one in this boot."""
+    return bool(pending) or (pending is None and _same_boot(requested, current))
+
+
+DRIVER_RPMFUSION, DRIVER_NVIDIA, DRIVER_NOUVEAU = "rpmfusion", "nvidia", "nouveau"
+
+
+def current_driver(st: StatusInfo | None) -> str:
+    """The driver that setup is about to replace."""
+    if st is not None and st.akmod_installed:
+        return DRIVER_RPMFUSION
+    if st is None or st.nvidia_packages or st.installed_driver or st.loaded_driver:
+        return DRIVER_NVIDIA
+    return DRIVER_NOUVEAU
+
+
 INTRO_STAGES = (STAGE_KARGS, STAGE_ENROLL, STAGE_INSTALL)
 
 
@@ -155,7 +173,7 @@ def _derive(facts: SetupFacts, *, setup_complete: bool = False,
     if not st.ublue_key_enrolled:
         if _rebooted_since(st.enroll_requested_boot, st.boot_id):
             return StageResult(STAGE_ENROLL, missed=True)
-        if st.ublue_key_pending:
+        if _queued(st.ublue_key_pending, st.enroll_requested_boot, st.boot_id):
             return StageResult(STAGE_ENROLL_REBOOT)
         return StageResult(STAGE_ENROLL)
 
@@ -169,7 +187,8 @@ def _derive(facts: SetupFacts, *, setup_complete: bool = False,
 
     # 5. Old security keys that anti-cheat rejects.
     if st.akmods_mok_enrolled or st.foreign_moks or _failed(ck, ("foreign_mok",)):
-        if _same_boot(st.delete_requested_boot, st.boot_id) and st.mok_delete_pending:
+        if (_same_boot(st.delete_requested_boot, st.boot_id)
+                and _queued(st.mok_delete_pending, st.delete_requested_boot, st.boot_id)):
             return StageResult(STAGE_REMOVE_REBOOT)
         return StageResult(STAGE_REMOVE_KEY,
                            missed=_rebooted_since(st.delete_requested_boot, st.boot_id))

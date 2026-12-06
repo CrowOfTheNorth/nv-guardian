@@ -14,8 +14,8 @@ Order (docs/REBUILD_PLAN.md, "App menu entries and a clean uninstall"):
 3. Remove everything signed-nvidia added (``purge``, or ``purge-put-back``
    to put the old tools' backed-up settings back first).
 4. Remove the user's own NV Guardian files: settings, autostart, logs, cache.
-5. Remove the NV Guardian packages (``remove-packages``), last, and only if
-   any are installed as RPMs.
+5. Remove the NV Guardian package (``remove-packages``), last, and only if
+   it's installed as an RPM.
 
 A step that fails (or whose password prompt is cancelled) stops the rest, so
 nothing is removed while the driver is still held.
@@ -66,6 +66,22 @@ class Choices:
 
 
 @dataclass
+class Facts:
+    """What's on this computer (None = unknown), from ``status --json``."""
+    nvidia_gpu: bool | None = None
+    nvidia_packages: bool | None = None
+    flatpak_runtimes: bool | None = None
+    key_enrolled: bool | None = None
+
+    @classmethod
+    def from_status(cls, st) -> Facts:
+        if st is None:
+            return cls()
+        return cls(st.nvidia_gpu, st.nvidia_packages, st.flatpak_nvidia_runtimes,
+                   st.ublue_key_enrolled)
+
+
+@dataclass
 class Step:
     key: str
     title: str
@@ -96,19 +112,29 @@ def plan_steps(choices: Choices, packages: list[str]) -> list[Step]:
     return steps
 
 
-def summary_lines(choices: Choices, packages: list[str], old_tool_backups: list[str]) -> list[str]:
-    """What will happen, in plain words, for the summary screen."""
+def summary_lines(choices: Choices, packages: list[str], old_tool_backups: list[str],
+                  facts: Facts | None = None) -> list[str]:
+    """What will happen, in plain words, for the summary screen. Things known
+    not to be installed aren't listed as being removed."""
+    facts = facts or Facts()
     lines = []
     if choices.driver == DRIVER_NOUVEAU:
-        lines += ["Remove the NVIDIA driver and switch to the open-source nouveau driver.",
-                  "Remove the Flatpak NVIDIA graphics runtimes (nouveau doesn't use them)."]
+        if facts.nvidia_packages is False:
+            lines.append("Use the open-source nouveau driver. No NVIDIA driver is installed, so "
+                         "there's none to remove.")
+        else:
+            lines.append("Remove the NVIDIA driver and switch to the open-source nouveau driver.")
+        if facts.flatpak_runtimes is not False:
+            lines.append("Remove the Flatpak NVIDIA graphics runtimes (nouveau doesn't use them).")
     else:
         lines += ["Put back the RPM Fusion NVIDIA driver.",
                   "If your computer has to trust RPM Fusion's driver again, a blue screen asks "
                   "for your one-time password when it restarts."]
     lines.append("Put your system's update settings back exactly as they were, so kernel and "
                  "driver updates come through normal system updates again.")
-    if choices.remove_key:
+    if facts.key_enrolled is False:
+        pass  # no key to remove or keep
+    elif choices.remove_key:
         lines.append("Remove the Universal Blue security key (a blue screen asks for your "
                      "one-time password when your computer restarts).")
     else:
