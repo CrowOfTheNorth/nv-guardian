@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.2.1"
+readonly PROG_VERSION="0.3.0"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -538,15 +538,17 @@ excludes_validate() {
 
 # Copies NEW over DST keeping DST's owner, mode and SELinux label.
 install_over() {
-  local new=$1 dst=$2 tmp="$2.$PROG.tmp"
+  local new=$1 dst=$2 tmp="$2.$PROG.tmp" ref=$2
+  # Putting back a removed file: take owner and mode from the saved copy.
+  [[ -e $dst ]] || ref=$new
   cp "$new" "$tmp"
-  chown --reference="$dst" "$tmp" 2>/dev/null || true
-  chmod --reference="$dst" "$tmp" 2>/dev/null || true
+  chown --reference="$ref" "$tmp" 2>/dev/null || true
+  chmod --reference="$ref" "$tmp" 2>/dev/null || true
   mv -f "$tmp" "$dst"
   command -v restorecon >/dev/null && restorecon "$dst" >/dev/null 2>&1 || true
 }
 
-EXCL_STAGE="" EXCL_NEW=""
+EXCL_STAGE="" EXCL_NEW="" EXCL_DONE=0
 
 # Works out the new dnf.conf (merged excludes) and checks it. Changes nothing.
 excludes_prepare() {
@@ -574,6 +576,7 @@ excludes_prepare() {
 # Puts the prepared dnf.conf in place (registers undo steps in a transaction).
 excludes_commit() {
   [[ -n $EXCL_NEW ]] || return 0
+  EXCL_DONE=1
   local sdir
   sdir=$(excl_state)
   if cmp -s "$EXCL_NEW" "$DNF_CONF"; then
@@ -1272,7 +1275,7 @@ cmd_adopt_quiet() {
 
   # Checks first: nothing has changed if any of these fail.
   if (( override )); then
-    excludes_prepare
+    [[ -n $EXCL_NEW ]] || excludes_prepare
     [[ -w $(dirname "$OLD_TOOL_OVERRIDE") ]] || die "can't move $OLD_TOOL_OVERRIDE aside"
     mkdir -p "$STATE_DIR"
     [[ -w $STATE_DIR ]] || die "can't write to $STATE_DIR"
@@ -1294,7 +1297,7 @@ cmd_adopt_quiet() {
       mv "$STATE_DIR/80-fortnite-on-linux.repo.bak" "$OLD_TOOL_OVERRIDE"
   fi
   if (( own )); then tx_commit; fi
-  info "Its script is left in /usr/local/sbin; remove it yourself if you like."
+  info "Its script and timer files are left in place; remove them with: $PROG remove-fortnite-on-linux"
   return 0
 }
 
@@ -1330,8 +1333,8 @@ cmd_adopt() {
   # From here on every change is undone if a later step fails.
   tx_begin
   cmd_adopt_quiet
-  if [[ -z $EXCL_NEW ]]; then excludes_prepare; fi
-  excludes_commit
+  # cmd_adopt_quiet already wrote them when it moved fortnite-on-linux's override aside.
+  if (( ! EXCL_DONE )); then excludes_commit; fi
 
   load_state
   KVER=$INST_KERNEL DRIVER_VER=$INST_DRIVER IMG_DIGEST=""
@@ -1374,6 +1377,63 @@ cmd_adopt() {
 fortnite_on_linux_present() {
   [[ -e $OLD_TOOL_OVERRIDE ]] && return 0
   systemctl list-unit-files "$OLD_TOOL_TIMER" 2>/dev/null | grep -q "$OLD_TOOL_TIMER"
+}
+
+# ---------------------------------------------------------------------------
+# remove-fortnite-on-linux: after adopt, delete the old tool's script and its
+# two systemd units. Only those three files, each checked to be the old
+# tool's; its dnf override stays backed up in $STATE_DIR and its own data in
+# /var/lib/fortnite-on-linux is left alone. All or nothing.
+# ---------------------------------------------------------------------------
+OLD_TOOL_SCRIPT="/usr/local/sbin/fortnite-on-linux"
+OLD_TOOL_UNIT_DIR="/etc/systemd/system"
+readonly OLD_TOOL_SERVICE="fortnite-on-linux-update.service"
+
+cmd_remove_old_tool() {
+  need_root remove-fortnite-on-linux
+  preflight
+  take_lock
+  [[ -e $STATE_DIR/state ]] || die "$PROG isn't managing the driver yet; run: sudo $PROG adopt"
+  [[ ! -e $OLD_TOOL_OVERRIDE ]] || die "fortnite-on-linux's dnf override is still active; run: sudo $PROG adopt"
+  if systemctl is-enabled --quiet "$OLD_TOOL_TIMER" 2>/dev/null; then
+    die "fortnite-on-linux's timer is still on; run: sudo $PROG adopt"
+  fi
+  # Each file must be a regular file that is recognisably the old tool's.
+  local f want files=()
+  for f in "$OLD_TOOL_UNIT_DIR/$OLD_TOOL_SERVICE" "$OLD_TOOL_UNIT_DIR/$OLD_TOOL_TIMER" "$OLD_TOOL_SCRIPT"; do
+    [[ -e $f || -L $f ]] || continue
+    [[ -f $f && ! -L $f ]] || die "$f isn't a regular file; nothing was removed"
+    case $f in
+      *.service) want="fortnite-on-linux --auto" ;;
+      *.timer)   want="OnCalendar=" ;;
+      *)         want="fortnite-on-linux-update" ;;
+    esac
+    grep -qF -- "$want" "$f" || die "$f doesn't look like fortnite-on-linux's; nothing was removed"
+    files+=("$f")
+  done
+  if (( ${#files[@]} == 0 )); then
+    info "fortnite-on-linux is already removed"
+    return 0
+  fi
+  log "Removing the old fortnite-on-linux tool"
+  printf '    %s\n' "${files[@]}"
+  confirm "Continue?" || die "cancelled"
+
+  tx_begin
+  tx_push "" systemctl daemon-reload
+  for f in "${files[@]}"; do
+    tx_save_file "$f" "put $f back"
+    run rm -f "$f"
+  done
+  run systemctl daemon-reload
+  tx_commit
+  if [[ -e $STATE_DIR/80-fortnite-on-linux.repo.bak ]]; then
+    info "Kept the backup of its dnf override: $STATE_DIR/80-fortnite-on-linux.repo.bak"
+  fi
+  if [[ -d /var/lib/fortnite-on-linux ]]; then
+    info "Its own data in /var/lib/fortnite-on-linux was left alone"
+  fi
+  log "fortnite-on-linux removed"
 }
 
 # ---------------------------------------------------------------------------
@@ -1549,6 +1609,8 @@ cmd_kargs() {
 # ---------------------------------------------------------------------------
 cmd_restore() {
   need_root restore
+  # Read the password before anything else can touch stdin.
+  if (( PASSWORD_STDIN )); then read_password_stdin; fi
   preflight
   take_lock
   dnf repolist --enabled 2>/dev/null | grep -q rpmfusion-nonfree \
@@ -1566,8 +1628,15 @@ cmd_restore() {
     run kmodgenca -a
   fi
   if ! mokutil --test-key /etc/pki/akmods/certs/public_key.der 2>&1 | grep -qi "already enrolled"; then
-    log "Queuing the akmods key; set a password and enroll it on the blue screen at next boot"
-    run mokutil --import /etc/pki/akmods/certs/public_key.der
+    log "Queuing the akmods key; enroll it on the blue screen at next boot"
+    if (( PASSWORD_STDIN )); then
+      make_hash_file
+      run mokutil --import /etc/pki/akmods/certs/public_key.der --hash-file "$HASH_FILE"
+      wipe_password
+    else
+      info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
+      run mokutil --import /etc/pki/akmods/certs/public_key.der
+    fi
   fi
   run akmods --force
   run systemctl disable --now "$CHECK_TIMER" "$UPDATE_TIMER" 2>/dev/null || true
@@ -1964,6 +2033,9 @@ Commands:
   kargs            Report the EAC kernel arguments on each boot entry (--apply adds them)
   mok-cleanup      Queue removal of enrolled MOKs that EAC rejects (e.g. the akmods key)
   restore          Go back to RPM Fusion's akmods driver
+  remove-fortnite-on-linux
+                   After adopt: delete fortnite-on-linux's script and systemd units
+                   (its dnf override stays backed up in $STATE_DIR)
   timer on|off     Daily update check (check-update only; never installs)
   doctor           Check that dnf AND Discover see the hold (and your own excludes)
   version
@@ -1973,8 +2045,8 @@ Options:
   -y, --yes              Don't ask for confirmation
       --json             Machine-readable output (status, check, check-update, kargs, mok-cleanup)
       --progress         Print "@@PROGRESS <step> <total> <message>" lines (update)
-      --password-stdin   Read the one-time MOK password from stdin (setup, mok-cleanup;
-                         mok-cleanup also needs --yes)
+      --password-stdin   Read the one-time MOK password from stdin (setup, mok-cleanup,
+                         restore; mok-cleanup and restore also need --yes)
       --apply            Add missing kernel arguments to every boot entry (kargs)
       --no-timer         adopt without the daily update check (turns it off)
       --auto             Unattended mode for the optional auto-install timer (never switches drivers)
@@ -2020,14 +2092,14 @@ main() {
     *) (( ! JSON )) || usage_die "--json is not supported by '$cmd'" ;;
   esac
   case $cmd in
-    setup|mok-cleanup) ;;
+    setup|mok-cleanup|restore) ;;
     *) (( ! PASSWORD_STDIN )) || usage_die "--password-stdin is not supported by '$cmd'" ;;
   esac
   if (( APPLY )) && [[ $cmd != kargs ]]; then usage_die "--apply is only for 'kargs'"; fi
   if (( NO_TIMER )) && [[ $cmd != adopt ]]; then usage_die "--no-timer is only for 'adopt'"; fi
   if (( PROGRESS )) && [[ $cmd != update ]]; then usage_die "--progress is only for 'update'"; fi
-  if [[ $cmd == mok-cleanup ]] && (( PASSWORD_STDIN && ! ASSUME_YES && ! JSON )); then
-    usage_die "mok-cleanup --password-stdin also needs --yes (stdin is used for the password)"
+  if [[ $cmd == mok-cleanup || $cmd == restore ]] && (( PASSWORD_STDIN && ! ASSUME_YES && ! JSON )); then
+    usage_die "$cmd --password-stdin also needs --yes (stdin is used for the password)"
   fi
   # With --json, stdout must carry exactly one JSON object: keep the real
   # stdout on fd 3 for that, and send everything else (ours or any tool's) to stderr.
@@ -2043,6 +2115,7 @@ main() {
     kargs)        cmd_kargs ;;
     mok-cleanup)  cmd_mok_cleanup ;;
     restore)      cmd_restore ;;
+    remove-fortnite-on-linux) cmd_remove_old_tool ;;
     timer)        cmd_timer "${args[@]:-}" ;;
     doctor)       cmd_doctor ;;
     version|--version) echo "$PROG $PROG_VERSION" ;;

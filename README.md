@@ -67,11 +67,28 @@ installed by default.
 
 `setup` detects it, disables its timer and moves its dnf override aside, so the two tools don't fight. Your enrolled Universal Blue key and installed driver are reused.
 
+Its script and systemd units stay installed (just switched off). Once `adopt`
+has taken over, you can delete them:
+
+```bash
+sudo signed-nvidia remove-fortnite-on-linux
+```
+
+This removes only `/usr/local/sbin/fortnite-on-linux` and its two unit files
+in `/etc/systemd/system` (each checked to really be the old tool's), then runs
+`systemctl daemon-reload`. The backup of its dnf override stays in
+`/var/lib/signed-nvidia/`, and its own data in `/var/lib/fortnite-on-linux` is
+left alone. If anything fails, the removed files are put back.
+
 ### Going back
 
 ```bash
 sudo signed-nvidia restore   # RPM Fusion akmods driver, normal updates resume
 ```
+
+`restore` re-enrolls RPM Fusion's akmods key if needed, which asks for a
+one-time password for the blue screen at the next boot. NV Guardian passes it
+with `--password-stdin --yes`.
 
 ### Your own dnf excludes
 

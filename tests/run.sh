@@ -558,6 +558,115 @@ expect "adopt with exclude=cockpit*: exit 0" test "$RC" = 0
 expect "adopt with exclude=cockpit*: merged" bash -c '[[ $(grep -E "^excludepkgs=" "$1") == "excludepkgs=cockpit* kernel "* ]]' _ "$T/dnf.conf"
 expect "adopt: other override files untouched" test "$(cat "$T/overrides/99-config_manager.repo")" = "[y]"
 
+# The merged excludes are written (and announced) once per adopt.
+adopt_reset enabled; echo "[x]" > "$T/override.repo"; touch "$T/old_timer"
+printf '[main]\nexclude=cockpit*\n' > "$T/dnf.conf"
+sn "$T/adopt.sh" adopt --dry-run
+expect "adopt --dry-run: exit 0" test "$RC" = 0
+expect "adopt --dry-run: 'Holding…' printed once" test "$(grep -c 'Holding kernel and NVIDIA packages back' <<<"$OUT$ERR")" = 1
+expect "adopt --dry-run: merged line shown once" test "$(grep -c 'would write the merged exclude line' <<<"$OUT$ERR")" = 1
+adopt_reset disabled
+sn "$T/adopt.sh" adopt --dry-run
+expect "adopt --dry-run without fortnite-on-linux: 'Holding…' printed once" test "$(grep -c 'Holding kernel and NVIDIA packages back' <<<"$OUT$ERR")" = 1
+
+# ---------------------------------------------------------------------------
+echo "# remove-fortnite-on-linux"
+cat > "$T/rm-old.sh" <<'EOF'
+source "$SN_T/common.sh"
+OLD_TOOL_OVERRIDE="$SN_T/override.repo"
+OLD_TOOL_SCRIPT="$SN_T/old/sbin/fortnite-on-linux"
+OLD_TOOL_UNIT_DIR="$SN_T/old/units"
+systemctl() {
+  echo "systemctl $*" >> "$SN_T/systemctl_calls"
+  case $1 in
+    is-enabled) [[ -e $SN_T/old_timer_on ]] ;;
+    daemon-reload) [[ ! -e $SN_T/reload_fails ]] ;;
+    *) return 0 ;;
+  esac
+}
+EOF
+old_reset() {
+  rm -rf "${T:?}/old" "${T:?}/state" "${T:?}/override.repo" "${T:?}/old_timer_on" "${T:?}/reload_fails" "${T:?}/systemctl_calls"
+  mkdir -p "$T/old/sbin" "$T/old/units" "$T/state"
+  printf '#!/bin/bash\nunit=fortnite-on-linux-update\n' > "$T/old/sbin/fortnite-on-linux"
+  chmod 0755 "$T/old/sbin/fortnite-on-linux"
+  printf '[Service]\nExecStart=/usr/local/sbin/fortnite-on-linux --auto\n' > "$T/old/units/fortnite-on-linux-update.service"
+  printf '[Timer]\nOnCalendar=daily\n' > "$T/old/units/fortnite-on-linux-update.timer"
+  echo "[unrelated]" > "$T/old/units/other.service"
+  echo "KVER=x" > "$T/state/state"
+  echo "[x]" > "$T/state/80-fortnite-on-linux.repo.bak"
+  ( cd "$T/old" && find . -type f | sort | xargs sha256sum ) > "$T/old.sums"
+}
+old_unchanged() { ( cd "$T/old" && find . -type f | sort | xargs sha256sum ) | cmp -s - "$T/old.sums"; }
+
+old_reset
+sn "$T/rm-old.sh" remove-fortnite-on-linux
+expect "remove: refuses without --yes when there's no terminal" test "$RC" = 1
+expect "remove: nothing removed without confirmation" old_unchanged
+
+old_reset
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove: exit 0" test "$RC" = 0
+expect "remove: script gone" test ! -e "$T/old/sbin/fortnite-on-linux"
+expect "remove: service and timer gone" test ! -e "$T/old/units/fortnite-on-linux-update.service" -a ! -e "$T/old/units/fortnite-on-linux-update.timer"
+expect "remove: other unit files untouched" test "$(cat "$T/old/units/other.service")" = "[unrelated]"
+expect "remove: override backup kept" test -e "$T/state/80-fortnite-on-linux.repo.bak"
+expect "remove: daemon-reload run" grep -qx 'systemctl daemon-reload' "$T/systemctl_calls"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove again: says it's already removed" grep -q 'already removed' <<<"$OUT$ERR"
+
+old_reset; echo "[x]" > "$T/override.repo"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove before adopt (override active): refused" test "$RC" = 1
+expect "remove before adopt: nothing removed" old_unchanged
+
+old_reset; touch "$T/old_timer_on"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove while its timer is on: refused" test "$RC" = 1 -a -e "$T/old/sbin/fortnite-on-linux"
+
+old_reset; rm -f "$T/state/state"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove when not managing the driver: refused" test "$RC" = 1 -a -e "$T/old/sbin/fortnite-on-linux"
+
+old_reset; printf '#!/bin/bash\necho something else\n' > "$T/old/sbin/fortnite-on-linux"
+( cd "$T/old" && find . -type f | sort | xargs sha256sum ) > "$T/old.sums"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove: a script that isn't the old tool's: refused" test "$RC" = 1
+expect "remove: refused means nothing removed" old_unchanged
+
+old_reset; touch "$T/reload_fails"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove: daemon-reload fails: exit 1" test "$RC" = 1
+expect "remove: rollback puts every file back byte for byte" old_unchanged
+expect "remove: rollback keeps the script executable" test -x "$T/old/sbin/fortnite-on-linux"
+expect "remove: rollback says so" grep -q 'undone: put' <<<"$OUT"
+
+# ---------------------------------------------------------------------------
+echo "# restore --password-stdin"
+sn - restore --password-stdin
+expect "restore --password-stdin without --yes: usage error" test "$RC" = 2
+cat > "$T/restore.sh" <<'EOF'
+source "$SN_T/common.sh"
+dnf() { [[ $1 == repolist ]] && echo "rpmfusion-nonfree  RPM Fusion"; return 0; }
+rpm() { return 0; }
+kmodgenca() { :; }
+akmods() { :; }
+systemctl() { :; }
+mokutil() {
+  case $1 in
+    --generate-hash) local p; IFS= read -r p; openssl passwd -6 -stdin <<<"$p" ;;
+    --test-key) echo "not enrolled" ;;
+    *) echo "mokutil $*" >> "$SN_T/mokutil_calls" ;;
+  esac
+}
+EOF
+printf '[main]\ngpgcheck=True\n' > "$T/dnf.conf"
+SN_STDIN="$T/pw" sn "$T/restore.sh" restore --dry-run --yes --password-stdin
+expect "restore dry-run: exit 0" test "$RC" = 0
+expect "restore: akmods key queued with a hash file (no prompt)" grep -q -- '\[dry-run\] mokutil --import .*public_key.der --hash-file ' <<<"$OUT"
+expect "restore: password never printed" bash -c '! grep -qF "$1" <<<"$2$3"' _ "$PW" "$OUT" "$ERR"
+expect "restore: hash file wiped" bash -c '! ls "$1"/signed-nvidia-hash.* >/dev/null 2>&1' _ "$T"
+
 # ---------------------------------------------------------------------------
 echo "# read-only commands on this machine (no stubs)"
 sn - status --json
