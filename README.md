@@ -63,6 +63,9 @@ If you really want unattended installs, `sudo make install-auto-update` adds an
 optional `signed-nvidia-update.timer` that runs `update --auto`. It's not
 installed by default.
 
+`make install` also installs and enables `signed-nvidia-flatpak.service`, a
+oneshot that only runs after an update queued Flatpak work (see "Flatpak games").
+
 ### Coming from deandark's `fortnite-on-linux`
 
 `setup` detects it, disables its timer and moves its dnf override aside, so the two tools don't fight. Your enrolled Universal Blue key and installed driver are reused.
@@ -74,21 +77,91 @@ has taken over, you can delete them:
 sudo signed-nvidia remove-fortnite-on-linux
 ```
 
-This removes only `/usr/local/sbin/fortnite-on-linux` and its two unit files
-in `/etc/systemd/system` (each checked to really be the old tool's), then runs
+This removes only `/usr/local/sbin/fortnite-on-linux`, its two unit files
+in `/etc/systemd/system` (each checked to really be the old tool's) and its
+data folder `/var/lib/fortnite-on-linux` (only if it is a plain root-owned
+folder on the same filesystem, not a link or a separate mount), then runs
 `systemctl daemon-reload`. The backup of its dnf override stays in
-`/var/lib/signed-nvidia/`, and its own data in `/var/lib/fortnite-on-linux` is
-left alone. If anything fails, the removed files are put back.
+`/var/lib/signed-nvidia/`. If anything fails, the removed files are put back.
+`--dry-run` lists what would be removed.
+
+### Coming from `nvidia-flatpak-sync`
+
+`adopt` and `setup` also take over from
+[nvidia-flatpak-sync](#credits): they turn off its boot service and move its
+dnf hook (`/etc/dnf/libdnf5-plugins/actions.d/nvidia-flatpak-sync.actions`)
+aside to `/var/lib/signed-nvidia/`, all or nothing. After that,
+
+```bash
+sudo signed-nvidia remove-nvidia-flatpak-sync
+```
+
+deletes its script, service file and log (each checked to be its own).
+
+### Flatpak games (Steam, Heroic, …)
+
+Flatpak apps use their own copy of the NVIDIA user-space driver, a Flathub
+runtime named after the driver version (`org.freedesktop.Platform.GL.nvidia-620-85-02`
+and its 32-bit `GL32` twin). If it doesn't match the kernel driver, Flatpak
+games can't use the GPU.
+
+```bash
+sudo signed-nvidia flatpak-sync          # match the runtimes to the running driver now
+signed-nvidia check                      # the flatpak_runtime item says whether they match
+```
+
+- `update` runs `flatpak-sync --prepare <new version>` as its last step. After
+  the reboot, `signed-nvidia-flatpak.service` runs `flatpak-sync --finish` once:
+  it installs the runtimes for the driver that is actually loaded, then removes
+  older ones. If the new driver didn't load (you booted an older kernel),
+  nothing is installed or removed.
+- Only the kinds you already have (`GL`, `GL32`) are installed, from the
+  remote that already provides them (usually `flathub`), for the system
+  installation and for each user's own installation.
+- An old runtime is removed only after the new one of the same kind is
+  installed. Other NVIDIA runtimes (for example `VAAPI.nvidia`) are never touched.
+- `check-update` reports `flatpak_runtime_available` (true/false/null) for the
+  new driver: false means Flathub hasn't published it yet. That's a warning,
+  never a reason to block the update.
+- `check` has a `flatpak_runtime` item that warns when the runtimes don't match.
 
 ### Going back
 
 ```bash
-sudo signed-nvidia restore   # RPM Fusion akmods driver, normal updates resume
+sudo signed-nvidia restore                # RPM Fusion akmods driver, normal updates resume
+sudo signed-nvidia restore --to nouveau   # the open-source nouveau driver instead
+sudo signed-nvidia remove-key             # optional: queue removal of the Universal Blue key
+sudo signed-nvidia purge                  # remove signed-nvidia's own files and settings
 ```
 
-`restore` re-enrolls RPM Fusion's akmods key if needed, which asks for a
-one-time password for the blue screen at the next boot. NV Guardian passes it
-with `--password-stdin --yes`.
+`restore` (to RPM Fusion, the default) re-enrolls RPM Fusion's akmods key if
+needed, which asks for a one-time password for the blue screen at the next
+boot. NV Guardian passes it with `--password-stdin --yes`.
+
+`restore --to nouveau` removes the NVIDIA packages, takes out the kernel
+arguments that blacklist nouveau, rebuilds the startup images and removes
+the Flatpak NVIDIA runtimes. (Going to RPM Fusion leaves them.)
+
+Either way the dnf.conf hold is put back byte for byte, the timers are
+turned off, and only then is the package protection (below) removed.
+
+`remove-key` refuses while the Universal Blue driver is installed. Keeping the
+key is harmless; removing it needs the blue screen at the next boot.
+
+`purge` refuses until `restore` has finished. It removes the systemd units,
+the key copy, the EAC kernel arguments that `kargs --apply` added (and only
+those), `/var/lib/signed-nvidia` and, for a `make install` copy, the script
+itself. Each removed path is printed as `removed: <path>`.
+`--put-back-old-tools` first moves fortnite-on-linux's and
+nvidia-flatpak-sync's dnf files back.
+
+### Package protection
+
+While the Universal Blue driver is installed, signed-nvidia writes
+`/etc/dnf/protected.d/signed-nvidia.conf`, so `dnf remove signed-nvidia`
+(or removing it in Discover) is refused: removing the tool without
+`restore` would leave the driver held forever. `restore` removes that file
+as its very last step, only after everything else succeeded.
 
 ### Your own dnf excludes
 
@@ -152,10 +225,11 @@ one JSON object; human messages go to stderr.
 
 | Command | Root? | Output |
 |---|---|---|
-| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`. Fields that can't be read are `null`. |
-| `check --json` | no | `overall` (`pass`/`warn`/`fail`), `fails`, `warns`, `checks[]` of `{id, status, message, fix_hint}`. Stable ids: `secure_boot`, `tpm`, `iommu`, `lockdown`, `kexec`, `bpf_lsm`, `unsigned_modules`, `module_signer`, `foreign_mok`, `akmod_installed`, `gpu_blacklist`, `kargs`. |
-| `check-update --json` | yes | Same object it writes to `/var/lib/signed-nvidia/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `note`, `error`. |
+| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `protected`, `flatpak_sync_pending`. Fields that can't be read are `null`. |
+| `check --json` | no | `overall` (`pass`/`warn`/`fail`), `fails`, `warns`, `checks[]` of `{id, status, message, fix_hint}`. Stable ids: `secure_boot`, `tpm`, `iommu`, `lockdown`, `kexec`, `bpf_lsm`, `unsigned_modules`, `module_signer`, `foreign_mok`, `akmod_installed`, `gpu_blacklist`, `kargs`, `flatpak_runtime`. |
+| `check-update --json` | yes | Same object it writes to `/var/lib/signed-nvidia/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `flatpak_runtime_available`, `note`, `error`. |
 | `kargs --json` | no (root shows every boot entry) | `required[]`, `running_missing[]`, `kernels[]` of `{kernel, missing[]}` or `null`, `boot_entries_ok`, `reboot_required`, `applied`. |
+| `flatpak-sync --json` | yes | `mode` (`now`/`prepare`/`finish`), `flatpak`, `installed[]`, `removed[]`, `failed[]`, `missing_on_remote[]`, `ok`. |
 | `mok-cleanup --json` | no | `delete[]` and `keep[]` of `{subject, sha1}`, `delete_pending`. Lists only; never deletes. |
 
 `check-update` compares the registry digest with `skopeo inspect` first and only pulls
@@ -174,7 +248,7 @@ the blue MOK screen was missed), so offer to try again. Stored in
 `update --progress` adds lines like `@@PROGRESS 4 8 Installing the new kernel and driver`.
 The message is shown to end users as is, so it uses plain words (no package or tool names).
 
-`setup --password-stdin` and `mok-cleanup --password-stdin --yes` read the one-time
+`setup --password-stdin`, `mok-cleanup --password-stdin --yes`, `restore --password-stdin --yes` and `remove-key --password-stdin --yes` read the one-time
 MOK password (8–256 characters) from stdin, hash it with `mokutil --generate-hash` (also
 via stdin) into a private temp file, pass it with `--hash-file`, and wipe it. The
 password never appears on a command line.
@@ -187,7 +261,7 @@ password never appears on a command line.
 | 1 | error |
 | 2 | usage error |
 | 10 | update available (`check-update`) |
-| 20 | done, reboot required (`update`, `setup`, `mok-cleanup`, `kargs`, `status`) |
+| 20 | done, reboot required (`update`, `setup`, `mok-cleanup`, `kargs`, `restore`, `remove-key`, `status`) |
 | 30 | setup incomplete (`check`, `kargs`, `mok-cleanup --json`) |
 
 ## Development
@@ -205,7 +279,7 @@ make test   # offline tests: no root, no network, no system changes (needs jq, o
 
 ## Credits
 
-The idea of using Universal Blue's signed modules on stock Fedora came from the community. AmilieFOSS and deandark ([FortniteOnLinux](https://deandark.me/FortniteOnLinux/)) published the first scripts. This is an independent implementation. Drivers and signing by [Universal Blue](https://universal-blue.org/); `nvidia-driver-selinux` from [negativo17](https://negativo17.org/).
+The idea of using Universal Blue's signed modules on stock Fedora came from the community. AmilieFOSS and deandark ([FortniteOnLinux](https://deandark.me/FortniteOnLinux/)) published the first scripts. This is an independent implementation. Drivers and signing by [Universal Blue](https://universal-blue.org/); `nvidia-driver-selinux` from [negativo17](https://negativo17.org/). The Flatpak runtime sync is ported from nvidia-flatpak-sync (MIT, by the same author).
 
 ## License
 

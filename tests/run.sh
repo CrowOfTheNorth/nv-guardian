@@ -45,6 +45,25 @@ KEY_PATH="$SN_T/pki/key.der"
 HASH_DIR="$SN_T"
 REBOOT_FLAG="$SN_T/reboot-required"
 DNF_CONF="$SN_T/dnf.conf"
+# Every system path the tool may touch points into the temp dir.
+OLD_TOOL_OVERRIDE="$SN_T/override.repo"
+OLD_TOOL_SCRIPT="$SN_T/old/sbin/fortnite-on-linux"
+OLD_TOOL_UNIT_DIR="$SN_T/old/units"
+OLD_TOOL_DATA="$SN_T/old/fortnite-data"
+OLD_FLATPAK_ACTIONS="$SN_T/old/actions.d/nvidia-flatpak-sync.actions"
+OLD_FLATPAK_SCRIPT="$SN_T/old/bin/nvidia-flatpak-sync.sh"
+OLD_FLATPAK_LOG="$SN_T/old/log/nvidia-flatpak-sync.log"
+PROTECT_FILE="$SN_T/protected.d/signed-nvidia.conf"
+NVIDIA_VERSION_FILE="$SN_T/nvidia_version"
+GRUB_DEFAULTS="$SN_T/grub"
+KERNEL_CMDLINE="$SN_T/kernel_cmdline"
+UNIT_DIR="$SN_T/units"
+GUARDIAN_HELPER="$SN_T/libexec/nvidia-guardian/helper"
+GUARDIAN_POLICY="$SN_T/polkit/org.katahdin.nvidia-guardian.policy"
+SELF_PATH="$SN_T/self/signed-nvidia"
+SELF_DIRS="$SN_T/self"
+# No Flatpak unless a test provides one.
+have_flatpak() { [[ -e $SN_T/have_flatpak ]]; }
 need_root() { :; }
 is_root() { return 1; }
 preflight() { :; }
@@ -356,14 +375,21 @@ expect "dry runs never record requests" test "$(cat "$T/state/requests")" = "$be
 echo "# adopt"
 cat > "$T/adopt.sh" <<'EOF'
 source "$SN_T/common.sh"
-OLD_TOOL_OVERRIDE="$SN_T/override.repo"
 installed_kmod_info() { INST_DRIVER=620.85.02 INST_KERNEL=7.3.6-300.fc45.x86_64 INST_SIGNER="${SN_INST_SIGNER-ublue kernel}"; }
 module_signer() { echo "${SN_RUN_SIGNER-ublue kernel}"; }
 collect_mok_facts() { UB_ENROLLED=${SN_UB_ENROLLED-1}; }
 unit_state() { if [[ $1 == "$CHECK_TIMER" ]]; then cat "$SN_T/timer_state"; else echo enabled; fi; }
 systemctl() {
   echo "systemctl $*" >> "$SN_T/systemctl_calls"
-  if [[ $1 == list-unit-files ]]; then [[ -e $SN_T/old_timer ]] && echo "$2 enabled"; return 0; fi
+  case $1 in
+    list-unit-files)
+      if [[ $2 == fortnite-on-linux-update.timer && -e $SN_T/old_timer ]]; then echo "$2 enabled"; fi
+      if [[ $2 == nvidia-flatpak-sync.service && -e $SN_T/old_fsvc ]]; then echo "$2 enabled"; fi
+      return 0 ;;
+    is-enabled)
+      [[ $* == *nvidia-flatpak-sync.service* ]] && { [[ -e $SN_T/old_fsvc_on ]]; return; }
+      return 0 ;;
+  esac
   return 0
 }
 EOF
@@ -668,6 +694,333 @@ expect "restore: password never printed" bash -c '! grep -qF "$1" <<<"$2$3"' _ "
 expect "restore: hash file wiped" bash -c '! ls "$1"/signed-nvidia-hash.* >/dev/null 2>&1' _ "$T"
 
 # ---------------------------------------------------------------------------
+echo "# flatpak-sync (fake flatpak: system + user installations, a remote)"
+# State: $T/fp/<installation> lines "ID<TAB>BRANCH<TAB>ORIGIN"; $T/fp/flathub
+# lists the IDs the remote has. Flags: fp_offline, fp_install_fails.
+cat > "$T/fp.sh" <<'EOF'
+source "$SN_T/common.sh"
+main() { "$@"; }
+flatpak() {
+  if [[ $1 == --default-arch ]]; then echo x86_64; return 0; fi
+  local inst=system
+  [[ $1 == --user ]] && inst="user-${FP_USER:-me}"
+  shift
+  local db="$SN_T/fp/$inst" id ref
+  echo "flatpak $inst $*" >> "$SN_T/fp_calls"
+  case $1 in
+    list) cat "$db" 2>/dev/null || true ;;
+    remotes) echo flathub ;;
+    remote-info)
+      if [[ -e $SN_T/fp_offline ]]; then echo "error: Unable to load summary from remote $2: Could not resolve hostname" >&2; return 1; fi
+      id=${3#runtime/}; id=${id%%/*}
+      if grep -qx -- "$id" "$SN_T/fp/flathub"; then return 0; fi
+      echo "error: No such ref '$3' in remote $2" >&2; return 1 ;;
+    install)
+      [[ -e $SN_T/fp_install_fails ]] && { echo "error: install failed" >&2; return 1; }
+      ref=${5#runtime/}; printf '%s\t%s\t%s\n' "${ref%%/*}" "${ref##*/}" "$4" >> "$db" ;;
+    uninstall)
+      ref=${4#runtime/}; id=${ref%%/*}
+      grep -v "^$id	" "$db" > "$db.new" || true; mv "$db.new" "$db" ;;
+  esac
+}
+EOF
+cat > "$T/fp-root.sh" <<'EOF'
+source "$SN_T/fp.sh"
+is_root() { return 0; }
+getent() { printf 'alice:x:1000:1000::%s:/bin/bash\nbob:x:1001:1001::%s:/bin/bash\n' "$SN_T/home/alice" "$SN_T/home/bob"; }
+runuser() { local u=$2; shift 3; if [[ $1 == env ]]; then shift 2; fi; FP_USER=$u "$@"; }
+EOF
+fp_reset() {
+  rm -rf "${T:?}/fp" "${T:?}/fp_calls" "${T:?}/fp_offline" "${T:?}/fp_install_fails" "${T:?}/home" "${T:?}/state"
+  mkdir -p "$T/fp" "$T/state"
+  : > "$T/have_flatpak"
+  printf 'org.freedesktop.Platform.GL.nvidia-620-85-02\t1.4\tflathub\norg.freedesktop.Platform.GL32.nvidia-620-85-02\t1.4\tflathub\norg.freedesktop.Platform.VAAPI.nvidia\t25.08\tflathub\norg.freedesktop.Platform.VAAPI.nvidia\t26.08\tflathub\n' > "$T/fp/system"
+  printf '%s\n' org.freedesktop.Platform.GL.nvidia-620-85-02 org.freedesktop.Platform.GL32.nvidia-620-85-02 \
+    org.freedesktop.Platform.GL.nvidia-625-10-01 org.freedesktop.Platform.GL32.nvidia-625-10-01 > "$T/fp/flathub"
+}
+fp_ids() { cut -f1 "$T/fp/$1" | LC_ALL=C sort | paste -sd' '; }
+vaapi_untouched() { ! grep -E '(install|uninstall).*VAAPI' "$T/fp_calls"; }
+
+rm -f "$T/have_flatpak"
+sn "$T/fp.sh" cmd_flatpak_sync
+expect "no Flatpak: exit 0, says so" bash -c '[[ $1 == 0 && $2 == *"Flatpak isn'"'"'t installed"* ]]' _ "$RC" "$OUT"
+
+fp_reset
+cat > "$T/fp-prep.sh" <<'EOF'
+source "$SN_T/fp.sh"
+FP_PREPARE=625.10.01
+EOF
+sn "$T/fp-prep.sh" cmd_flatpak_sync
+expect "prepare: exit 0" test "$RC" = 0
+expect "prepare: new GL and GL32 installed, old ones kept" test "$(fp_ids system)" = "org.freedesktop.Platform.GL.nvidia-620-85-02 org.freedesktop.Platform.GL.nvidia-625-10-01 org.freedesktop.Platform.GL32.nvidia-620-85-02 org.freedesktop.Platform.GL32.nvidia-625-10-01 org.freedesktop.Platform.VAAPI.nvidia org.freedesktop.Platform.VAAPI.nvidia"
+expect "prepare: installed from the remote that has it, same branch" grep -q 'flatpak system install -y --noninteractive flathub runtime/org.freedesktop.Platform.GL.nvidia-625-10-01/x86_64/1.4' "$T/fp_calls"
+expect "prepare: nothing removed" bash -c '! grep -q uninstall "$1"' _ "$T/fp_calls"
+expect "prepare: pending version recorded" test "$(cat "$T/state/flatpak-pending")" = 625.10.01
+expect "prepare: VAAPI never touched" vaapi_untouched
+
+# After the reboot into 625: prune 620, keep VAAPI.
+echo 625.10.01 > "$T/nvidia_version"
+printf 'KVER=7.4.2-200.fc45.x86_64\nDRIVER_VER=625.10.01\n' > "$T/state/state"
+cat > "$T/fp-fin.sh" <<'EOF'
+source "$SN_T/fp.sh"
+FP_FINISH=1
+EOF
+sn "$T/fp-fin.sh" cmd_flatpak_sync
+expect "finish: exit 0" test "$RC" = 0
+expect "finish: old runtimes pruned, VAAPI kept" test "$(fp_ids system)" = "org.freedesktop.Platform.GL.nvidia-625-10-01 org.freedesktop.Platform.GL32.nvidia-625-10-01 org.freedesktop.Platform.VAAPI.nvidia org.freedesktop.Platform.VAAPI.nvidia"
+expect "finish: pending cleared" test ! -e "$T/state/flatpak-pending"
+expect "finish: VAAPI never touched" vaapi_untouched
+
+# Flathub hasn't published the runtime yet: warn, keep what's there.
+fp_reset
+grep -v 625 "$T/fp/flathub" > "$T/fp/fh" && mv "$T/fp/fh" "$T/fp/flathub"
+sn "$T/fp-prep.sh" cmd_flatpak_sync
+expect "missing on the remote: exit 1" test "$RC" = 1
+expect "missing on the remote: says Flathub hasn't published it" grep -q 'no Flatpak remote has org.freedesktop.Platform.GL.nvidia-625-10-01' <<<"$ERR"
+expect "missing on the remote: old runtimes kept" grep -q 'GL.nvidia-620-85-02' "$T/fp/system"
+echo 625.10.01 > "$T/nvidia_version"
+printf 'DRIVER_VER=625.10.01\n' > "$T/state/state"
+sn "$T/fp-fin.sh" cmd_flatpak_sync
+expect "missing on the remote: finish never removes the only runtime" test "$(grep -c 'nvidia-620-85-02' "$T/fp/system")" = 2
+
+# Install fails: the old runtime is kept (the old tool removed it anyway).
+fp_reset; : > "$T/fp_install_fails"
+echo 625.10.01 > "$T/nvidia_version"; printf 'DRIVER_VER=625.10.01\n' > "$T/state/state"
+sn "$T/fp-fin.sh" cmd_flatpak_sync
+expect "install fails: exit 1" test "$RC" = 1
+expect "install fails: old runtimes kept" test "$(grep -c 'nvidia-620-85-02' "$T/fp/system")" = 2
+expect "install fails: nothing uninstalled" bash -c '! grep -q uninstall "$1"' _ "$T/fp_calls"
+
+# Offline: can't look it up; nothing changes.
+fp_reset; : > "$T/fp_offline"
+sn "$T/fp-prep.sh" cmd_flatpak_sync
+expect "offline: says it couldn't look it up" grep -q "couldn't look up" <<<"$ERR"
+expect "offline: runtimes unchanged" test "$(wc -l < "$T/fp/system")" = 4
+
+# System + user installations (as root: every user that has NVIDIA runtimes).
+fp_reset
+mkdir -p "$T/home/alice/.local/share/flatpak/runtime/org.freedesktop.Platform.GL.nvidia-620-85-02" "$T/home/bob"
+printf 'org.freedesktop.Platform.GL.nvidia-620-85-02\t1.4\tflathub\n' > "$T/fp/user-alice"
+printf 'source "$SN_T/fp-root.sh"\nFP_PREPARE=625.10.01\n' > "$T/fp-root-prep.sh"
+sn "$T/fp-root-prep.sh" cmd_flatpak_sync
+expect "user + system: exit 0" test "$RC" = 0
+expect "user + system: system updated" grep -q 'GL.nvidia-625-10-01' "$T/fp/system"
+expect "user + system: alice's own installation updated" test "$(fp_ids user-alice)" = "org.freedesktop.Platform.GL.nvidia-620-85-02 org.freedesktop.Platform.GL.nvidia-625-10-01"
+expect "user + system: no GL32 forced into a user install that had none" bash -c '! grep -q GL32 "$1"' _ "$T/fp/user-alice"
+expect "user + system: bob (no NVIDIA runtimes) left alone" bash -c '! grep -q user-bob "$1"' _ "$T/fp_calls"
+
+# Booted an older kernel: no download, no delete of the newer runtime.
+fp_reset
+printf 'org.freedesktop.Platform.GL.nvidia-610-1-1\t1.4\tflathub\n' >> "$T/fp/system"
+printf 'org.freedesktop.Platform.GL.nvidia-625-10-01\t1.4\tflathub\norg.freedesktop.Platform.GL32.nvidia-625-10-01\t1.4\tflathub\n' >> "$T/fp/system"
+echo 620.85.02 > "$T/nvidia_version"; printf 'DRIVER_VER=625.10.01\n' > "$T/state/state"
+sn "$T/fp-fin.sh" cmd_flatpak_sync
+expect "older kernel: exit 0" test "$RC" = 0
+expect "older kernel: nothing downloaded" bash -c '! grep -q " install " "$1"' _ "$T/fp_calls"
+expect "older kernel: both 620 and 625 kept" test "$(grep -c -e 620-85-02 -e 625-10-01 "$T/fp/system")" = 4
+expect "older kernel: only the version older than both removed" bash -c '! grep -q 610-1-1 "$1"' _ "$T/fp/system"
+
+# check and check-update helpers.
+fp_reset; echo 620.85.02 > "$T/nvidia_version"
+printf 'source "$SN_T/fp.sh"\nshow() { fp_check; echo "$FP_CHECK|$FP_CHECK_MSG"; }\n' > "$T/fp-check.sh"
+sn "$T/fp-check.sh" show
+expect "check: matching runtime passes" bash -c '[[ $1 == pass\|* ]]' _ "$OUT"
+echo 625.10.01 > "$T/nvidia_version"
+sn "$T/fp-check.sh" show
+expect "check: mismatch warns" bash -c '[[ $1 == warn\|*nvidia-625-10-01* ]]' _ "$OUT"
+rm -f "$T/have_flatpak"
+sn "$T/fp-check.sh" show
+expect "check: no Flatpak is not a problem" bash -c '[[ $1 == none\|* ]]' _ "$OUT"
+fp_reset
+sn "$T/fp.sh" fp_runtime_available 625.10.01;  expect "available on Flathub: true" test "$OUT" = true
+sn "$T/fp.sh" fp_runtime_available 630.1.1;    expect "not on Flathub: false" test "$OUT" = false
+: > "$T/fp_offline"
+sn "$T/fp.sh" fp_runtime_available 625.10.01;  expect "offline: unknown" test "$OUT" = ""
+rm -f "$T/have_flatpak"
+
+# ---------------------------------------------------------------------------
+echo "# nvidia-flatpak-sync: adopt and remove"
+mkdir -p "$T/old/actions.d"
+adopt_reset enabled
+printf 'post_transaction:kmod-nvidia*:in::/usr/local/bin/nvidia-flatpak-sync.sh\n' > "$T/old/actions.d/nvidia-flatpak-sync.actions"
+cp "$T/old/actions.d/nvidia-flatpak-sync.actions" "$T/actions.orig"
+touch "$T/old_fsvc" "$T/old_fsvc_on"
+sn "$T/adopt.sh" adopt
+expect "adopt (nvidia-flatpak-sync): exit 0" test "$RC" = 0
+expect "adopt: its boot service disabled" grep -qx 'systemctl disable nvidia-flatpak-sync.service' "$T/systemctl_calls"
+expect "adopt: its dnf hook moved aside" test ! -e "$T/old/actions.d/nvidia-flatpak-sync.actions" -a -e "$T/state/nvidia-flatpak-sync.actions.bak"
+expect "adopt: signed-nvidia protected from removal" grep -qx 'signed-nvidia' "$T/protected.d/signed-nvidia.conf"
+
+adopt_reset enabled; rm -rf "$T/protected.d"
+cp "$T/actions.orig" "$T/old/actions.d/nvidia-flatpak-sync.actions"
+sn "$T/adopt-fail.sh" adopt
+expect "adopt rollback: exit 1" test "$RC" = 1
+expect "adopt rollback: dnf hook back byte for byte" cmp -s "$T/old/actions.d/nvidia-flatpak-sync.actions" "$T/actions.orig"
+expect "adopt rollback: boot service back on" grep -qx 'systemctl enable nvidia-flatpak-sync.service' "$T/systemctl_calls"
+expect "adopt rollback: no protection file left" test ! -e "$T/protected.d/signed-nvidia.conf"
+rm -f "$T/old_fsvc" "$T/old_fsvc_on"
+
+nfs_reset() {
+  rm -rf "${T:?}/old" "${T:?}/state" "${T:?}/systemctl_calls" "${T:?}/reload_fails" "${T:?}/old_timer_on"
+  mkdir -p "$T/old/units" "$T/old/bin" "$T/old/log" "$T/old/actions.d" "$T/state"
+  printf '[Service]\nExecStart=/usr/local/bin/nvidia-flatpak-sync.sh\n' > "$T/old/units/nvidia-flatpak-sync.service"
+  printf '#!/bin/bash\n# nvidia-flatpak-sync.sh\n' > "$T/old/bin/nvidia-flatpak-sync.sh"
+  echo "log" > "$T/old/log/nvidia-flatpak-sync.log"
+  echo "KVER=x" > "$T/state/state"
+  echo "[hook]" > "$T/state/nvidia-flatpak-sync.actions.bak"
+}
+nfs_reset
+sn "$T/rm-old.sh" remove-nvidia-flatpak-sync --yes --dry-run
+expect "remove nvidia-flatpak-sync --dry-run: ends with 'would be removed'" bash -c '[[ $(tail -n1 <<<"$1") == *"nvidia-flatpak-sync would be removed" ]]' _ "$OUT"
+expect "remove nvidia-flatpak-sync --dry-run: nothing removed" test -e "$T/old/bin/nvidia-flatpak-sync.sh"
+sn "$T/rm-old.sh" remove-nvidia-flatpak-sync --yes
+expect "remove nvidia-flatpak-sync: exit 0" test "$RC" = 0
+expect "remove nvidia-flatpak-sync: script, service and log gone" test ! -e "$T/old/bin/nvidia-flatpak-sync.sh" -a ! -e "$T/old/units/nvidia-flatpak-sync.service" -a ! -e "$T/old/log/nvidia-flatpak-sync.log"
+expect "remove nvidia-flatpak-sync: dnf hook backup kept" test -e "$T/state/nvidia-flatpak-sync.actions.bak"
+nfs_reset; echo "[hook]" > "$T/old/actions.d/nvidia-flatpak-sync.actions"
+sn "$T/rm-old.sh" remove-nvidia-flatpak-sync --yes
+expect "remove nvidia-flatpak-sync before adopt: refused" test "$RC" = 1 -a -e "$T/old/bin/nvidia-flatpak-sync.sh"
+
+# ---------------------------------------------------------------------------
+echo "# remove-fortnite-on-linux: its data folder, and --dry-run wording"
+cat >> "$T/rm-old.sh" <<'EOF'
+owner_uid() { echo "${SN_OWNER:-0}"; }
+EOF
+old_reset; mkdir -p "$T/old/fortnite-data/sub"; echo x > "$T/old/fortnite-data/sub/f"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes --dry-run
+expect "remove --dry-run: ends with 'would be removed'" bash -c '[[ $(tail -n1 <<<"$1") == *"fortnite-on-linux would be removed" ]]' _ "$OUT"
+expect "remove --dry-run: never says 'fortnite-on-linux removed'" bash -c '! grep -q "fortnite-on-linux removed" <<<"$1"' _ "$OUT"
+expect "remove --dry-run: data folder still there" test -e "$T/old/fortnite-data/sub/f"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove: data folder removed" test ! -e "$T/old/fortnite-data"
+expect "remove: data folder listed as removed" grep -q "removed: $T/old/fortnite-data/" <<<"$OUT"
+old_reset; rm -f "$T/old/sbin/fortnite-on-linux" "$T/old/units/"fortnite*; mkdir -p "$T/old/fortnite-data"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove: data folder alone (script already gone) is still removed" test "$RC" = 0 -a ! -e "$T/old/fortnite-data"
+old_reset; mkdir -p "$T/old/fortnite-data"
+SN_OWNER=1000 sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove: data folder not owned by root: refused, nothing removed" test "$RC" = 1 -a -e "$T/old/sbin/fortnite-on-linux" -a -d "$T/old/fortnite-data"
+old_reset; mkdir -p "$T/elsewhere"; ln -s "$T/elsewhere" "$T/old/fortnite-data"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove: a linked data folder: refused" test "$RC" = 1 -a -d "$T/elsewhere"
+old_reset; mkdir -p "$T/old/fortnite-data"; echo x > "$T/old/fortnite-data/f"; touch "$T/reload_fails"
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove: rollback puts the data folder back" test -e "$T/old/fortnite-data/f"
+old_reset
+sn "$T/rm-old.sh" remove-fortnite-on-linux --yes; sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
+expect "remove again: no 'removed' claim when nothing was there" bash -c '! grep -q "fortnite-on-linux removed" <<<"$1"' _ "$OUT"
+
+# ---------------------------------------------------------------------------
+echo "# restore --to nouveau, protection, remove-key, purge"
+cat > "$T/nouveau.sh" <<'EOF'
+source "$SN_T/common.sh"
+rpm() {
+  if [[ $1 == -qa ]]; then
+    [[ -e $SN_T/no_pkgs ]] || printf '%s\n' kmod-nvidia-7.3.6-300.fc45.x86_64 nvidia-driver nvidia-driver-libs nvidia-kmod-common
+    return 0
+  fi
+  return 1
+}
+dnf() { echo "dnf $*" >> "$SN_T/calls"; return 0; }
+grubby() { echo "grubby $*" >> "$SN_T/calls"; }
+dracut() { echo "dracut $*" >> "$SN_T/calls"; }
+modprobe() { :; }
+mokutil() {
+  case $1 in
+    --generate-hash) local p; IFS= read -r p; openssl passwd -6 -stdin <<<"$p" ;;
+    --test-key) if [[ -e $SN_T/ub_enrolled ]]; then echo "is already enrolled"; else echo "not enrolled"; fi ;;
+    *) echo "mokutil $*" >> "$SN_T/calls" ;;
+  esac
+}
+systemctl() { echo "systemctl $*" >> "$SN_T/calls"; return 0; }
+read_cmdline() { echo "BOOT_IMAGE=x rd.driver.blacklist=nouveau modprobe.blacklist=nouveau quiet"; }
+have_efi() { return 0; }
+fetch_key() { mkdir -p "$KEY_DIR"; : > "$KEY_PATH"; }
+installed_kmod_info() { INST_DRIVER="" INST_KERNEL="" INST_SIGNER=""; }
+EOF
+nouveau_reset() {
+  rm -rf "${T:?}/calls" "${T:?}/state" "${T:?}/protected.d" "${T:?}/no_pkgs" "${T:?}/ub_enrolled"
+  mkdir -p "$T/state" "$T/protected.d"
+  echo signed-nvidia > "$T/protected.d/signed-nvidia.conf"
+  printf 'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="rhgb quiet rd.driver.blacklist=nouveau modprobe.blacklist=nouveau nvidia-drm.modeset=1"\nGRUB_DISABLE_RECOVERY="true"\n' > "$T/grub"
+  printf 'root=UUID=abc ro rd.driver.blacklist=nouveau rhgb quiet\n' > "$T/kernel_cmdline"
+  printf '[main]\ngpgcheck=True\n' > "$T/dnf.conf"
+  echo "KVER=x" > "$T/state/state"
+}
+nouveau_reset
+sn "$T/nouveau.sh" restore --to nouveau
+expect "restore --to nouveau without --yes and no terminal: refused" test "$RC" = 1 -a -e "$T/protected.d/signed-nvidia.conf"
+sn "$T/nouveau.sh" restore --to nowhere --yes
+expect "restore --to something else: usage error" test "$RC" = 2
+sn "$T/nouveau.sh" restore --to nouveau --yes
+expect "nouveau: exit 0" test "$RC" = 0
+expect "nouveau: every installed NVIDIA package removed" grep -q 'dnf --setopt=disable_excludes=\* remove -y --noautoremove kmod-nvidia-7.3.6-300.fc45.x86_64 nvidia-driver nvidia-driver-libs nvidia-kmod-common' "$T/calls"
+expect "nouveau: blacklist arguments removed from boot entries" grep -q 'grubby --update-kernel=ALL --remove-args=rd.driver.blacklist=nouveau modprobe.blacklist=nouveau' "$T/calls"
+expect "nouveau: /etc/default/grub keeps everything else" test "$(cat "$T/grub")" = $'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="rhgb quiet"\nGRUB_DISABLE_RECOVERY="true"'
+expect "nouveau: /etc/kernel/cmdline keeps everything else" test "$(cat "$T/kernel_cmdline")" = 'root=UUID=abc ro rhgb quiet'
+expect "nouveau: startup images rebuilt" grep -q 'dracut --force --regenerate-all' "$T/calls"
+expect "nouveau: protection removed after the restore" test ! -e "$T/protected.d/signed-nvidia.conf"
+expect "nouveau: state forgotten" test ! -e "$T/state/state"
+
+nouveau_reset
+cat > "$T/rf-fail.sh" <<'EOF'
+source "$SN_T/nouveau.sh"
+dnf() { if [[ $1 == repolist ]]; then return 0; fi; echo "dnf $*" >> "$SN_T/calls"; }
+EOF
+sn "$T/rf-fail.sh" restore --yes
+expect "restore to RPM Fusion fails (repo off): protection stays" test "$RC" = 1 -a -e "$T/protected.d/signed-nvidia.conf"
+
+nouveau_reset; : > "$T/ub_enrolled"
+printf 'source "$SN_T/nouveau.sh"\ninstalled_kmod_info() { INST_DRIVER=620.85.02 INST_KERNEL=k INST_SIGNER="ublue kernel"; }\n' > "$T/rk-ub.sh"
+SN_STDIN="$T/pw" sn "$T/rk-ub.sh" remove-key --password-stdin --yes
+expect "remove-key while the signed driver is installed: refused" test "$RC" = 1
+SN_STDIN="$T/pw" sn "$T/nouveau.sh" remove-key --password-stdin --yes
+expect "remove-key: exit 20 (restart to confirm)" test "$RC" = 20
+expect "remove-key: queued with a hash file" grep -q -- 'mokutil --delete .* --hash-file ' "$T/calls"
+expect "remove-key: password not on the command line" bash -c '! grep -qF "$1" "$2"' _ "$PW" "$T/calls"
+expect "remove-key: request recorded" grep -q '^DELETE=' "$T/state/requests"
+
+purge_reset() {
+  nouveau_reset; rm -rf "$T/protected.d" "$T/units" "$T/libexec" "$T/polkit" "$T/self" "$T/pki"
+  mkdir -p "$T/units" "$T/libexec/nvidia-guardian" "$T/polkit" "$T/self" "$T/pki"
+  for u in signed-nvidia-check.timer signed-nvidia-check.service signed-nvidia-flatpak.service; do echo "[Unit]" > "$T/units/$u"; done
+  echo "[Unit]" > "$T/units/other.service"
+  echo helper > "$T/libexec/nvidia-guardian/helper"; echo policy > "$T/polkit/org.katahdin.nvidia-guardian.policy"
+  echo script > "$T/self/signed-nvidia"
+  echo "[x]" > "$T/state/80-fortnite-on-linux.repo.bak"
+  echo "[hook]" > "$T/state/nvidia-flatpak-sync.actions.bak"
+  printf '%s\n' lockdown=integrity > "$T/state/kargs-added"
+  printf 'GRUB_CMDLINE_LINUX="rhgb quiet lockdown=integrity"\n' > "$T/grub"
+  rm -f "$T/override.repo"; rm -rf "$T/old"
+}
+cat > "$T/purge.sh" <<'EOF'
+source "$SN_T/nouveau.sh"
+rpm() { [[ $1 == -qa ]] && return 0; return 1; }
+EOF
+purge_reset; echo signed-nvidia > "$T/protect"; mkdir -p "$T/protected.d"; echo x > "$T/protected.d/signed-nvidia.conf"
+sn "$T/purge.sh" purge --yes
+expect "purge before a finished restore: refused" test "$RC" = 1 -a -e "$T/state/state"
+purge_reset; printf '[main]\n# >>> signed-nvidia managed block (do not edit) >>>\nexcludepkgs=kernel\n# <<< signed-nvidia managed block <<<\n' > "$T/dnf.conf"
+sn "$T/purge.sh" purge --yes
+expect "purge with the hold still in dnf.conf: refused" test "$RC" = 1 -a -e "$T/state/state"
+purge_reset
+sn "$T/purge.sh" purge --yes
+expect "purge: exit 0" test "$RC" = 0
+expect "purge: our units removed, others kept" test ! -e "$T/units/signed-nvidia-check.timer" -a ! -e "$T/units/signed-nvidia-flatpak.service" -a -e "$T/units/other.service"
+expect "purge: helper and polkit policy removed" test ! -e "$T/libexec/nvidia-guardian/helper" -a ! -e "$T/polkit/org.katahdin.nvidia-guardian.policy"
+expect "purge: state dir (with the old tools' backups) removed" test ! -e "$T/state"
+expect "purge: key copy removed" test ! -e "$T/pki"
+expect "purge: only the kernel arguments it added removed" test "$(cat "$T/grub")" = 'GRUB_CMDLINE_LINUX="rhgb quiet"'
+expect "purge: the script itself removed last" test ! -e "$T/self/signed-nvidia"
+expect "purge: lists what it removed" grep -q "removed: $T/units/signed-nvidia-check.timer" <<<"$OUT"
+purge_reset; mkdir -p "$T/old/actions.d"
+sn "$T/purge.sh" purge --yes --put-back-old-tools
+expect "purge --put-back-old-tools: fortnite-on-linux's override back" test "$(cat "$T/override.repo")" = "[x]"
+expect "purge --put-back-old-tools: nvidia-flatpak-sync's hook back" test "$(cat "$T/old/actions.d/nvidia-flatpak-sync.actions")" = "[hook]"
+sn - status --put-back-old-tools
+expect "--put-back-old-tools only for purge" test "$RC" = 2
+
+# ---------------------------------------------------------------------------
 echo "# read-only commands on this machine (no stubs)"
 sn - status --json
 expect "status --json is valid JSON" json_ok
@@ -676,7 +1029,7 @@ expect "status --json has the planned fields" jq -e 'has("ublue_key_enrolled") a
 sn - check --json
 expect "check --json is valid JSON" json_ok
 expect "check --json exit 0 or 30" test "$RC" = 0 -o "$RC" = 30
-expect "check --json has the stable ids" test "$(jqv '[.checks[].id]|join(",")')" = "secure_boot,tpm,iommu,lockdown,kexec,bpf_lsm,unsigned_modules,module_signer,foreign_mok,akmod_installed,gpu_blacklist,kargs"
+expect "check --json has the stable ids" test "$(jqv '[.checks[].id]|join(",")')" = "secure_boot,tpm,iommu,lockdown,kexec,bpf_lsm,unsigned_modules,module_signer,foreign_mok,akmod_installed,gpu_blacklist,kargs,flatpak_runtime"
 sn - kargs --json
 expect "kargs --json is valid JSON" json_ok
 

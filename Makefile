@@ -9,7 +9,8 @@ install:
 	install -Dm0755 signed-nvidia $(DESTDIR)$(PREFIX)/sbin/signed-nvidia
 	install -Dm0644 systemd/signed-nvidia-check.service $(DESTDIR)$(UNITDIR)/signed-nvidia-check.service
 	install -Dm0644 systemd/signed-nvidia-check.timer $(DESTDIR)$(UNITDIR)/signed-nvidia-check.timer
-	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload; fi
+	install -Dm0644 systemd/signed-nvidia-flatpak.service $(DESTDIR)$(UNITDIR)/signed-nvidia-flatpak.service
+	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload; systemctl enable signed-nvidia-flatpak.service; fi
 	@echo "Installed. Next: signed-nvidia check"
 
 # Optional: unattended installs. Not installed by default.
@@ -20,10 +21,11 @@ install-auto-update:
 	@echo "Installed. Enable with: sudo systemctl enable --now signed-nvidia-update.timer"
 
 uninstall:
-	-systemctl disable --now signed-nvidia-check.timer signed-nvidia-update.timer
+	-systemctl disable --now signed-nvidia-check.timer signed-nvidia-update.timer signed-nvidia-flatpak.service
 	rm -f $(DESTDIR)$(PREFIX)/sbin/signed-nvidia
 	rm -f $(DESTDIR)$(UNITDIR)/signed-nvidia-check.service $(DESTDIR)$(UNITDIR)/signed-nvidia-check.timer
 	rm -f $(DESTDIR)$(UNITDIR)/signed-nvidia-update.service $(DESTDIR)$(UNITDIR)/signed-nvidia-update.timer
+	rm -f $(DESTDIR)$(UNITDIR)/signed-nvidia-flatpak.service
 	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload; fi
 	@echo "Removed the tool. Your driver and the dnf hold are untouched; run 'sudo signed-nvidia restore' first if you want RPM Fusion back."
 

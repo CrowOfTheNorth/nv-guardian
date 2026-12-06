@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.3.0"
+readonly PROG_VERSION="0.4.0"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -45,6 +45,7 @@ DNF_CONF="/etc/dnf/dnf.conf"
 REBOOT_FLAG="/run/${PROG}/reboot-required"
 HASH_DIR="/run"
 OLD_TOOL_OVERRIDE="/etc/dnf/repos.override.d/80-fortnite-on-linux.repo"
+NVIDIA_VERSION_FILE="/sys/module/nvidia/version"
 
 readonly MARK_BEGIN="# >>> ${PROG} managed block (do not edit) >>>"
 readonly MARK_END="# <<< ${PROG} managed block <<<"
@@ -80,6 +81,10 @@ ALLOW_DOWNGRADE=0
 JSON=0
 PROGRESS=0
 PASSWORD_STDIN=0
+FP_PREPARE=""
+FP_FINISH=0
+RESTORE_TO=""
+PUT_BACK_OLD=0
 APPLY=0
 NO_TIMER=0
 WORKDIR=""
@@ -939,6 +944,7 @@ available_json() {
   printf '"held_since":%s,' "$(json_opt "$AV_HELD_SINCE")"
   printf '"held_days":%s,' "$(json_int "$(held_days)")"
   printf '"note":%s,' "$(json_opt "$CU_NOTE")"
+  printf '"flatpak_runtime_available":%s,' "$(json_bool "${CU_FP_AVAIL:-}")"
   printf '"error":%s' "$(json_opt "$CU_ERROR")"
   printf '}\n'
 }
@@ -1031,9 +1037,13 @@ cmd_check_update() {
     CU_ERROR="could not inspect $(image_ref): $(last_error_line "$errf")"
   fi
 
+  CU_FP_AVAIL=""
   if [[ -z $CU_ERROR ]]; then
     AV_LAST_SUCCESS=$CU_CHECKED_AT
     compute_update_available
+    if [[ $AV_UPDATE == 1 && -n $AV_DRIVER ]]; then
+      CU_FP_AVAIL=$(fp_runtime_available "$AV_DRIVER" 2>/dev/null || true)
+    fi
     if (( AV_UPDATE )); then
       AV_HELD_SINCE=${AV_HELD_SINCE:-$CU_CHECKED_AT}
     else
@@ -1081,7 +1091,7 @@ mark_available_installed() {
 # ---------------------------------------------------------------------------
 # update: install the image's kernel + signed driver
 # ---------------------------------------------------------------------------
-readonly UPDATE_STEPS=8
+readonly UPDATE_STEPS=9
 cmd_update() {
   need_root update
   preflight
@@ -1203,6 +1213,13 @@ cmd_update() {
   GRUB_RESTORE=""
 
   save_state
+  protect_backend
+  progress 9 "$UPDATE_STEPS" "Updating the graphics runtime for Flatpak apps"
+  if [[ $DRIVER_VER != "$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null || true)" ]]; then
+    fp_prepare "$DRIVER_VER" || warn "the Flatpak graphics runtime couldn't be updated yet; the driver update itself is fine"
+  else
+    fp_finish || warn "the Flatpak graphics runtime couldn't be updated yet; the driver update itself is fine"
+  fi
   mark_available_installed
   if [[ $(uname -r) != "$KVER" || $DRIVER_VER != "$DRIVER_VER_OLD" ]]; then
     mkdir -p "$(dirname "$REBOOT_FLAG")"
@@ -1259,26 +1276,39 @@ cmd_setup() {
   log "Ready. Next: sudo $PROG update   (add --dry-run to preview)"
 }
 
-# Take over from deandark's fortnite-on-linux, if present, so two tools
-# don't fight over the same packages. Everything that can fail is checked
-# before anything changes; each change registers its undo step, so a failure
-# later in this run (or in the caller's transaction) puts it all back.
+# Take over from older tools so two tools don't fight over the same things:
+#   - deandark's fortnite-on-linux (timer + dnf override)
+#   - nvidia-flatpak-sync (boot service + libdnf5 actions hook), whose job
+#     signed-nvidia's flatpak-sync now does
+# Everything that can fail is checked before anything changes; each change
+# registers its undo step, so a failure later in this run (or in the
+# caller's transaction) puts it all back.
 old_tool_timer_present() {
   systemctl list-unit-files "$OLD_TOOL_TIMER" 2>/dev/null | grep -q "$OLD_TOOL_TIMER"
 }
+old_flatpak_service_present() {
+  systemctl list-unit-files "$OLD_FLATPAK_SERVICE" 2>/dev/null | grep -q "$OLD_FLATPAK_SERVICE"
+}
 
 cmd_adopt_quiet() {
-  local timer=0 override=0 own=0
+  local timer=0 override=0 fsvc=0 factions=0 own=0
   if old_tool_timer_present; then timer=1; fi
   if [[ -e $OLD_TOOL_OVERRIDE ]]; then override=1; fi
-  (( timer || override )) || return 0
+  if old_flatpak_service_present && systemctl is-enabled --quiet "$OLD_FLATPAK_SERVICE" 2>/dev/null; then fsvc=1; fi
+  if [[ -e $OLD_FLATPAK_ACTIONS ]]; then factions=1; fi
+  (( timer || override || fsvc || factions )) || return 0
 
   # Checks first: nothing has changed if any of these fail.
+  if (( override || factions )); then
+    mkdir -p "$STATE_DIR"
+    [[ -w $STATE_DIR ]] || die "can't write to $STATE_DIR"
+  fi
   if (( override )); then
     [[ -n $EXCL_NEW ]] || excludes_prepare
     [[ -w $(dirname "$OLD_TOOL_OVERRIDE") ]] || die "can't move $OLD_TOOL_OVERRIDE aside"
-    mkdir -p "$STATE_DIR"
-    [[ -w $STATE_DIR ]] || die "can't write to $STATE_DIR"
+  fi
+  if (( factions )); then
+    [[ -w $(dirname "$OLD_FLATPAK_ACTIONS") ]] || die "can't move $OLD_FLATPAK_ACTIONS aside"
   fi
 
   if (( ! TX_ACTIVE )); then tx_begin; own=1; fi
@@ -1296,8 +1326,26 @@ cmd_adopt_quiet() {
     tx_push "put fortnite-on-linux's dnf override back" \
       mv "$STATE_DIR/80-fortnite-on-linux.repo.bak" "$OLD_TOOL_OVERRIDE"
   fi
+  if (( fsvc || factions )); then
+    log "Found nvidia-flatpak-sync; $PROG keeps the Flatpak NVIDIA runtimes in step from now on"
+  fi
+  if (( fsvc )); then
+    tx_push "turned nvidia-flatpak-sync's boot service back on" systemctl enable "$OLD_FLATPAK_SERVICE"
+    run systemctl disable "$OLD_FLATPAK_SERVICE"
+  fi
+  if (( factions )); then
+    log "Moving its dnf hook aside to $STATE_DIR/"
+    run mv "$OLD_FLATPAK_ACTIONS" "$STATE_DIR/nvidia-flatpak-sync.actions.bak"
+    tx_push "put nvidia-flatpak-sync's dnf hook back" \
+      mv "$STATE_DIR/nvidia-flatpak-sync.actions.bak" "$OLD_FLATPAK_ACTIONS"
+  fi
   if (( own )); then tx_commit; fi
-  info "Its script and timer files are left in place; remove them with: $PROG remove-fortnite-on-linux"
+  if (( timer || override )); then
+    info "fortnite-on-linux's script and timer files are left in place; remove them with: $PROG remove-fortnite-on-linux"
+  fi
+  if (( fsvc || factions )); then
+    info "nvidia-flatpak-sync's script and service file are left in place; remove them with: $PROG remove-nvidia-flatpak-sync"
+  fi
   return 0
 }
 
@@ -1371,23 +1419,109 @@ cmd_adopt() {
   else
     warn "$CHECK_TIMER is not installed (run 'make install'), so the daily update check is off"
   fi
+  protect_backend
   tx_commit
 }
 
 fortnite_on_linux_present() {
-  [[ -e $OLD_TOOL_OVERRIDE ]] && return 0
+  [[ -e $OLD_TOOL_OVERRIDE || -e $OLD_TOOL_SCRIPT || -d $OLD_TOOL_DATA ]] && return 0
   systemctl list-unit-files "$OLD_TOOL_TIMER" 2>/dev/null | grep -q "$OLD_TOOL_TIMER"
+}
+nvidia_flatpak_sync_present() {
+  [[ -e $OLD_FLATPAK_ACTIONS || -e $OLD_FLATPAK_SCRIPT ]] && return 0
+  old_flatpak_service_present
+}
+old_tool_backups() {
+  local f
+  for f in 80-fortnite-on-linux.repo.bak nvidia-flatpak-sync.actions.bak; do
+    if [[ -e $STATE_DIR/$f ]]; then printf '%s\n' "$f"; fi
+  done
 }
 
 # ---------------------------------------------------------------------------
-# remove-fortnite-on-linux: after adopt, delete the old tool's script and its
-# two systemd units. Only those three files, each checked to be the old
-# tool's; its dnf override stays backed up in $STATE_DIR and its own data in
-# /var/lib/fortnite-on-linux is left alone. All or nothing.
+# remove-fortnite-on-linux / remove-nvidia-flatpak-sync: after adopt, delete
+# an old tool's files. Only the listed files, each checked to be that tool's;
+# the backups of their dnf files stay in $STATE_DIR. All or nothing.
 # ---------------------------------------------------------------------------
 OLD_TOOL_SCRIPT="/usr/local/sbin/fortnite-on-linux"
 OLD_TOOL_UNIT_DIR="/etc/systemd/system"
+OLD_TOOL_DATA="/var/lib/fortnite-on-linux"
+OLD_FLATPAK_SCRIPT="/usr/local/bin/nvidia-flatpak-sync.sh"
+OLD_FLATPAK_LOG="/var/log/nvidia-flatpak-sync.log"
 readonly OLD_TOOL_SERVICE="fortnite-on-linux-update.service"
+
+# remove_tool_files NAME "path|must-contain" ...
+# An empty must-contain only checks that it's a regular file (log files).
+remove_tool_files() {
+  local name=$1; shift
+  local spec f want files=()
+  for spec in "$@"; do
+    f=${spec%%|*} want=${spec#*|}
+    [[ -e $f || -L $f ]] || continue
+    [[ -f $f && ! -L $f ]] || die "$f isn't a regular file; nothing was removed"
+    if [[ -n $want ]]; then
+      grep -qF -- "$want" "$f" || die "$f doesn't look like $name's; nothing was removed"
+    fi
+    files+=("$f")
+  done
+  REMOVE_FILES=("${files[@]}")
+}
+DID_REMOVE=0
+
+# The old tool's own data folder: removed only if it is exactly that folder,
+# a real directory (not a link or a separate mount), owned by root, on the
+# same filesystem as its parent.
+owner_uid() { stat -c %u "$1"; }
+
+old_tool_data_ok() {
+  local d=$1
+  [[ -e $d || -L $d ]] || return 1
+  [[ -d $d && ! -L $d ]] || die "$d isn't a plain folder; nothing was removed"
+  [[ $(owner_uid "$d") == 0 ]] || die "$d isn't owned by root; nothing was removed"
+  [[ $(stat -c %d "$d") == $(stat -c %d "$(dirname "$d")") ]] \
+    || die "$d is a separate mount; nothing was removed"
+  if command -v mountpoint >/dev/null && mountpoint -q "$d"; then
+    die "$d is a separate mount; nothing was removed"
+  fi
+  return 0
+}
+
+# do_remove NAME DATA_DIR_OR_EMPTY
+do_remove() {
+  local name=$1 data=${2:-} f trash=""
+  DID_REMOVE=0
+  if (( ${#REMOVE_FILES[@]} == 0 )) && [[ -z $data ]]; then
+    info "$name is already removed"
+    return 0
+  fi
+  DID_REMOVE=1
+  if (( DRY_RUN )); then
+    log "[dry-run] These files of the old $name tool would be removed:"
+  else
+    log "Removing the old $name tool"
+  fi
+  printf '    %s\n' "${REMOVE_FILES[@]}" ${data:+"$data/ (its data folder)"}
+  confirm "Continue?" || die "cancelled"
+
+  tx_begin
+  tx_push "" systemctl daemon-reload
+  for f in "${REMOVE_FILES[@]}"; do
+    tx_save_file "$f" "put $f back"
+    run rm -f "$f"
+    (( DRY_RUN )) || info "removed: $f"
+  done
+  if [[ -n $data ]]; then
+    trash="$(dirname "$data")/.$(basename "$data").removing.$$"
+    run mv "$data" "$trash"
+    tx_push "put $data back" mv "$trash" "$data"
+  fi
+  run systemctl daemon-reload
+  tx_commit
+  if [[ -n $trash ]] && (( ! DRY_RUN )); then
+    rm -rf --one-file-system "$trash"
+    info "removed: $data/"
+  fi
+}
 
 cmd_remove_old_tool() {
   need_root remove-fortnite-on-linux
@@ -1398,42 +1532,39 @@ cmd_remove_old_tool() {
   if systemctl is-enabled --quiet "$OLD_TOOL_TIMER" 2>/dev/null; then
     die "fortnite-on-linux's timer is still on; run: sudo $PROG adopt"
   fi
-  # Each file must be a regular file that is recognisably the old tool's.
-  local f want files=()
-  for f in "$OLD_TOOL_UNIT_DIR/$OLD_TOOL_SERVICE" "$OLD_TOOL_UNIT_DIR/$OLD_TOOL_TIMER" "$OLD_TOOL_SCRIPT"; do
-    [[ -e $f || -L $f ]] || continue
-    [[ -f $f && ! -L $f ]] || die "$f isn't a regular file; nothing was removed"
-    case $f in
-      *.service) want="fortnite-on-linux --auto" ;;
-      *.timer)   want="OnCalendar=" ;;
-      *)         want="fortnite-on-linux-update" ;;
-    esac
-    grep -qF -- "$want" "$f" || die "$f doesn't look like fortnite-on-linux's; nothing was removed"
-    files+=("$f")
-  done
-  if (( ${#files[@]} == 0 )); then
-    info "fortnite-on-linux is already removed"
-    return 0
-  fi
-  log "Removing the old fortnite-on-linux tool"
-  printf '    %s\n' "${files[@]}"
-  confirm "Continue?" || die "cancelled"
-
-  tx_begin
-  tx_push "" systemctl daemon-reload
-  for f in "${files[@]}"; do
-    tx_save_file "$f" "put $f back"
-    run rm -f "$f"
-  done
-  run systemctl daemon-reload
-  tx_commit
+  remove_tool_files fortnite-on-linux \
+    "$OLD_TOOL_UNIT_DIR/$OLD_TOOL_SERVICE|fortnite-on-linux --auto" \
+    "$OLD_TOOL_UNIT_DIR/$OLD_TOOL_TIMER|OnCalendar=" \
+    "$OLD_TOOL_SCRIPT|fortnite-on-linux-update"
+  local data=""
+  if old_tool_data_ok "$OLD_TOOL_DATA"; then data=$OLD_TOOL_DATA; fi
+  do_remove fortnite-on-linux "$data"
   if [[ -e $STATE_DIR/80-fortnite-on-linux.repo.bak ]]; then
     info "Kept the backup of its dnf override: $STATE_DIR/80-fortnite-on-linux.repo.bak"
   fi
-  if [[ -d /var/lib/fortnite-on-linux ]]; then
-    info "Its own data in /var/lib/fortnite-on-linux was left alone"
+  if (( ! DID_REMOVE )); then return 0; fi
+  if (( DRY_RUN )); then log "[dry-run] fortnite-on-linux would be removed"; else log "fortnite-on-linux removed"; fi
+}
+
+cmd_remove_old_flatpak_sync() {
+  need_root remove-nvidia-flatpak-sync
+  preflight
+  take_lock
+  [[ -e $STATE_DIR/state ]] || die "$PROG isn't managing the driver yet; run: sudo $PROG adopt"
+  [[ ! -e $OLD_FLATPAK_ACTIONS ]] || die "nvidia-flatpak-sync's dnf hook is still active; run: sudo $PROG adopt"
+  if systemctl is-enabled --quiet "$OLD_FLATPAK_SERVICE" 2>/dev/null; then
+    die "nvidia-flatpak-sync's boot service is still on; run: sudo $PROG adopt"
   fi
-  log "fortnite-on-linux removed"
+  remove_tool_files nvidia-flatpak-sync \
+    "$OLD_TOOL_UNIT_DIR/$OLD_FLATPAK_SERVICE|nvidia-flatpak-sync.sh" \
+    "$OLD_FLATPAK_SCRIPT|nvidia-flatpak-sync" \
+    "$OLD_FLATPAK_LOG|"
+  do_remove nvidia-flatpak-sync ""
+  if [[ -e $STATE_DIR/nvidia-flatpak-sync.actions.bak ]]; then
+    info "Kept the backup of its dnf hook: $STATE_DIR/nvidia-flatpak-sync.actions.bak"
+  fi
+  if (( ! DID_REMOVE )); then return 0; fi
+  if (( DRY_RUN )); then log "[dry-run] nvidia-flatpak-sync would be removed"; else log "nvidia-flatpak-sync removed"; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1524,6 +1655,22 @@ cmd_mok_cleanup() {
 # ---------------------------------------------------------------------------
 # kargs: report or apply the EAC kernel arguments
 # ---------------------------------------------------------------------------
+# Remember which EAC arguments we add (missing from some boot entry or the
+# running kernel), so purge removes exactly those and nothing the user had.
+record_added_kargs() {
+  (( DRY_RUN )) && return 0
+  local a f="$STATE_DIR/kargs-added" have
+  have=" $(read_cmdline) $(grubby_entries 2>/dev/null | cut -f2 | tr '\n' ' ') "
+  mkdir -p "$STATE_DIR"
+  for a in "${EAC_ARGS[@]}"; do
+    # Present everywhere already? Then it was the user's, not ours.
+    if [[ $(grubby_entries 2>/dev/null | cut -f2 | grep -cvF -- "$a" || true) == 0 && $have == *" $a "* ]]; then
+      continue
+    fi
+    grep -qxF -- "$a" "$f" 2>/dev/null || printf '%s\n' "$a" >> "$f"
+  done
+}
+
 cmd_kargs() {
   if (( APPLY )); then need_root kargs --apply; fi
 
@@ -1548,6 +1695,7 @@ cmd_kargs() {
   if (( APPLY )); then
     if (( entries_bad || ${#kernels[@]} == 0 )); then
       log "Adding EAC kernel arguments to every boot entry: ${EAC_ARGS[*]}"
+      record_added_kargs
       run grubby --update-kernel=ALL --args="${EAC_ARGS[*]}"
       applied=1
       record_request KARGS
@@ -1605,14 +1753,410 @@ cmd_kargs() {
 }
 
 # ---------------------------------------------------------------------------
-# restore: back to RPM Fusion akmods
+# Flatpak NVIDIA runtimes
+#
+# Flatpak apps (Steam, Heroic, …) need org.freedesktop.Platform.GL.nvidia-<v>
+# and GL32.nvidia-<v> matching the host driver exactly. Ported from CrowOfTheNorth's
+# nvidia-flatpak-sync (MIT), with these differences:
+#   - old runtimes are removed only after the new one is installed AND the
+#     new driver is loaded (prepare during update, finish after the reboot);
+#   - the version comes from the packages just installed (prepare) or from
+#     /sys/module/nvidia/version (finish), never from modinfo;
+#   - the system installation and every user's own installation that has
+#     NVIDIA runtimes are handled;
+#   - the remote that provides the runtime is looked up, not assumed;
+#   - called from signed-nvidia itself, no dnf plugin;
+#   - only GL.nvidia-* and GL32.nvidia-* are ever touched (never VAAPI.nvidia);
+#   - after booting an older kernel nothing is downloaded or deleted back and
+#     forth: only versions older than both the loaded and the managed driver go.
 # ---------------------------------------------------------------------------
-cmd_restore() {
-  need_root restore
-  # Read the password before anything else can touch stdin.
-  if (( PASSWORD_STDIN )); then read_password_stdin; fi
-  preflight
+readonly FP_ID_RE='^org[.]freedesktop[.]Platform[.](GL|GL32)[.]nvidia-[0-9]+(-[0-9]+)*$'
+readonly FP_KINDS=(GL GL32)
+readonly OLD_FLATPAK_SERVICE="nvidia-flatpak-sync.service"
+OLD_FLATPAK_ACTIONS="/etc/dnf/libdnf5-plugins/actions.d/nvidia-flatpak-sync.actions"
+FP_FINISH_SERVICE="${PROG}-flatpak.service"
+
+have_flatpak() { command -v flatpak >/dev/null; }
+fp_pending_file() { printf '%s\n' "$STATE_DIR/flatpak-pending"; }
+fp_id() { printf 'org.freedesktop.Platform.%s.nvidia-%s\n' "$1" "${2//./-}"; }  # KIND VERSION
+fp_version_of() { local v=${1##*.nvidia-}; printf '%s\n' "${v//-/.}"; }        # ID -> 620.85.02
+ver_lt() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1) == "$1" ]]; }
+user_home() { getent passwd "$1" | cut -d: -f6; }
+
+# fp_in INSTALLATION flatpak-args...   (system, or user:<name>)
+fp_in() {
+  local inst=$1; shift
+  case $inst in
+    system) flatpak --system "$@" ;;
+    user:*)
+      local u=${inst#user:}
+      if is_root; then
+        runuser -u "$u" -- env HOME="$(user_home "$u")" flatpak --user "$@"
+      else
+        flatpak --user "$@"
+      fi ;;
+  esac
+}
+
+# Installations to handle: the system one, plus each user installation that
+# already has NVIDIA GL runtimes (every user as root, else only our own).
+fp_installations() {
+  have_flatpak || return 0
+  echo system
+  local name uid home
+  if is_root; then
+    while IFS=: read -r name _ uid _ _ home _; do
+      if [[ ! $uid =~ ^[0-9]+$ ]] || (( uid < 1000 || uid >= 60000 )); then continue; fi
+      if compgen -G "$home/.local/share/flatpak/runtime/org.freedesktop.Platform.GL*.nvidia-*" >/dev/null; then
+        echo "user:$name"
+      fi
+    done < <(getent passwd)
+  elif compgen -G "$HOME/.local/share/flatpak/runtime/org.freedesktop.Platform.GL*.nvidia-*" >/dev/null; then
+    echo "user:$(id -un)"
+  fi
+}
+
+# Installed NVIDIA GL runtimes of one installation: "ID<TAB>BRANCH<TAB>ORIGIN"
+# (anything else, like VAAPI.nvidia, is filtered out here and never seen again).
+fp_list() {
+  fp_in "$1" list --runtime --columns=application,branch,origin 2>/dev/null \
+    | awk -F'\t' -v re="$FP_ID_RE" '$1 ~ re { print $1 "\t" $2 "\t" $3 }' || true
+}
+
+fp_arch() { flatpak --default-arch 2>/dev/null || uname -m; }
+
+# fp_find_remote INST ID BRANCH PREFERRED -> remote name; returns 1 if no
+# remote has it, 2 if it couldn't be checked (offline, broken remote).
+fp_find_remote() {
+  local inst=$1 id=$2 branch=$3 pref=${4:-} arch r out unknown=0 remotes=()
+  arch=$(fp_arch)
+  mapfile -t remotes < <( { [[ -n $pref ]] && echo "$pref"; echo flathub;
+                            fp_in "$inst" remotes --columns=name 2>/dev/null; } | awk 'NF && !seen[$1]++')
+  for r in "${remotes[@]}"; do
+    if out=$(fp_in "$inst" remote-info "$r" "runtime/$id/$arch/$branch" 2>&1 >/dev/null); then
+      printf '%s\n' "$r"
+      return 0
+    fi
+    [[ $out == *"No such ref"* || $out == *"not found"* || $out == *"Nothing matches"* ]] || unknown=1
+  done
+  (( unknown )) && return 2
+  return 1
+}
+
+# FP_* results, for messages and --json.
+FP_INSTALLED=() FP_REMOVED=() FP_FAILED=() FP_MISSING=()
+
+# fp_ensure INST VERSION: install the matching GL/GL32 runtime for every
+# kind this installation already uses. 0 = all present afterwards.
+fp_ensure() {
+  local inst=$1 ver=$2 kind id b o have line branch origin remote rc ok=0 arch
+  local list=()
+  mapfile -t list < <(fp_list "$inst")
+  (( ${#list[@]} )) || return 0
+  arch=$(fp_arch)
+  for kind in "${FP_KINDS[@]}"; do
+    have="" branch="" origin=""
+    for line in "${list[@]}"; do
+      IFS=$'\t' read -r id b o <<<"$line"
+      [[ $id == org.freedesktop.Platform.$kind.nvidia-* ]] || continue
+      branch=${branch:-$b} origin=${origin:-$o}
+      [[ $id == "$(fp_id "$kind" "$ver")" ]] && have=1
+    done
+    [[ -n $branch ]] || continue          # this installation doesn't use this kind
+    id=$(fp_id "$kind" "$ver")
+    if [[ -n $have ]]; then
+      info "$inst: $id is already installed"
+      continue
+    fi
+    rc=0
+    remote=$(fp_find_remote "$inst" "$id" "$branch" "$origin") || rc=$?
+    if (( rc == 1 )); then
+      warn "$inst: no Flatpak remote has $id yet (Flathub usually publishes it within a few days)"
+      FP_MISSING+=("$inst:$id"); ok=1; continue
+    elif (( rc != 0 )); then
+      warn "$inst: couldn't look up $id (offline?)"
+      FP_FAILED+=("$inst:$id"); ok=1; continue
+    fi
+    log "Installing the Flatpak graphics runtime $id ($inst, from $remote)"
+    if run fp_in "$inst" install -y --noninteractive "$remote" "runtime/$id/$arch/$branch"; then
+      FP_INSTALLED+=("$inst:$id")
+    else
+      warn "$inst: installing $id failed; the runtimes you have are kept"
+      FP_FAILED+=("$inst:$id"); ok=1
+    fi
+  done
+  return "$ok"
+}
+
+# fp_has INST KIND VERSION
+fp_has() { fp_list "$1" | cut -f1 | grep -qx "$(fp_id "$2" "$3")"; }
+
+# fp_prune INST KEEP: remove GL/GL32 runtimes older than KEEP, but only
+# for kinds whose KEEP version is installed (never leave none behind).
+fp_prune() {
+  local inst=$1 keep=$2 id branch kind v arch
+  arch=$(fp_arch)
+  while IFS=$'\t' read -r id branch _; do
+    [[ -n $id ]] || continue
+    kind=${id#org.freedesktop.Platform.}; kind=${kind%%.*}
+    v=$(fp_version_of "$id")
+    ver_lt "$v" "$keep" || continue
+    fp_has "$inst" "$kind" "$keep" || { info "$inst: keeping $id (no newer $kind runtime installed)"; continue; }
+    log "Removing the old Flatpak graphics runtime $id ($inst)"
+    if run fp_in "$inst" uninstall -y --noninteractive "runtime/$id/$arch/$branch"; then
+      FP_REMOVED+=("$inst:$id")
+    else
+      warn "$inst: removing $id failed; it stays installed"
+    fi
+  done < <(fp_list "$inst")
+}
+
+# Before the reboot: install the runtimes for the driver just installed; keep the old ones.
+fp_prepare() {
+  local ver=$1 inst ok=0
+  have_flatpak || { info "Flatpak isn't installed; nothing to do"; return 0; }
+  while read -r inst; do
+    fp_ensure "$inst" "$ver" || ok=1
+  done < <(fp_installations)
+  if (( ! DRY_RUN )); then
+    mkdir -p "$STATE_DIR"
+    printf '%s\n' "$ver" > "$(fp_pending_file)"
+    chmod 0644 "$(fp_pending_file)"
+  fi
+  return "$ok"
+}
+
+# After the reboot (or "Fix now"): match the loaded driver, then prune.
+fp_finish() {
+  local loaded managed keep inst ok=0 pending
+  have_flatpak || { info "Flatpak isn't installed; nothing to do"; return 0; }
+  loaded=$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null || true)
+  if [[ -z $loaded ]]; then
+    info "The NVIDIA driver isn't loaded; the Flatpak runtimes are left as they are"
+    return 0
+  fi
+  load_state
+  managed=${DRIVER_VER_OLD:-$loaded}
+  pending=$(cat "$(fp_pending_file)" 2>/dev/null || true)
+  # An older driver is running (older kernel picked at boot): don't download
+  # its runtime again or delete the newer one; keep both.
+  if ver_lt "$loaded" "$managed"; then
+    info "Running the older NVIDIA $loaded (managed: $managed); keeping both runtimes"
+    keep=$loaded
+  else
+    keep=$loaded
+    while read -r inst; do
+      fp_ensure "$inst" "$loaded" || ok=1
+    done < <(fp_installations)
+  fi
+  while read -r inst; do
+    fp_prune "$inst" "$keep"
+  done < <(fp_installations)
+  if [[ -n $pending && $pending == "$loaded" ]] && (( ok == 0 && ! DRY_RUN )); then
+    rm -f "$(fp_pending_file)"
+  fi
+  return "$ok"
+}
+
+# Removes every NVIDIA GL/GL32 runtime (going back to nouveau).
+fp_remove_all() {
+  local inst id branch arch
+  have_flatpak || return 0
+  arch=$(fp_arch)
+  while read -r inst; do
+    while IFS=$'\t' read -r id branch _; do
+      [[ -n $id ]] || continue
+      log "Removing the Flatpak graphics runtime $id ($inst)"
+      if run fp_in "$inst" uninstall -y --noninteractive "runtime/$id/$arch/$branch"; then
+        FP_REMOVED+=("$inst:$id")
+      else
+        warn "$inst: removing $id failed"
+      fi
+    done < <(fp_list "$inst")
+  done < <(fp_installations)
+}
+
+# For check-update: does a remote have the runtime for VERSION? true/false/"" (unknown).
+fp_runtime_available() {
+  local ver=$1 inst id branch origin rc=0 any=0
+  have_flatpak || return 0
+  while read -r inst; do
+    while IFS=$'\t' read -r id branch origin; do
+      [[ $id == org.freedesktop.Platform.GL.nvidia-* ]] || continue
+      any=1
+      rc=0
+      fp_find_remote "$inst" "$(fp_id GL "$ver")" "$branch" "$origin" >/dev/null || rc=$?
+      case $rc in 0) echo true ;; 1) echo false ;; *) echo "" ;; esac
+      return 0
+    done < <(fp_list "$inst")
+  done < <(fp_installations)
+  (( any )) || return 0
+}
+
+# For check: does every installation with NVIDIA runtimes have the loaded version?
+# Sets FP_CHECK (pass|warn|none) and FP_CHECK_MSG.
+fp_check() {
+  FP_CHECK=none FP_CHECK_MSG=""
+  have_flatpak || { FP_CHECK_MSG="Flatpak isn't installed"; return 0; }
+  local loaded inst kinds kind bad=() any=0
+  loaded=$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null || true)
+  while read -r inst; do
+    kinds=$(fp_list "$inst" | cut -f1 | sed -E 's/^org\.freedesktop\.Platform\.([A-Z0-9]+)\.nvidia-.*/\1/' | sort -u)
+    [[ -n $kinds ]] || continue
+    any=1
+    [[ -n $loaded ]] || continue
+    for kind in $kinds; do
+      fp_has "$inst" "$kind" "$loaded" || bad+=("$inst:$(fp_id "$kind" "$loaded")")
+    done
+  done < <(fp_installations)
+  if (( ! any )); then
+    FP_CHECK_MSG="no Flatpak NVIDIA graphics runtimes installed; nothing to match"
+  elif [[ -z $loaded ]]; then
+    FP_CHECK_MSG="NVIDIA driver not loaded; nothing to match"
+  elif (( ${#bad[@]} )); then
+    FP_CHECK=warn FP_CHECK_MSG="Flatpak graphics runtime for NVIDIA $loaded missing: ${bad[*]}"
+  else
+    FP_CHECK=pass FP_CHECK_MSG="Flatpak NVIDIA graphics runtimes match the driver ($loaded)"
+  fi
+}
+
+fp_json_list() { json_str_array "$@"; }
+
+cmd_flatpak_sync() {
+  need_root flatpak-sync
   take_lock
+  FP_INSTALLED=() FP_REMOVED=() FP_FAILED=() FP_MISSING=()
+  local rc=0 mode=now
+  if [[ -n $FP_PREPARE ]]; then
+    mode=prepare
+    [[ $FP_PREPARE =~ ^[0-9]+(\.[0-9]+)+$ ]] || usage_die "--prepare needs a driver version like 620.85.02"
+    fp_prepare "$FP_PREPARE" || rc=1
+  else
+    if (( FP_FINISH )); then mode=finish; fi
+    fp_finish || rc=1
+  fi
+  if (( JSON )); then
+    printf '{"mode":%s,"flatpak":%s,"installed":%s,"removed":%s,"failed":%s,"missing_on_remote":%s,"ok":%s}\n' \
+      "$(json_str "$mode")" "$(json_bool "$(have_flatpak && echo 1 || echo 0)")" \
+      "$(fp_json_list "${FP_INSTALLED[@]}")" "$(fp_json_list "${FP_REMOVED[@]}")" \
+      "$(fp_json_list "${FP_FAILED[@]}")" "$(fp_json_list "${FP_MISSING[@]}")" \
+      "$(json_bool "$(( rc == 0 ))")" >&3
+  elif (( rc == 0 )); then
+    log "Flatpak graphics runtimes are in step with the NVIDIA driver"
+  fi
+  return "$rc"
+}
+
+# ---------------------------------------------------------------------------
+# Protection: while the Universal Blue driver is installed, dnf (and
+# PackageKit/Discover, which use it) refuse to remove signed-nvidia, so the
+# hold can't lose its manager. Removed by restore once it has succeeded.
+# ---------------------------------------------------------------------------
+PROTECT_FILE="/etc/dnf/protected.d/${PROG}.conf"
+
+protect_backend() {
+  [[ -e $PROTECT_FILE ]] && return 0
+  if (( DRY_RUN )); then info "[dry-run] would protect $PROG from removal ($PROTECT_FILE)"; return 0; fi
+  mkdir -p "$(dirname "$PROTECT_FILE")"
+  printf '# Written by %s while the Universal Blue signed driver is installed.\n# Removed by "%s restore" (or NV Guardian'"'"'s uninstall) after the driver is put back.\n%s\n' \
+    "$PROG" "$PROG" "$PROG" > "$PROTECT_FILE"
+  chmod 0644 "$PROTECT_FILE"
+  tx_push "" rm -f "$PROTECT_FILE"
+  info "$PROG is now protected from removal while this driver is installed"
+}
+
+unprotect_backend() {
+  [[ -e $PROTECT_FILE ]] || return 0
+  run rm -f "$PROTECT_FILE"
+  info "removed: $PROTECT_FILE"
+}
+
+# ---------------------------------------------------------------------------
+# restore [--to rpmfusion|nouveau]: put a normal Fedora NVIDIA setup back
+#   rpmfusion (default): RPM Fusion's akmods driver (EAC games stop working)
+#   nouveau:             Fedora's built-in driver, no NVIDIA packages at all
+# ---------------------------------------------------------------------------
+readonly NVIDIA_PKG_GLOBS=(
+  'kmod-nvidia*' 'akmod-nvidia*' 'nvidia-driver*' nvidia-kmod-common nvidia-modprobe
+  nvidia-persistenced nvidia-settings nvidia-xconfig 'nvidia-libXNVCtrl*' 'libnvidia-*'
+  'xorg-x11-nvidia*' 'xorg-x11-drv-nvidia*' 'nvidia-kmod-*'
+)
+# Kernel arguments the NVIDIA packages (or guides) add to keep nouveau off.
+readonly NOUVEAU_OFF_ARGS=(rd.driver.blacklist=nouveau modprobe.blacklist=nouveau
+                           rd.driver.blacklist=nova_core modprobe.blacklist=nova_core
+                           nvidia-drm.modeset=1 nvidia-drm.fbdev=1)
+GRUB_DEFAULTS="/etc/default/grub"
+KERNEL_CMDLINE="/etc/kernel/cmdline"
+
+# Drops whole tokens from a kernel command line file (GRUB_CMDLINE_LINUX in
+# /etc/default/grub, or /etc/kernel/cmdline). Nothing else in it changes.
+drop_cmdline_tokens() {
+  local f=$1; shift
+  [[ -f $f ]] || return 0
+  local grub=0 tmp
+  [[ $f == "$GRUB_DEFAULTS" ]] && grub=1
+  tmp=$(mktemp)
+  awk -v drop="$*" -v grub="$grub" '
+    BEGIN { n = split(drop, a, " "); for (i = 1; i <= n; i++) D[a[i]] = 1 }
+    function filt(s,   n, t, i, o) {
+      n = split(s, t, /[ \t]+/); o = ""
+      for (i = 1; i <= n; i++) if (t[i] != "" && !(t[i] in D)) o = o (o == "" ? "" : " ") t[i]
+      return o
+    }
+    grub && /^GRUB_CMDLINE_LINUX="/ {
+      v = $0; sub(/^GRUB_CMDLINE_LINUX="/, "", v); sub(/"[ \t]*$/, "", v)
+      print "GRUB_CMDLINE_LINUX=\"" filt(v) "\""; next
+    }
+    !grub { print filt($0); next }
+    { print }' "$f" > "$tmp"
+  if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 0; fi
+  if (( DRY_RUN )); then info "[dry-run] would drop $* from $f"; rm -f "$tmp"; return 0; fi
+  install_over "$tmp" "$f"
+  rm -f "$tmp"
+  info "changed: $f (removed $* where present)"
+}
+
+nouveau_kargs() {
+  local present=() a cmd
+  cmd=" $(read_cmdline) "
+  for a in "${NOUVEAU_OFF_ARGS[@]}"; do
+    [[ $cmd == *" $a "* ]] && present+=("$a")
+  done
+  if command -v grubby >/dev/null; then
+    log "Letting nouveau load again: removing ${NOUVEAU_OFF_ARGS[*]} from every boot entry"
+    run grubby --update-kernel=ALL --remove-args="${NOUVEAU_OFF_ARGS[*]}"
+  fi
+  drop_cmdline_tokens "$GRUB_DEFAULTS" "${NOUVEAU_OFF_ARGS[@]}"
+  drop_cmdline_tokens "$KERNEL_CMDLINE" "${NOUVEAU_OFF_ARGS[@]}"
+  if (( ${#present[@]} )); then info "the running kernel had: ${present[*]} (gone after the restart)"; fi
+}
+
+restore_to_nouveau() {
+  log "This removes every NVIDIA driver package and goes back to Fedora's built-in nouveau driver."
+  info "Anti-cheat games, CUDA and NVIDIA's full gaming performance won't be available with nouveau."
+  confirm "Continue?" || die "cancelled"
+  remove_excludes
+  local pkgs=()
+  mapfile -t pkgs < <(rpm -qa --qf '%{NAME}\n' "${NVIDIA_PKG_GLOBS[@]}" 2>/dev/null | sort -u)
+  if (( ${#pkgs[@]} )); then
+    log "Removing the NVIDIA driver packages: ${pkgs[*]}"
+    run dnf_noexcl remove -y --noautoremove "${pkgs[@]}"
+  else
+    info "no NVIDIA driver packages are installed"
+  fi
+  nouveau_kargs
+  log "Rebuilding the startup images so nouveau can load"
+  run dracut --force --regenerate-all
+  log "Removing the Flatpak NVIDIA graphics runtimes"
+  fp_remove_all
+  local left
+  left=$(modprobe -c 2>/dev/null | grep -E '^blacklist (nouveau|nova_core)$' || true)
+  if [[ -n $left ]]; then
+    warn "something else still blacklists nouveau ($(paste -sd' ' <<<"$left")); see /etc/modprobe.d/"
+  fi
+}
+
+restore_to_rpmfusion() {
   dnf repolist --enabled 2>/dev/null | grep -q rpmfusion-nonfree \
     || die "enable RPM Fusion nonfree first: https://rpmfusion.org/Configuration"
   log "This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again."
@@ -1637,11 +2181,146 @@ cmd_restore() {
       info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
       run mokutil --import /etc/pki/akmods/certs/public_key.der
     fi
+    record_request ENROLL
   fi
   run akmods --force
+}
+
+cmd_restore() {
+  need_root restore
+  # Read the password before anything else can touch stdin.
+  if (( PASSWORD_STDIN )); then read_password_stdin; fi
+  case ${RESTORE_TO:-rpmfusion} in
+    rpmfusion|nouveau) ;;
+    *) usage_die "--to must be rpmfusion or nouveau" ;;
+  esac
+  preflight
+  take_lock
+  if [[ ${RESTORE_TO:-rpmfusion} == nouveau ]]; then
+    restore_to_nouveau
+  else
+    restore_to_rpmfusion
+  fi
   run systemctl disable --now "$CHECK_TIMER" "$UPDATE_TIMER" 2>/dev/null || true
-  run rm -f "$STATE_DIR/state" "$STATE_DIR/available.state" "$STATE_DIR/available.json"
+  run rm -f "$STATE_DIR/state" "$STATE_DIR/available.state" "$STATE_DIR/available.json" "$(fp_pending_file)"
+  # Only now, with the driver put back, may signed-nvidia be removed.
+  unprotect_backend
   log "Restored. Reboot. Normal kernel and driver updates are back on."
+}
+
+# ---------------------------------------------------------------------------
+# remove-key: queue deletion of the Universal Blue key (optional, after restore)
+# ---------------------------------------------------------------------------
+cmd_remove_key() {
+  need_root remove-key
+  if (( PASSWORD_STDIN )); then read_password_stdin; fi
+  have_efi || die "mokutil or EFI firmware not available"
+  installed_kmod_info
+  if installed_is_ublue; then
+    die "the Universal Blue-signed driver is still installed; its key is needed. Run: sudo $PROG restore"
+  fi
+  [[ -r $KEY_PATH ]] || fetch_key
+  if ! key_enrolled; then
+    info "The Universal Blue key isn't enrolled; nothing to remove"
+    return 0
+  fi
+  confirm "Queue the Universal Blue key for removal at the next boot?" || die "cancelled"
+  log "Queuing the Universal Blue key for removal; confirm it on the blue screen at next boot"
+  if (( PASSWORD_STDIN )); then
+    make_hash_file
+    run mokutil --delete "$KEY_PATH" --hash-file "$HASH_FILE"
+    wipe_password
+  else
+    info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
+    run mokutil --delete "$KEY_PATH"
+  fi
+  record_request DELETE
+  log "Reboot, choose Delete MOK > Continue > Yes, enter the password, Reboot."
+  if (( DRY_RUN )); then return 0; fi
+  return "$EX_REBOOT_REQUIRED"
+}
+
+# ---------------------------------------------------------------------------
+# purge: after restore, remove everything signed-nvidia (and a development
+# install of NV Guardian) added. Files that belong to an RPM are left to
+# the package removal. Every removed path is printed as "removed: <path>".
+# ---------------------------------------------------------------------------
+GUARDIAN_HELPER="/usr/libexec/nvidia-guardian/helper"
+GUARDIAN_POLICY="/usr/share/polkit-1/actions/org.katahdin.nvidia-guardian.policy"
+UNIT_DIR="/etc/systemd/system"
+SELF_PATH=""
+SELF_DIRS="/usr/local/sbin /usr/sbin /usr/local/bin"
+
+owned_by_rpm() { command -v rpm >/dev/null && rpm -qf "$1" >/dev/null 2>&1; }
+
+cmd_purge() {
+  need_root purge
+  take_lock
+  installed_kmod_info
+  if installed_is_ublue; then
+    die "the Universal Blue-signed driver is still installed. Run first: sudo $PROG restore --to rpmfusion|nouveau"
+  fi
+  if excludes_installed; then
+    die "the update hold is still in $DNF_CONF. Run first: sudo $PROG restore"
+  fi
+  [[ ! -e $PROTECT_FILE ]] || die "$PROTECT_FILE is still there, so the restore didn't finish. Run: sudo $PROG restore"
+  confirm "Remove everything $PROG added?" || die "cancelled"
+
+  local u f files=() dirs=() d
+  for u in "$CHECK_TIMER" "${PROG}-check.service" "$UPDATE_TIMER" "${PROG}-update.service" "$FP_FINISH_SERVICE"; do
+    if [[ $(unit_state "$u") == enabled ]]; then run systemctl disable --now "$u" || true; fi
+    f="$UNIT_DIR/$u"
+    if [[ -f $f ]] && ! owned_by_rpm "$f"; then files+=("$f"); fi
+  done
+  for f in "$GUARDIAN_HELPER" "$GUARDIAN_POLICY"; do
+    if [[ -f $f ]] && ! owned_by_rpm "$f"; then files+=("$f"); fi
+  done
+  if [[ -d $KEY_DIR ]]; then dirs+=("$KEY_DIR"); fi
+  # /run/signed-nvidia only (never a shared parent folder).
+  local rdir
+  rdir=$(dirname "$REBOOT_FLAG")
+  if [[ -d $rdir && $(basename "$rdir") == "$PROG" ]]; then dirs+=("$rdir"); elif [[ -e $REBOOT_FLAG ]]; then files+=("$REBOOT_FLAG"); fi
+
+  # EAC kernel arguments that kargs --apply added (recorded; nothing else).
+  if [[ -s $STATE_DIR/kargs-added ]]; then
+    local added=()
+    mapfile -t added < "$STATE_DIR/kargs-added"
+    log "Removing the anti-cheat kernel arguments $PROG added: ${added[*]}"
+    if command -v grubby >/dev/null; then run grubby --update-kernel=ALL --remove-args="${added[*]}"; fi
+    drop_cmdline_tokens "$GRUB_DEFAULTS" "${added[@]}"
+    drop_cmdline_tokens "$KERNEL_CMDLINE" "${added[@]}"
+    (( DRY_RUN )) || info "changed: boot entries (removed ${added[*]})"
+  fi
+
+  # Old tools' settings: back where they were, or removed with the state dir.
+  if (( PUT_BACK_OLD )); then
+    if [[ -e $STATE_DIR/80-fortnite-on-linux.repo.bak && ! -e $OLD_TOOL_OVERRIDE ]]; then
+      run mv "$STATE_DIR/80-fortnite-on-linux.repo.bak" "$OLD_TOOL_OVERRIDE"
+      info "put back: $OLD_TOOL_OVERRIDE"
+    fi
+    if [[ -e $STATE_DIR/nvidia-flatpak-sync.actions.bak && ! -e $OLD_FLATPAK_ACTIONS ]]; then
+      run mkdir -p "$(dirname "$OLD_FLATPAK_ACTIONS")"
+      run mv "$STATE_DIR/nvidia-flatpak-sync.actions.bak" "$OLD_FLATPAK_ACTIONS"
+      info "put back: $OLD_FLATPAK_ACTIONS"
+    fi
+  fi
+  if [[ -d $STATE_DIR ]]; then dirs+=("$STATE_DIR"); fi
+
+  for f in "${files[@]}"; do run rm -f "$f"; (( DRY_RUN )) || info "removed: $f"; done
+  for d in "${dirs[@]}"; do run rm -rf --one-file-system "$d"; (( DRY_RUN )) || info "removed: $d/"; done
+  local helper_dir
+  helper_dir=$(dirname "$GUARDIAN_HELPER")
+  if [[ -d $helper_dir ]] && ! owned_by_rpm "$helper_dir"; then rmdir "$helper_dir" 2>/dev/null || true; fi
+  run systemctl daemon-reload || true
+
+  # The script itself last, unless a package owns it (then the package removal does it).
+  SELF_PATH=${SELF_PATH:-$(readlink -f "${BASH_SOURCE[0]}")}
+  # Only an installed copy (never a development checkout).
+  if [[ " $SELF_DIRS " == *" $(dirname "$SELF_PATH") "* ]] && ! owned_by_rpm "$SELF_PATH"; then
+    run rm -f "$SELF_PATH"
+    (( DRY_RUN )) || info "removed: $SELF_PATH"
+  fi
+  log "Everything $PROG added is removed."
 }
 
 # ---------------------------------------------------------------------------
@@ -1790,6 +2469,12 @@ run_checks() {
   else
     record kargs pass "EAC kernel arguments present: ${EAC_ARGS[*]}"
   fi
+
+  fp_check
+  case $FP_CHECK in
+    warn) record flatpak_runtime warn "$FP_CHECK_MSG" "sudo $PROG flatpak-sync" ;;
+    *)    record flatpak_runtime pass "${FP_CHECK_MSG}" ;;
+  esac
 }
 
 cmd_check() {
@@ -1862,6 +2547,10 @@ cmd_status() {
   sb=$(secure_boot_state)
   if command -v rpm >/dev/null && rpm -q akmod-nvidia >/dev/null 2>&1; then akmod=1; fi
   if fortnite_on_linux_present; then fol=1; fi
+  local nfs=0 protected=0 backups=()
+  if nvidia_flatpak_sync_present; then nfs=1; fi
+  if [[ -e $PROTECT_FILE ]]; then protected=1; fi
+  mapfile -t backups < <(old_tool_backups)
   local akmods_mok=""
   if [[ -n $UB_ENROLLED ]]; then akmods_mok=$(( ${#FOREIGN_MOKS[@]} > 0 )); fi
 
@@ -1895,6 +2584,10 @@ cmd_status() {
     printf '"mok_delete_pending":%s,' "$(json_bool "$MOK_DELETE_PENDING")"
     printf '"akmod_installed":%s,' "$(json_bool "$akmod")"
     printf '"fortnite_on_linux":%s,' "$(json_bool "$fol")"
+    printf '"nvidia_flatpak_sync":%s,' "$(json_bool "$nfs")"
+    printf '"old_tool_backups":%s,' "$(json_str_array "${backups[@]}")"
+    printf '"protected":%s,' "$(json_bool "$protected")"
+    printf '"flatpak_sync_pending":%s,' "$(json_opt "$(cat "$(fp_pending_file)" 2>/dev/null || true)")"
     printf '"boot_id":%s,' "$(json_opt "$(boot_id)")"
     printf '"requested_in_boot":{"enroll":%s,"delete":%s,"kargs":%s}' \
       "$(json_opt "$(request_boot ENROLL)")" "$(json_opt "$(request_boot DELETE)")" \
@@ -2032,10 +2725,20 @@ Commands:
                    $STATE_DIR/available.json and never installs anything
   kargs            Report the EAC kernel arguments on each boot entry (--apply adds them)
   mok-cleanup      Queue removal of enrolled MOKs that EAC rejects (e.g. the akmods key)
-  restore          Go back to RPM Fusion's akmods driver
+  restore          Go back to RPM Fusion's akmods driver (--to nouveau: Fedora's built-in
+                   driver, removing every NVIDIA package and the Flatpak NVIDIA runtimes)
+  remove-key       After restore: queue removal of the Universal Blue key (blue screen)
+  purge            After restore: remove everything $PROG added (timers, key copy,
+                   state; --put-back-old-tools puts fortnite-on-linux's and
+                   nvidia-flatpak-sync's dnf files back)
+  flatpak-sync     Match the Flatpak NVIDIA runtimes to the driver (--prepare VER before a
+                   reboot keeps the old ones; --finish after it prunes)
   remove-fortnite-on-linux
-                   After adopt: delete fortnite-on-linux's script and systemd units
+                   After adopt: delete fortnite-on-linux's script, units and data folder
                    (its dnf override stays backed up in $STATE_DIR)
+  remove-nvidia-flatpak-sync
+                   After adopt: delete nvidia-flatpak-sync's script, service and log
+                   (its dnf hook stays backed up in $STATE_DIR)
   timer on|off     Daily update check (check-update only; never installs)
   doctor           Check that dnf AND Discover see the hold (and your own excludes)
   version
@@ -2043,10 +2746,12 @@ Commands:
 Options:
   -n, --dry-run          Show and resolve what would happen; change nothing
   -y, --yes              Don't ask for confirmation
-      --json             Machine-readable output (status, check, check-update, kargs, mok-cleanup)
+      --json             Machine-readable output (status, check, check-update, kargs, mok-cleanup,
+                         flatpak-sync)
       --progress         Print "@@PROGRESS <step> <total> <message>" lines (update)
       --password-stdin   Read the one-time MOK password from stdin (setup, mok-cleanup,
-                         restore; mok-cleanup and restore also need --yes)
+                         restore, remove-key; all but setup also need --yes)
+      --to WHICH         restore to rpmfusion (default) or nouveau
       --apply            Add missing kernel arguments to every boot entry (kargs)
       --no-timer         adopt without the daily update check (turns it off)
       --auto             Unattended mode for the optional auto-install timer (never switches drivers)
@@ -2079,6 +2784,10 @@ main() {
       --password-stdin) PASSWORD_STDIN=1 ;;
       --apply) APPLY=1 ;;
       --no-timer) NO_TIMER=1 ;;
+      --finish) FP_FINISH=1 ;;
+      --prepare) shift; FP_PREPARE=${1:-}; [[ -n $FP_PREPARE ]] || usage_die "--prepare needs a driver version" ;;
+      --to) shift; RESTORE_TO=${1:-}; [[ -n $RESTORE_TO ]] || usage_die "--to needs rpmfusion or nouveau" ;;
+      --put-back-old-tools) PUT_BACK_OLD=1 ;;
       -h|--help) usage; exit 0 ;;
       -*) usage_die "unknown option: $1" ;;
       *) args+=("$1") ;;
@@ -2088,17 +2797,21 @@ main() {
   set_colors
 
   case $cmd in
-    status|check|check-update|kargs|mok-cleanup) ;;
+    status|check|check-update|kargs|mok-cleanup|flatpak-sync) ;;
     *) (( ! JSON )) || usage_die "--json is not supported by '$cmd'" ;;
   esac
   case $cmd in
-    setup|mok-cleanup|restore) ;;
+    setup|mok-cleanup|restore|remove-key) ;;
     *) (( ! PASSWORD_STDIN )) || usage_die "--password-stdin is not supported by '$cmd'" ;;
   esac
   if (( APPLY )) && [[ $cmd != kargs ]]; then usage_die "--apply is only for 'kargs'"; fi
   if (( NO_TIMER )) && [[ $cmd != adopt ]]; then usage_die "--no-timer is only for 'adopt'"; fi
   if (( PROGRESS )) && [[ $cmd != update ]]; then usage_die "--progress is only for 'update'"; fi
-  if [[ $cmd == mok-cleanup || $cmd == restore ]] && (( PASSWORD_STDIN && ! ASSUME_YES && ! JSON )); then
+  if [[ -n $FP_PREPARE || $FP_FINISH == 1 ]] && [[ $cmd != flatpak-sync ]]; then usage_die "--prepare/--finish are only for 'flatpak-sync'"; fi
+  if [[ -n $FP_PREPARE && $FP_FINISH == 1 ]]; then usage_die "use --prepare or --finish, not both"; fi
+  if [[ -n $RESTORE_TO && $cmd != restore ]]; then usage_die "--to is only for 'restore'"; fi
+  if (( PUT_BACK_OLD )) && [[ $cmd != purge ]]; then usage_die "--put-back-old-tools is only for 'purge'"; fi
+  if [[ $cmd == mok-cleanup || $cmd == restore || $cmd == remove-key ]] && (( PASSWORD_STDIN && ! ASSUME_YES && ! JSON )); then
     usage_die "$cmd --password-stdin also needs --yes (stdin is used for the password)"
   fi
   # With --json, stdout must carry exactly one JSON object: keep the real
@@ -2116,6 +2829,10 @@ main() {
     mok-cleanup)  cmd_mok_cleanup ;;
     restore)      cmd_restore ;;
     remove-fortnite-on-linux) cmd_remove_old_tool ;;
+    remove-nvidia-flatpak-sync) cmd_remove_old_flatpak_sync ;;
+    flatpak-sync) cmd_flatpak_sync ;;
+    remove-key)   cmd_remove_key ;;
+    purge)        cmd_purge ;;
     timer)        cmd_timer "${args[@]:-}" ;;
     doctor)       cmd_doctor ;;
     version|--version) echo "$PROG $PROG_VERSION" ;;
