@@ -3,7 +3,9 @@
 
 import gc
 import os
+import platform
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -13,6 +15,58 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # The fake helper pauses between lines for humans; tests don't need that.
 os.environ["NG_FAKE_DELAY"] = "0"
+
+# ---- Hermetic: nothing reads the machine (or build chroot) the tests run on ----
+# Every test gets its own empty home folder and an empty PATH, so no real
+# notify-send, rpm, lspci, nvidia-smi, signed-nvidia or nvidia-guardian is
+# found; every system path the app reads points into an empty fake machine.
+# Subprocesses use sys.executable or absolute paths. Set here at import too,
+# so QApplication and module-level code never see the real ones either.
+_SESSION = Path(tempfile.mkdtemp(prefix="ng-tests-"))
+FAKE_KERNEL = "7.3.6-300.fc45.x86_64"
+
+
+def _hermetic_env(base: Path) -> dict[str, str]:
+    for sub in ("home", "bin", "config", "state", "cache", "data"):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+    return {
+        "HOME": str(base / "home"),
+        "XDG_CONFIG_HOME": str(base / "config"),
+        "XDG_STATE_HOME": str(base / "state"),
+        "XDG_CACHE_HOME": str(base / "cache"),
+        "XDG_DATA_HOME": str(base / "data"),
+        "PATH": str(base / "bin"),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+
+
+os.environ.update(_hermetic_env(_SESSION))
+os.environ["TMPDIR"] = str(_SESSION)  # Qt's single-instance sockets live here
+os.environ.pop("PYTHONPATH", None)
+
+
+@pytest.fixture(autouse=True)
+def fake_machine(tmp_path_factory, monkeypatch):
+    """Per test: fresh home/PATH, and every host path redirected into an empty
+    fake machine. Returns the machine's folder (tests may create files in it)."""
+    from nvidia_guardian import backend, diagnostics, driver_info, icons, probe
+
+    root = tmp_path_factory.mktemp("machine")
+    for key, value in _hermetic_env(root).items():
+        monkeypatch.setenv(key, value)
+    machine = root / "fs"
+    machine.mkdir()
+    monkeypatch.setattr(driver_info, "SYS_MODULE_VERSION", machine / "sys-module-nvidia-version")
+    monkeypatch.setattr(probe, "OSTREE_BOOTED", machine / "ostree-booted")
+    monkeypatch.setattr(icons, "THEME_ICON_CHECK", machine / "hicolor-nvidia-guardian.png")
+    monkeypatch.setattr(backend, "SIGNED_NVIDIA_PATHS", (machine / "usr-bin-signed-nvidia",))
+    monkeypatch.setattr(backend, "DEV_SIGNED_NVIDIA", machine / "checkout-signed-nvidia")  # ../signed-nvidia
+    monkeypatch.setattr(backend, "HELPER_PATH", machine / "libexec-helper")
+    monkeypatch.setattr(backend, "AVAILABLE_JSON", machine / "available.json")
+    monkeypatch.setattr(diagnostics, "OS_RELEASE", machine / "os-release")
+    monkeypatch.setattr(platform, "release", lambda: FAKE_KERNEL)
+    return machine
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SCENARIOS = sorted(p.name for p in FIXTURES.iterdir() if p.is_dir())

@@ -324,6 +324,14 @@ yet. `docs/VM_TEST.md` walks through testing both RPMs in a virtual machine.
 Qt tests run offscreen (`QT_QPA_PLATFORM=offscreen` is set in `tests/conftest.py`),
 so no window appears.
 
+The tests never read the machine they run on (`fake_machine` in
+`tests/conftest.py`). Each test gets an empty home folder and an empty `PATH`
+(no real `rpm`, `lspci`, `notify-send`, `signed-nvidia`), and every system path
+the app reads (`/sys/module/nvidia/version`, `/etc/os-release`, the installed
+icon and helper, …) points into an empty fake machine. `tests/test_hermetic.py`
+fails if the app gains a system path the fixture doesn't cover. The same
+suite runs in the RPM's `%check` under mock.
+
 ## Layout
 
 | Path | Purpose | Origin in the archive |

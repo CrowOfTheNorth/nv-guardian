@@ -34,10 +34,10 @@ THEME_ICON_NAME = "nvidia-guardian"
 THEME_ICON_CHECK = Path("/usr/share/icons/hicolor/256x256/apps") / f"{THEME_ICON_NAME}.png"
 
 
-def desktop_icon(check: Path = THEME_ICON_CHECK) -> str:
+def desktop_icon(check: Path | None = None) -> str:
     """For .desktop files: the theme icon's name when the RPM installed it,
     otherwise the packaged file's full path (a checkout)."""
-    return THEME_ICON_NAME if check.is_file() else best_icon_file(256)
+    return THEME_ICON_NAME if (check or THEME_ICON_CHECK).is_file() else best_icon_file(256)
 
 
 def best_icon_file(size: int = 256) -> str:

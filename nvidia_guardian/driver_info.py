@@ -44,8 +44,9 @@ def run_command(args: list[str], timeout: float = 10.0) -> str:
     return result.stdout.strip()
 
 
-def read_loaded_driver_version(path: Path = SYS_MODULE_VERSION) -> str | None:
+def read_loaded_driver_version(path: Path | None = None) -> str | None:
     """Version of the loaded ``nvidia`` kernel module, or None if not loaded."""
+    path = path or SYS_MODULE_VERSION  # looked up at call time (tests point it elsewhere)
     try:
         version = path.read_text(encoding="utf-8").strip()
     except OSError:
@@ -74,7 +75,7 @@ def gpu_model_from_lspci(runner: Runner = run_command) -> str | None:
 
 def detect(
     runner: Runner = run_command,
-    sys_version_path: Path = SYS_MODULE_VERSION,
+    sys_version_path: Path | None = None,
 ) -> DriverVersionInfo:
     """Detect the GPU model and loaded driver version (read-only, no root)."""
     gpus = query_nvidia_smi(runner)

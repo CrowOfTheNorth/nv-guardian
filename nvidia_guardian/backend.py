@@ -108,10 +108,10 @@ class RealBackend:
     fake = False
 
     def __init__(self, signed_nvidia: Path | None, helper: Path | None,
-                 available_path: Path = AVAILABLE_JSON) -> None:
+                 available_path: Path | None = None) -> None:
         self.signed_nvidia = signed_nvidia
         self.helper = helper
-        self.available_path = available_path
+        self.available_path = available_path or AVAILABLE_JSON
 
     def describe(self) -> str:
         return f"signed-nvidia: {self.signed_nvidia or 'not found'}; helper: {self.helper or 'not found'}"

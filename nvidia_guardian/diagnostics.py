@@ -32,6 +32,7 @@ LOG_MAX_BYTES = 512 * 1024
 LOG_BACKUPS = 3
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 DIAG_LOG_LINES = 200
+OS_RELEASE = Path("/etc/os-release")
 
 _file_handler: logging.Handler | None = None
 
@@ -97,7 +98,7 @@ def tail(path: Path | None, lines: int = DIAG_LOG_LINES) -> list[str]:
 
 def _os_name() -> str:
     try:
-        with open("/etc/os-release", encoding="utf-8") as fh:
+        with open(OS_RELEASE, encoding="utf-8") as fh:
             for line in fh:
                 if line.startswith("PRETTY_NAME="):
                     return line.split("=", 1)[1].strip().strip('"')

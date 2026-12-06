@@ -143,7 +143,14 @@ def test_helper_requires_root_owned_backend(tmp_path):
     mine.chmod(0o755)
     # A file owned by the test user is never "safe", whatever its mode.
     assert not h.is_safe_root_file(str(mine))
-    assert h.is_safe_root_file("/usr/bin/env")  # root-owned, in a root-owned dir
+    # Root-owned, in a root-owned dir: faked, so it never depends on this machine.
+    def root_stat(path):
+        st = os.stat(mine if path.endswith("signed-nvidia") else tmp_path)
+        return os.stat_result((st.st_mode & ~0o022,) + (st.st_ino, st.st_dev, st.st_nlink, 0)
+                              + tuple(st)[5:])
+    assert h.is_safe_root_file(str(mine), stat_fn=root_stat)
+    group_writable = lambda p: os.stat_result((root_stat(p).st_mode | 0o020,) + tuple(root_stat(p))[1:])  # noqa: E731
+    assert not h.is_safe_root_file(str(mine), stat_fn=group_writable)
     # Installed copy: no dev fallback.
     assert h.find_signed_nvidia(h.INSTALLED_HELPER, candidates=(str(mine),)) is None
 
@@ -163,11 +170,13 @@ def test_helper_dev_fallback_warns(tmp_path, capsys):
 
 
 def test_helper_cli_refuses_non_root_and_bad_args():
-    r = subprocess.run([str(DEV_HELPER), "nope"], capture_output=True, text=True, timeout=30)
+    helper = [sys.executable, "-IS", str(DEV_HELPER)]
+    r = subprocess.run([*helper, "nope"], capture_output=True, text=True, timeout=30)
     assert r.returncode == 2 and "unknown action" in r.stderr
-    r = subprocess.run([str(DEV_HELPER), "reboot"], capture_output=True, text=True, timeout=30)
-    if os.geteuid() != 0:
-        assert r.returncode == 2 and "must run as root" in r.stderr
+    if os.geteuid() == 0:
+        pytest.skip("running as root: never run a real helper action")
+    r = subprocess.run([*helper, "reboot"], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2 and "must run as root" in r.stderr
 
 
 def test_helper_is_executable():

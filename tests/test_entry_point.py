@@ -28,8 +28,13 @@ def test_version():
     assert result.stdout.strip() == f"nvidia-guardian {__version__}"
 
 
-def test_detect_prints_json():
-    result = _run("--detect")
-    assert result.returncode == 0, result.stderr
-    data = json.loads(result.stdout)
-    assert set(data) == {"gpu_model", "installed_version"}
+def test_detect_prints_json(fake_machine, capsys):
+    """In-process, so it reads the fake machine (conftest), never this one."""
+    from nvidia_guardian.app import main
+    from nvidia_guardian.driver_info import UNKNOWN_GPU
+
+    (fake_machine / "sys-module-nvidia-version").write_text("620.85.02\n")
+    assert main(["--detect"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    # No lspci or nvidia-smi on the (empty) PATH; the version comes from the fake /sys.
+    assert data == {"gpu_model": UNKNOWN_GPU, "installed_version": "620.85.02"}

@@ -70,5 +70,5 @@ class SystemFacts:
         return [g for g in self.gpus if g.vendor == "nvidia"]
 
 
-def is_atomic(marker: Path = OSTREE_BOOTED) -> bool:
-    return marker.exists()
+def is_atomic(marker: Path | None = None) -> bool:
+    return (marker or OSTREE_BOOTED).exists()
