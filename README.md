@@ -1,4 +1,7 @@
-# NVIDIA Guardian (v2)
+# NV Guardian (v2)
+
+The app's user-visible name is **NV Guardian**. The package, folders and icon
+files keep `nvidia-guardian` / `nvidia_guardian` until the public-release rename.
 
 A KDE Plasma tray app for Fedora that will manage the **Universal Blue signed
 NVIDIA driver** (`ghcr.io/ublue-os/akmods-nvidia-open:main-<fedora>`), so Easy
@@ -25,15 +28,19 @@ What works now:
   update available, purple = reboot required, red = needs attention, blue =
   working. The tooltip says why.
 - **Tray menu:** Check for updates now · Install driver update… (when there is
-  one) · Open NVIDIA Guardian · Setup / EAC readiness · Settings · Quit.
+  one) · Open NV Guardian · Game compatibility check · Settings · Quit.
 - **Update popup** when `/var/lib/signed-nvidia/available.json` reports a new
-  driver: "NVIDIA X is available (kernel Y)" with Update now · Remind me in
+  driver: "NVIDIA X is available. Includes a Linux system update." (no raw
+  kernel strings in the popup or tray) with Update now · Remind me in
   1 day · Skip this version · Details (1 day / 3 days / 1 week). After 14 days
   on an old driver it adds the kernel security sentence. Skip and snooze are
   per (driver, kernel) pair, so a newer driver or kernel pops up again.
-- **Update window:** current vs. available driver and kernel, what will happen,
-  a link to NVIDIA's release notes (fetched in the background; "Release notes
-  unavailable." if that fails), then a progress bar and step list driven only
+- **Update window:** an ordinary dialog sized to its content: a "620.85.02 →
+  625.12.04" header with the exact current/available driver and kernel builds
+  and the GPU right under it, a short "What happens" paragraph, and "View
+  NVIDIA's release notes" (NVIDIA's page via GitHub, or the GitHub release tag
+  page while offline; "Release notes unavailable." only if GitHub says there
+  is no such release). Then a progress bar and step list driven only
   by the helper's `@@PROGRESS` lines, with a collapsible log. The ending
   comes only from the exit code: 20 → Reboot now / Later, 0 → done, password
   prompt cancelled → nothing changed, anything else → didn't finish (log opens).
@@ -173,7 +180,7 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 
 ## Decisions made in Phase 0
 
-- The update window has one size everywhere, **900×640** (`UPDATE_WINDOW_SIZE`). The archive mixed 800×550 and 900×640.
+- ~~The update window has one size everywhere, 900×640.~~ Replaced in the Phase 3 polish: the window is a normal dialog sized to its content.
 - The archive's "Check for Update" menu item was dropped: it never checked anything. Phase 2 adds a real one.
 - The `NG_USE_MOCK*` environment variables were dropped. Phase 2's `--fake-backend` fixtures replace them.
 

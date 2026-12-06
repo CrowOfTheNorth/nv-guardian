@@ -77,7 +77,7 @@ def test_no_check_yet():
 def test_popup_text_and_held_sentence():
     av = AvailableInfo(update_available=True, available_driver="625.12.04",
                        available_kernel="7.4.2", held_days=13)
-    assert popup_text(av) == "NVIDIA 625.12.04 is available (kernel 7.4.2)."
+    assert popup_text(av) == "NVIDIA 625.12.04 is available. Includes a Linux system update."
     av.held_days = 14
     assert popup_text(av).endswith(HELD_SECURITY_TEXT)
     assert HELD_SECURITY_TEXT in popup_text(load("held-20-days").available)
@@ -87,3 +87,17 @@ def test_friendly_time():
     assert friendly_time(None) == "never"
     assert friendly_time("garbage") == "garbage"
     assert friendly_time("2026-12-06T08:00:00") == "Dec 6, 2026, 08:00"
+
+
+def test_headline_variants():
+    from nvidia_guardian.snapshot import update_headline, update_summary
+
+    base = dict(update_available=True, current_driver="620.85.02", current_kernel="7.3.6-300.fc45.x86_64")
+    both = AvailableInfo(**base, available_driver="625.12.04", available_kernel="7.4.2-200.fc45.x86_64")
+    assert update_summary(both) == "NVIDIA 625.12.04 is available. Includes a Linux system update."
+    driver_only = AvailableInfo(**base, available_driver="625.12.04", available_kernel="7.3.6-300.fc45.x86_64")
+    assert update_summary(driver_only) == "NVIDIA 625.12.04 is available."
+    kernel_only = AvailableInfo(**base, available_driver="620.85.02", available_kernel="7.4.2-200.fc45.x86_64")
+    assert update_headline(kernel_only) == "A Linux system update for your NVIDIA 620.85.02 driver is available."
+    for av in (both, driver_only, kernel_only):
+        assert "fc45" not in update_summary(av) and "7.4.2" not in update_summary(av)

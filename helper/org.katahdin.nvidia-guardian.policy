@@ -6,7 +6,7 @@
   <vendor>Katahdin Linux</vendor>
   <action id="org.katahdin.nvidia-guardian.helper">
     <description>Manage the signed NVIDIA driver</description>
-    <message>NVIDIA Guardian needs administrator rights to check for, install or set up the signed NVIDIA driver.</message>
+    <message>NV Guardian needs your password to check for, install or set up your NVIDIA driver.</message>
     <icon_name>nvidia-guardian</icon_name>
     <defaults>
       <allow_any>auth_admin</allow_any>

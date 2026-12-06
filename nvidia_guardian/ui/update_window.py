@@ -1,7 +1,10 @@
 """Update window (moved from ``QtUpdateWindow`` in the archived ``dev/visual_test.py``).
 
-Kept from the archive: header with versions, release-notes area, coloured
-step list, output pane, centred progress bar, 900×640.
+Looks like an ordinary dialog, sized to its content: a "620.85.02 → 625.12.04"
+header with the exact driver and kernel builds right under it (always
+visible; CrowOfTheNorth wants them here, unlike the popup and tray, which use plain
+words), a short "What happens" paragraph, a release-notes link and the
+buttons. The helper's log is under "Show details".
 
 Everything shown comes from real data:
 - Versions come from ``available.json`` / ``status --json``.
@@ -9,10 +12,11 @@ Everything shown comes from real data:
   lines; a step turns green when the next one starts or the helper exits
   with success.
 - The end state comes only from the helper's exit code: 0 → done, 20 →
-  installed, reboot needed (Reboot now / Later), 126/127 → authorization
-  cancelled, anything else → failed. "Success" is never shown otherwise.
-- Release notes are fetched asynchronously (QNetworkAccessManager); on any
-  failure the window says "Release notes unavailable."
+  installed, reboot needed (Reboot now / Later), 126/127 → password prompt
+  cancelled, anything else → didn't finish. "Success" is never shown otherwise.
+- Release notes: the window links to NVIDIA's release page for the driver
+  (asked from GitHub in the background). "Release notes unavailable." only
+  when there is no link at all.
 """
 
 from __future__ import annotations
@@ -20,17 +24,16 @@ from __future__ import annotations
 import json
 import logging
 
-from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtGui import QFont, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
-    QMainWindow,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QTextEdit,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -44,10 +47,14 @@ from nvidia_guardian.constants import (
     PKEXEC_CANCELLED_EXITS,
     RELEASES_API,
     SUCCESS_EXITS,
-    UPDATE_WINDOW_SIZE,
 )
 from nvidia_guardian.models import AvailableInfo, StatusInfo
-from nvidia_guardian.snapshot import HELD_SECURITY_TEXT
+from nvidia_guardian.snapshot import (
+    HELD_SECURITY_TEXT,
+    driver_changes,
+    includes_system_update,
+)
+from nvidia_guardian.versions import is_known_version
 
 log = logging.getLogger(__name__)
 
@@ -55,12 +62,11 @@ STEP_PENDING = "pending"
 STEP_IN_PROGRESS = "in_progress"
 STEP_COMPLETED = "completed"
 STEP_FAILED = "failed"
-
-_DOT_STYLE = {
-    STEP_PENDING: "color: gray; font-size: 14px;",
-    STEP_IN_PROGRESS: "color: #e0b000; font-size: 14px; font-weight: bold;",
-    STEP_COMPLETED: "color: green; font-size: 14px; font-weight: bold;",
-    STEP_FAILED: "color: red; font-size: 14px; font-weight: bold;",
+_DOT_COLOUR = {
+    STEP_PENDING: "gray",
+    STEP_IN_PROGRESS: "#e0a000",
+    STEP_COMPLETED: "#2e9d44",
+    STEP_FAILED: "#d62d20",
 }
 
 END_DONE = "done"
@@ -68,12 +74,20 @@ END_REBOOT = "reboot"
 END_CANCELLED = "cancelled"
 END_FAILED = "failed"
 
+NOTES_LINK_TEXT = "View NVIDIA's release notes"
 NOTES_UNAVAILABLE = "Release notes unavailable."
-NOTES_LOADING = "Loading release notes…"
-WHAT_HAPPENS = (
-    "What will happen: Guardian downloads NVIDIA {driver}, signed by Universal Blue, "
-    "installs it together with Linux kernel {kernel}, and sets that kernel to start "
-    "next time. A reboot will be needed afterwards. You'll be asked for your password once."
+GITHUB_RELEASE_PAGE = "https://github.com/NVIDIA/open-gpu-kernel-modules/releases/tag/{version}"
+
+WHAT_HAPPENS_DRIVER = (
+    "Guardian downloads NVIDIA {driver}, signed by Universal Blue{extra}, and sets your "
+    "computer to use it the next time it starts. You'll be asked for your password once, "
+    "and a reboot is needed afterwards."
+)
+WHAT_HAPPENS_SYSTEM = (
+    "Guardian installs a Linux system update together with a matching copy of your "
+    "NVIDIA {driver} driver, signed by Universal Blue, and sets your computer to use it "
+    "the next time it starts. You'll be asked for your password once, and a reboot is "
+    "needed afterwards."
 )
 END_TEXT = {
     END_DONE: "Done. The update finished and no reboot is needed.",
@@ -84,10 +98,10 @@ END_TEXT = {
 }
 
 
-def parse_release_notes(data: bytes | None) -> tuple[str, str] | None:
-    """GitHub release JSON → (link, link text). None if unusable.
+def parse_release_notes(data: bytes | None) -> str | None:
+    """GitHub release JSON → link to NVIDIA's release notes, or None.
 
-    NVIDIA's release body is just a link to its driver details page; use that
+    NVIDIA's release body is just a link to its driver details page; use it
     when it is an nvidia.com https URL, else the GitHub release page.
     """
     if not data:
@@ -101,17 +115,32 @@ def parse_release_notes(data: bytes | None) -> tuple[str, str] | None:
     body = d.get("body") if isinstance(d.get("body"), str) else ""
     body = body.strip()
     if body.startswith("https://www.nvidia.com/") and " " not in body and "\n" not in body:
-        return body, "NVIDIA release notes for this driver"
+        return body
     url = d.get("html_url")
     if isinstance(url, str) and url.startswith("https://github.com/"):
-        return url, "Release page on GitHub"
+        return url
     return None
 
 
-class ReleaseNotesFetcher(QObject):
-    """Fetches the notes link for a driver version without blocking."""
+def fallback_notes_link(version: str | None) -> str | None:
+    """NVIDIA publishes every open-driver release under this GitHub tag."""
+    return GITHUB_RELEASE_PAGE.format(version=version) if is_known_version(version) else None
 
-    finished = Signal(str, object)  # version, (link, text) | None
+
+def release_notes_link(version: str, data: bytes | None, http_status: int | None) -> str | None:
+    """Link to show after asking GitHub. A 404 means there truly is no release page."""
+    link = parse_release_notes(data)
+    if link:
+        return link
+    if http_status == 404:
+        return None
+    return fallback_notes_link(version)  # offline or rate-limited: the tag page still exists
+
+
+class ReleaseNotesFetcher(QObject):
+    """Asks GitHub for the release-notes link without blocking."""
+
+    finished = Signal(str, object)  # version, link | None
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -131,13 +160,14 @@ class ReleaseNotesFetcher(QObject):
     def _done(self, version: str, reply: QNetworkReply) -> None:
         ok = reply.error() == QNetworkReply.NetworkError.NoError
         data = reply.readAll().data() if ok else None
+        status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
         if not ok:
-            log.info("release notes for %s unavailable: %s", version, reply.errorString())
+            log.info("release notes for %s: %s", version, reply.errorString())
         # Not deleteLater: PySide can crash on it (see processes.ActionRunner._done).
         if self._last_reply is not None and self._last_reply is not reply:
             self._last_reply.setParent(None)
         self._last_reply = reply
-        self.finished.emit(version, parse_release_notes(data))
+        self.finished.emit(version, release_notes_link(version, data, status if isinstance(status, int) else None))
 
 
 class UpdateWindow(QObject):
@@ -149,7 +179,7 @@ class UpdateWindow(QObject):
         super().__init__(parent)
         self._parent = parent
         self._label = label
-        self.window: QMainWindow | None = None
+        self.window: QDialog | None = None
         self._fetcher = fetcher if fetcher is not None else ReleaseNotesFetcher(self)
         self._fetcher.finished.connect(self._on_notes)
         self._steps: dict[str, str] = {}
@@ -157,19 +187,23 @@ class UpdateWindow(QObject):
         self.running = False
         self.end_state: str | None = None
 
-        self.header_versions: QLabel | None = None
+        self.header_label: QLabel | None = None
+        self.builds_label: QLabel | None = None
+        self.subtitle_label: QLabel | None = None
         self.what_label: QLabel | None = None
         self.held_label: QLabel | None = None
         self.notes_label: QLabel | None = None
+        self.step_label: QLabel | None = None
         self.result_label: QLabel | None = None
         self.update_button: QPushButton | None = None
         self.close_button: QPushButton | None = None
         self.reboot_button: QPushButton | None = None
         self.later_button: QPushButton | None = None
         self.details_button: QToolButton | None = None
-        self._progress_page: QWidget | None = None
-        self._step_list: QListWidget | None = None
-        self.output_view: QTextEdit | None = None
+        self._progress_box: QWidget | None = None
+        self._steps_box: QVBoxLayout | None = None
+        self._details_box: QWidget | None = None
+        self.output_view: QPlainTextEdit | None = None
         self._progress_bar: QProgressBar | None = None
 
     # ---- public API -------------------------------------------------------
@@ -182,11 +216,11 @@ class UpdateWindow(QObject):
             self._build()
         if not self.running:
             self._fill(available, status, gpu)
-        self.window.resize(*UPDATE_WINDOW_SIZE)
         self.window.show()
+        self._fit()
         self.window.raise_()
         self.window.activateWindow()
-        log.info("update window opened: %s", self.header_versions.text().replace("\n", "; "))
+        log.info("update window opened: %s", self.header_label.text())
 
     def notes_text(self) -> str:
         return self.notes_label.text() if self.notes_label is not None else ""
@@ -201,7 +235,7 @@ class UpdateWindow(QObject):
         return self.output_view.toPlainText() if self.output_view is not None else ""
 
     def begin_update(self) -> None:
-        """The helper is starting; switch to the progress view."""
+        """The helper is starting; show the progress area."""
         if self.window is None:
             self._build()
         self.running = True
@@ -209,13 +243,15 @@ class UpdateWindow(QObject):
         self._steps = {}
         self._refresh_steps()
         self._progress_bar.setValue(0)
+        self.step_label.setText("Starting…")
         self.output_view.clear()
-        self._progress_page.setVisible(True)
+        self._progress_box.setVisible(True)
         self.result_label.setVisible(False)
         self.update_button.setEnabled(False)
         self.close_button.setEnabled(False)
         self.reboot_button.setVisible(False)
         self.later_button.setVisible(False)
+        self._fit()
 
     def on_progress(self, p: Progress) -> None:
         for name, status in self._steps.items():
@@ -225,10 +261,12 @@ class UpdateWindow(QObject):
         self._refresh_steps()
         if self._progress_bar is not None:
             self._progress_bar.setValue(p.percent_before)
+            self.step_label.setText(f"Step {p.step} of {p.total}: {p.message}")
+        self._fit()
 
     def append_output(self, line: str) -> None:
         if line and self.output_view is not None:
-            self.output_view.append(line)
+            self.output_view.appendPlainText(line)
 
     def finish(self, code: int) -> None:
         """Show the end state for the helper's real exit code."""
@@ -237,11 +275,14 @@ class UpdateWindow(QObject):
             self.end_state = END_REBOOT if code == EXIT_REBOOT_REQUIRED else END_DONE
             self._set_running_steps(STEP_COMPLETED)
             self._progress_bar.setValue(100)
+            self.step_label.setText("All steps finished.")
         elif code in PKEXEC_CANCELLED_EXITS:
             self.end_state = END_CANCELLED
+            self._progress_box.setVisible(False)
         else:
             self.end_state = END_FAILED
             self._set_running_steps(STEP_FAILED)
+            self.step_label.setText("Stopped.")
             self.set_details_visible(True)
         self.result_label.setText(END_TEXT[self.end_state])
         self.append_output(f"(finished with exit code {code})")  # details only
@@ -254,56 +295,79 @@ class UpdateWindow(QObject):
         # Retry is allowed after a cancel or failure, never after success.
         self.update_button.setEnabled(self.end_state in (END_CANCELLED, END_FAILED))
         self.update_button.setVisible(not rebooting and self.end_state != END_DONE)
+        self.update_button.setText("Try again" if self.end_state == END_FAILED else "Update now")
+        self._fit()
         log.info("update finished: exit %s -> %s", code, self.end_state)
 
     def set_details_visible(self, visible: bool) -> None:
-        if self.output_view is None:
+        if self._details_box is None:
             return
-        self.output_view.setVisible(visible)
+        self._details_box.setVisible(visible)
         self.details_button.setChecked(visible)
         self.details_button.setText("Hide details" if visible else "Show details")
+        self._fit()
 
     def details_visible(self) -> bool:
-        return self.output_view is not None and not self.output_view.isHidden()
+        return self._details_box is not None and not self._details_box.isHidden()
 
     # ---- internals ----------------------------------------------------------
+
+    def _fit(self) -> None:
+        if self.window is not None:
+            self.window.adjustSize()
 
     def _fill(self, av: AvailableInfo, st: StatusInfo | None, gpu: str) -> None:
         cur_driver = (st.loaded_driver if st else None) or av.current_driver or "unknown"
         cur_kernel = (st.running_kernel if st else None) or av.current_kernel or "unknown"
-        self.header_versions.setText(
-            f"Current:   NVIDIA {cur_driver}, kernel {cur_kernel}\n"
-            f"Available: NVIDIA {av.available_driver}, kernel {av.available_kernel}"
-            + (f"\nGPU: {gpu}" if gpu else ""))
-        self.what_label.setText(WHAT_HAPPENS.format(kernel=av.available_kernel,
-                                                    driver=av.available_driver))
+        new_driver = av.available_driver or "unknown"
+        new_kernel = av.available_kernel or "unknown"
+        self.builds_label.setText(
+            f"Current:  NVIDIA {cur_driver}  ·  Linux {cur_kernel}\n"
+            f"Available:  NVIDIA {new_driver}  ·  Linux {new_kernel}"
+            + (f"\nGraphics card:  {gpu}" if gpu else ""))
+        if driver_changes(av):
+            self.header_label.setText(f"{cur_driver} → {new_driver}")
+            self.subtitle_label.setText("")
+            extra = ", together with a Linux system update" if includes_system_update(av) else ""
+            self.what_label.setText(WHAT_HAPPENS_DRIVER.format(driver=new_driver, extra=extra))
+        else:
+            self.header_label.setText(f"NVIDIA {new_driver}")
+            self.subtitle_label.setText("A Linux system update for your driver.")
+            self.what_label.setText(WHAT_HAPPENS_SYSTEM.format(driver=new_driver))
+        self.subtitle_label.setVisible(bool(self.subtitle_label.text()))
         held = av.held_days is not None and av.held_days >= HELD_WARNING_DAYS
         self.held_label.setText(HELD_SECURITY_TEXT if held else "")
         self.held_label.setVisible(held)
         self.end_state = None
         self._steps = {}
         self._refresh_steps()
-        self._progress_page.setVisible(False)
+        self._progress_box.setVisible(False)
         self.result_label.setVisible(False)
+        self.update_button.setText("Update now")
         self.update_button.setVisible(True)
         self.update_button.setEnabled(True)
         self.close_button.setVisible(True)
         self.close_button.setEnabled(True)
         self.reboot_button.setVisible(False)
         self.later_button.setVisible(False)
+        self.output_view.clear()
+        self.set_details_visible(False)
         if av.available_driver and av.available_driver != self._version:
             self._version = av.available_driver
-            self.notes_label.setText(NOTES_LOADING)
+            # Usable right away; replaced by NVIDIA's own page when GitHub answers.
+            self._set_notes_link(fallback_notes_link(av.available_driver))
             self._fetcher.fetch(av.available_driver)
 
-    def _on_notes(self, version: str, result) -> None:
-        if self.notes_label is None or version != self._version:
-            return
-        if result is None:
+    def _set_notes_link(self, link: str | None) -> None:
+        if link is None:
             self.notes_label.setText(NOTES_UNAVAILABLE)
         else:
-            link, text = result
-            self.notes_label.setText(f'<a href="{link}">{text}</a>')
+            self.notes_label.setText(f'<a href="{link}">{NOTES_LINK_TEXT}</a>')
+
+    def _on_notes(self, version: str, link) -> None:
+        if self.notes_label is None or version != self._version:
+            return
+        self._set_notes_link(link)
 
     def _set_running_steps(self, status: str) -> None:
         for name, s in self._steps.items():
@@ -312,67 +376,85 @@ class UpdateWindow(QObject):
         self._refresh_steps()
 
     def _build(self) -> None:
-        self.window = QMainWindow(self._parent)
-        title_text = "NVIDIA driver update" + (f" [{self._label}]" if self._label else "")
-        self.window.setWindowTitle(f"{title_text} — {APP_NAME}")
-        root = QWidget()
-        layout = QVBoxLayout(root)
+        self.window = QDialog(self._parent)
+        self.window.setModal(False)
+        kind = "NVIDIA driver update" + (f" [{self._label}]" if self._label else "")
+        self.window.setWindowTitle(f"{kind} — {APP_NAME}")
+        self.window.setMinimumWidth(480)
+        layout = QVBoxLayout(self.window)
+        layout.setSpacing(10)
 
-        title = QLabel(title_text)
-        title.setStyleSheet("font-weight: bold; font-size: 14px;")
-        self.header_versions = QLabel()
-        self.header_versions.setStyleSheet("font-family: monospace;")
-        self.what_label = QLabel()
-        self.what_label.setWordWrap(True)
+        kind_label = QLabel(kind)
+        kind_label.setEnabled(False)  # theme's secondary text colour
+        self.header_label = QLabel()
+        font = QFont(self.header_label.font())
+        font.setPointSizeF(font.pointSizeF() * 1.8)
+        font.setBold(True)
+        self.header_label.setFont(font)
+        self.builds_label = QLabel()
+        self.builds_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        small = QFont(self.builds_label.font())
+        small.setPointSizeF(small.pointSizeF() * 0.9)
+        self.builds_label.setFont(small)
+        secondary = self.builds_label.palette()
+        secondary.setColor(QPalette.ColorRole.WindowText,
+                           secondary.color(QPalette.ColorRole.PlaceholderText))
+        self.builds_label.setPalette(secondary)
+        self.subtitle_label = QLabel()
         self.held_label = QLabel()
         self.held_label.setWordWrap(True)
-        self.held_label.setStyleSheet("font-weight: bold;")
+        bold = QFont(self.held_label.font())
+        bold.setBold(True)
+        self.held_label.setFont(bold)
+        what_title = QLabel("What happens")
+        what_title.setFont(bold)
+        self.what_label = QLabel()
+        self.what_label.setWordWrap(True)
         self.notes_label = QLabel(NOTES_UNAVAILABLE)
         self.notes_label.setOpenExternalLinks(True)
 
-        # Progress view.
-        self._progress_page = QWidget()
-        pl = QVBoxLayout(self._progress_page)
-        pl.setContentsMargins(0, 0, 0, 0)
-        steps_title = QLabel("Update progress:")
-        steps_title.setStyleSheet("font-weight: bold;")
-        pl.addWidget(steps_title)
-        self._step_list = QListWidget()
-        self._step_list.setStyleSheet("background-color: transparent; border: none;")
-        pl.addWidget(self._step_list)
-        bar_row = QHBoxLayout()
-        bar_row.addStretch()
+        # Progress (hidden until the update runs).
+        self._progress_box = QWidget()
+        pl = QVBoxLayout(self._progress_box)
+        pl.setContentsMargins(0, 4, 0, 0)
+        self.step_label = QLabel()
         self._progress_bar = QProgressBar()
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(0)
-        self._progress_bar.setFormat("%p%")
-        self._progress_bar.setFixedWidth(500)
-        bar_row.addWidget(self._progress_bar)
-        bar_row.addStretch()
-        pl.addLayout(bar_row)
-        self.details_button = QToolButton()
-        self.details_button.setCheckable(True)
-        self.details_button.toggled.connect(self.set_details_visible)
-        pl.addWidget(self.details_button)
-        self.output_view = QTextEdit()
-        self.output_view.setReadOnly(True)
-        self.output_view.setMinimumHeight(140)
-        self.output_view.setStyleSheet(
-            "background-color: #111; color: #d7ffd7; border: 1px solid #444; font-family: monospace;")
-        pl.addWidget(self.output_view)
-        self._progress_page.setVisible(False)
+        steps_widget = QWidget()
+        self._steps_box = QVBoxLayout(steps_widget)
+        self._steps_box.setContentsMargins(0, 0, 0, 0)
+        self._steps_box.setSpacing(2)
+        for w in (self.step_label, self._progress_bar, steps_widget):
+            pl.addWidget(w)
+        self._progress_box.setVisible(False)
 
         self.result_label = QLabel()
         self.result_label.setWordWrap(True)
-        self.result_label.setStyleSheet("font-weight: bold;")
+        self.result_label.setFont(bold)
         self.result_label.setVisible(False)
 
+        # Details: full versions and the log.
+        self.details_button = QToolButton()
+        self.details_button.setCheckable(True)
+        self.details_button.setAutoRaise(True)
+        self.details_button.toggled.connect(self.set_details_visible)
+        self._details_box = QWidget()
+        dl = QVBoxLayout(self._details_box)
+        dl.setContentsMargins(0, 0, 0, 0)
+        self.output_view = QPlainTextEdit()
+        self.output_view.setReadOnly(True)
+        self.output_view.setMinimumHeight(140)
+        dl.addWidget(self.output_view)
+
         buttons = QHBoxLayout()
+        buttons.addWidget(self.details_button)
         buttons.addStretch()
         self.close_button = QPushButton("Close")
         self.later_button = QPushButton("Later")
         self.reboot_button = QPushButton("Reboot now")
         self.update_button = QPushButton("Update now")
+        self.update_button.setDefault(True)
         for b in (self.close_button, self.later_button, self.reboot_button, self.update_button):
             buttons.addWidget(b)
         self.close_button.clicked.connect(self.window.close)
@@ -380,12 +462,12 @@ class UpdateWindow(QObject):
         self.reboot_button.clicked.connect(self.reboot_requested.emit)
         self.update_button.clicked.connect(self._on_update_clicked)
 
-        for w in (title, self.header_versions, self.what_label, self.held_label,
-                  self.notes_label, self._progress_page, self.result_label):
+        for w in (kind_label, self.header_label, self.builds_label, self.subtitle_label, self.held_label,
+                  what_title, self.what_label, self.notes_label, self._progress_box,
+                  self.result_label):
             layout.addWidget(w)
-        layout.addStretch()
         layout.addLayout(buttons)
-        self.window.setCentralWidget(root)
+        layout.addWidget(self._details_box)
         self.set_details_visible(False)
 
     def _on_update_clicked(self) -> None:
@@ -395,20 +477,12 @@ class UpdateWindow(QObject):
         self.update_requested.emit()
 
     def _refresh_steps(self) -> None:
-        if self._step_list is None:
+        if self._steps_box is None:
             return
-        self._step_list.clear()
+        while self._steps_box.count():
+            item = self._steps_box.takeAt(0)
+            if item.widget() is not None:
+                item.widget().setParent(None)
         for name, status in self._steps.items():
-            row = QWidget()
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(40, 2, 0, 2)
-            dot = QLabel("●")
-            dot.setFixedWidth(20)
-            dot.setStyleSheet(_DOT_STYLE[status])
-            rl.addWidget(dot)
-            rl.addWidget(QLabel(name))
-            rl.addStretch()
-            item = QListWidgetItem()
-            item.setSizeHint(row.sizeHint())
-            self._step_list.addItem(item)
-            self._step_list.setItemWidget(item, row)
+            row = QLabel(f'<span style="color:{_DOT_COLOUR[status]}">●</span>&nbsp; {name}')
+            self._steps_box.addWidget(row)

@@ -111,7 +111,8 @@ def derive_tray_state(snap: Snapshot, *, busy: bool = False, skipped: bool = Fal
                          problems)
 
     if av is not None and av.has_update and not skipped:
-        return TrayState(TRAY_UPDATE, update_headline(av))
+        return TrayState(TRAY_UPDATE, update_headline(av),
+                         [SYSTEM_UPDATE_TEXT] if driver_changes(av) and includes_system_update(av) else [])
 
     if av is None:
         return TrayState(TRAY_WARNING, "Guardian hasn't checked for driver updates yet.",
@@ -144,12 +145,34 @@ def friendly_time(iso: str | None) -> str:
     return f"{when:%b} {when.day}, {when:%Y, %H:%M}"
 
 
+SYSTEM_UPDATE_TEXT = "Includes a Linux system update."
+
+
+def driver_changes(av: AvailableInfo) -> bool:
+    return bool(av.available_driver) and av.available_driver != av.current_driver
+
+
+def includes_system_update(av: AvailableInfo) -> bool:
+    """The update brings a new kernel. Unknown current kernel counts as yes."""
+    return bool(av.available_kernel) and av.available_kernel != av.current_kernel
+
+
 def update_headline(av: AvailableInfo) -> str:
-    return f"NVIDIA {av.available_driver} is available (kernel {av.available_kernel})."
+    """Plain words, no raw kernel string (those are under "Show details")."""
+    if driver_changes(av) or not includes_system_update(av):
+        return f"NVIDIA {av.available_driver} is available."
+    return f"A Linux system update for your NVIDIA {av.available_driver} driver is available."
+
+
+def update_summary(av: AvailableInfo) -> str:
+    text = update_headline(av)
+    if driver_changes(av) and includes_system_update(av):
+        text += " " + SYSTEM_UPDATE_TEXT
+    return text
 
 
 def popup_text(av: AvailableInfo) -> str:
-    text = update_headline(av)
+    text = update_summary(av)
     if av.held_days is not None and av.held_days >= HELD_WARNING_DAYS:
         text += " " + HELD_SECURITY_TEXT
     return text

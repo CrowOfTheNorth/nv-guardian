@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 MENU_CHECK = "Check for updates now"
 MENU_OPEN = f"Open {APP_NAME}"
 MENU_UPDATE = "Install driver update…"
-MENU_READINESS = "Setup / EAC readiness"
+MENU_READINESS = "Game compatibility check"
 MENU_SETTINGS = "Settings"
 MENU_QUIT = "Quit"
 

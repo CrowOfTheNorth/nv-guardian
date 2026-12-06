@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -IS
-"""NVIDIA Guardian root helper.
+"""NV Guardian root helper.
 
 Installed as /usr/libexec/nvidia-guardian/helper and run only through
 ``pkexec /usr/libexec/nvidia-guardian/helper <action>``.

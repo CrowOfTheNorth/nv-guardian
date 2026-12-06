@@ -6,7 +6,6 @@ import pytest
 from PySide6.QtWidgets import QSystemTrayIcon
 
 from nvidia_guardian.backend import Progress
-from nvidia_guardian.constants import UPDATE_WINDOW_SIZE
 from nvidia_guardian.models import AvailableInfo, DriverVersionInfo, StatusInfo
 from nvidia_guardian.snapshot import TRAY_STATES, TrayState
 
@@ -37,46 +36,79 @@ def update_window(qapp):
     window.window.close()
 
 
-def test_update_window_header_and_size(update_window):
-    text = update_window.header_versions.text()
-    assert "Current:   NVIDIA 620.85.02, kernel 7.3.6" in text
-    assert "Available: NVIDIA 625.12.04, kernel 7.4.2" in text
-    assert "reboot will be needed" in update_window.what_label.text()
+def test_update_window_header_and_builds(update_window):
+    assert update_window.header_label.text() == "620.85.02 → 625.12.04"
+    # Exact builds right under the header, always visible (CrowOfTheNorth's correction).
+    builds = update_window.builds_label
+    assert builds.isVisibleTo(update_window.window)
+    assert builds.text() == ("Current:  NVIDIA 620.85.02  ·  Linux 7.3.6\n"
+                             "Available:  NVIDIA 625.12.04  ·  Linux 7.4.2\n"
+                             "Graphics card:  RTX 5080")
+    assert update_window.subtitle_label.isHidden()
+    assert "together with a Linux system update" in update_window.what_label.text()
+    assert "reboot is needed" in update_window.what_label.text()
     assert update_window.held_label.isHidden()
+    assert not update_window.details_visible()
+
+
+def test_update_window_is_a_normal_dialog(update_window):
+    from PySide6.QtWidgets import QDialog, QWidget
+
+    assert isinstance(update_window.window, QDialog)
+    for w in update_window.window.findChildren(QWidget):
+        assert "monospace" not in w.styleSheet() and "#111" not in w.styleSheet()
     size = update_window.window.size()
-    assert (size.width(), size.height()) == UPDATE_WINDOW_SIZE
+    assert size.width() < 900 and size.height() < 640  # sized to content, smaller than before
+
+
+def test_kernel_only_update_wording(qapp):
+    from nvidia_guardian.ui.update_window import UpdateWindow
+
+    w = UpdateWindow(fetcher=NoFetch().obj)
+    w.open(AvailableInfo(update_available=True, current_driver="620.85.02", current_kernel="7.3.6",
+                         available_driver="620.85.02", available_kernel="7.4.2"), None)
+    assert w.header_label.text() == "NVIDIA 620.85.02"
+    assert "Linux system update" in w.subtitle_label.text()
+    w.window.close()
 
 
 def test_update_window_has_no_fake_content(update_window):
-    from nvidia_guardian.ui.update_window import NOTES_LOADING
+    from nvidia_guardian.ui.update_window import NOTES_LINK_TEXT
 
-    assert update_window.notes_text() == NOTES_LOADING
+    # The GitHub release page link is usable before GitHub answers.
+    assert NOTES_LINK_TEXT in update_window.notes_text()
+    assert "releases/tag/625.12.04" in update_window.notes_text()
     assert update_window.step_statuses() == {} and update_window.progress_value() == 0
     assert update_window.end_state is None
 
 
-def test_release_notes_failure_and_success(update_window):
-    from nvidia_guardian.ui.update_window import NOTES_UNAVAILABLE
+def test_release_notes_link_and_unavailable(update_window):
+    from nvidia_guardian.ui.update_window import NOTES_LINK_TEXT, NOTES_UNAVAILABLE
 
-    update_window._fetcher.finished.emit("625.12.04", None)
+    update_window._fetcher.finished.emit("625.12.04", "https://www.nvidia.com/a/")
+    assert update_window.notes_text() == f'<a href="https://www.nvidia.com/a/">{NOTES_LINK_TEXT}</a>'
+    update_window._fetcher.finished.emit("999.0", None)  # stale reply ignored
+    assert "nvidia.com/a/" in update_window.notes_text()
+    update_window._fetcher.finished.emit("625.12.04", None)  # GitHub: no such release
     assert update_window.notes_text() == NOTES_UNAVAILABLE
-    update_window._fetcher.finished.emit("999.0", ("https://x", "y"))  # stale reply ignored
-    assert update_window.notes_text() == NOTES_UNAVAILABLE
-    update_window._fetcher.finished.emit("625.12.04", ("https://www.nvidia.com/a/", "NVIDIA notes"))
-    assert 'href="https://www.nvidia.com/a/"' in update_window.notes_text()
 
 
-def test_parse_release_notes():
-    from nvidia_guardian.ui.update_window import parse_release_notes
+def test_release_notes_link_rules():
+    from nvidia_guardian.ui.update_window import (
+        fallback_notes_link, parse_release_notes, release_notes_link)
 
     body = {"body": "https://www.nvidia.com/en-us/drivers/details/289118/",
             "html_url": "https://github.com/NVIDIA/open-gpu-kernel-modules/releases/tag/620.85.02"}
-    assert parse_release_notes(json.dumps(body).encode())[0] == body["body"]
+    assert parse_release_notes(json.dumps(body).encode()) == body["body"]
     body["body"] = "<script>evil</script> https://www.nvidia.com/x"
-    assert parse_release_notes(json.dumps(body).encode())[0] == body["html_url"]
+    assert parse_release_notes(json.dumps(body).encode()) == body["html_url"]
     assert parse_release_notes(b'{"message": "Not Found"}') is None
-    assert parse_release_notes(b"garbage") is None
-    assert parse_release_notes(None) is None
+    assert parse_release_notes(b"garbage") is None and parse_release_notes(None) is None
+    tag = "https://github.com/NVIDIA/open-gpu-kernel-modules/releases/tag/620.85.02"
+    assert release_notes_link("620.85.02", None, 404) is None          # no release: unavailable
+    assert release_notes_link("620.85.02", None, None) == tag           # offline: tag page
+    assert release_notes_link("620.85.02", None, 403) == tag            # rate limited
+    assert fallback_notes_link("not a version") is None
 
 
 def test_held_warning_in_window(qapp):
@@ -125,8 +157,8 @@ def test_tray_menu_and_states(qapp):
     from nvidia_guardian.ui.tray import TrayIcon
 
     tray = TrayIcon()
-    assert tray.menu_texts() == ["Check for updates now", "Open NVIDIA Guardian",
-                                 "Setup / EAC readiness", "Settings", "Quit"]
+    assert tray.menu_texts() == ["Check for updates now", "Open NV Guardian",
+                                 "Game compatibility check", "Settings", "Quit"]
     keys = set()
     for kind in TRAY_STATES:
         tray.set_state(TrayState(kind, f"title {kind}", ["d"]))
@@ -256,9 +288,10 @@ def test_status_window_shows_snapshot(qapp):
 
     window = StatusWindow(detect_fn=lambda: DriverVersionInfo("x", "y"))
     window.show_snapshot(Snapshot(status=StatusInfo(module_signer="ublue kernel"), available=AV),
-                         TrayState("update", "NVIDIA 625.12.04 is available (kernel 7.4.2)."))
+                         TrayState("update", "NVIDIA 625.12.04 is available."))
     assert "Driver signed by: Universal Blue" in window.details_label.text()
-    assert "Available: NVIDIA 625.12.04" in window.updates_label.text()
+    assert "NVIDIA 625.12.04 is available. Includes a Linux system update." in window.updates_label.text()
+    assert "7.4.2" not in window.updates_label.text()
     window.show_snapshot(Snapshot(), TrayState("warning", "w"))
     assert window.details_label.text() == "Couldn't read the driver status."
     assert "hasn't checked" in window.updates_label.text()

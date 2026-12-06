@@ -1,4 +1,4 @@
-"""CrowOfTheNorth's NVIDIA Guardian icon, in every size that ships (no Qt here).
+"""CrowOfTheNorth's NV Guardian icon, in every size that ships (no Qt here).
 
 ``assets/nv-guardian-blue-<size>.png`` are the shipped sizes. The master
 ``assets/nv-guardian-blue-source.png`` (1254 px) is kept in the repo only as

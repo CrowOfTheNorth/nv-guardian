@@ -95,11 +95,11 @@ def run_update(qapp, ctl):
 def test_update_available_popup_and_update_now(qapp, app_env):
     ctl, tray, notes, window, _, _ = app_env("update-available")
     assert tray.state.kind == TRAY_UPDATE
-    assert notes.shown == [("NVIDIA 625.12.04 is available (kernel 7.4.2-200.fc45.x86_64).", 1)]
+    assert notes.shown == [("NVIDIA 625.12.04 is available. Includes a Linux system update.", 1)]
     assert "Install driver update…" in tray.menu_texts()
     notes.choose(ACTION_UPDATE)
     assert window.is_visible()
-    assert "625.12.04" in window.header_versions.text() and "620.85.02" in window.header_versions.text()
+    assert window.header_label.text() == "620.85.02 → 625.12.04"
     assert window._fetcher.requested == ["625.12.04"]
 
 
@@ -288,7 +288,8 @@ def test_tray_menu_check_runs_helper(qapp, app_env):
 
 # The plan's wording rule: no internal names on normal screens.
 FORBIDDEN = ("check-update", "signed-nvidia", "mok", "kargs", "polkit", "pkexec", "exit code",
-             "initramfs", "skopeo", "akmod", "adopt", ".json", "@@progress")
+             "initramfs", "skopeo", "akmod", "adopt", ".json", "@@progress",
+             "fc45", "x86_64", "nvidia guardian")
 
 
 def _visible_texts(ctl, tray, window):
@@ -296,8 +297,10 @@ def _visible_texts(ctl, tray, window):
 
     texts = [tray.tooltip(), *tray.menu_texts()]
     if window.window is not None:
+        details = window._details_box  # "Show details" may hold technical text
         for w in window.window.findChildren(QLabel) + window.window.findChildren(QPushButton):
-            if w.isVisibleTo(window.window):
+            if (w.isVisibleTo(window.window) and not details.isAncestorOf(w)
+                    and w is not window.builds_label):  # exact builds belong here (CrowOfTheNorth)
                 texts.append(w.text())
         texts += list(window.step_statuses())
     if ctl._readiness is not None:

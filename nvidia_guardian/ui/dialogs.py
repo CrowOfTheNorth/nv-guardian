@@ -38,7 +38,7 @@ class ReadinessDialog(QDialog):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Anti-cheat readiness — {APP_NAME}")
+        self.setWindowTitle(f"Game compatibility check — {APP_NAME}")
         self.resize(720, 520)
         layout = QVBoxLayout(self)
         self.summary = QLabel()
@@ -52,7 +52,6 @@ class ReadinessDialog(QDialog):
         self.details_button.setCheckable(True)
         self.details = QTextEdit()
         self.details.setReadOnly(True)
-        self.details.setStyleSheet("font-family: monospace;")
         self.details_button.toggled.connect(self._set_details_visible)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.reject)
@@ -100,7 +99,7 @@ class SettingsDialog(QDialog):
         for days in SNOOZE_CHOICES_DAYS:
             self.snooze.addItem(snooze_label(days), days)
         self.snooze.setCurrentIndex(max(0, self.snooze.findData(settings.default_snooze_days)))
-        self.autostart = QCheckBox("Start NVIDIA Guardian when I log in")
+        self.autostart = QCheckBox(f"Start {APP_NAME} when I sign in")
         self.autostart.setChecked(autostart)
         form.addRow(self.notifications)
         form.addRow("“Remind me later” default:", self.snooze)

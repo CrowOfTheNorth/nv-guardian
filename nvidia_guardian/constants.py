@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
-APP_NAME = "NVIDIA Guardian"
+# User-visible name (CrowOfTheNorth, Phase 3 kickoff). Package, folder and icon file
+# names keep "nvidia-guardian" until the public-release rename.
+APP_NAME = "NV Guardian"
 APP_ID = "nvidia-guardian"
 
 # The only driver source (see docs/REBUILD_PLAN.md).
@@ -34,7 +36,5 @@ REFRESH_INTERVAL_MS = 30 * 60 * 1000
 
 TOPIC_SNAPSHOT_CHANGED = "snapshot.changed"
 
-# One size, used everywhere.
-UPDATE_WINDOW_SIZE = (900, 640)
 
 RELEASES_API = "https://api.github.com/repos/NVIDIA/open-gpu-kernel-modules/releases/tags/{version}"
