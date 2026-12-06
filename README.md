@@ -28,19 +28,27 @@ sudo make install
 ## Use
 
 ```bash
-signed-nvidia check                 # what's stopping EAC right now?
+signed-nvidia check                 # what's stopping EAC right now? (no root needed)
+signed-nvidia kargs                 # are Epic's kernel arguments set?
+sudo signed-nvidia kargs --apply    # add them to every boot entry, then reboot
 sudo signed-nvidia setup            # verify + queue the Universal Blue key, then reboot and enroll it
 sudo signed-nvidia update --dry-run # preview: kernel, driver, packages; changes nothing
 sudo signed-nvidia update           # switch / update; reboot when it says so
-signed-nvidia check                 # remove your old akmods MOK if it's flagged, then reboot
+sudo signed-nvidia mok-cleanup      # queue removal of your old akmods MOK, then reboot
 ```
 
-Then keep it current, either by hand (`sudo signed-nvidia update` every week or so) or automatically:
+Then keep it current. The daily timer only *checks*; it never installs:
 
 ```bash
-sudo signed-nvidia timer on
+sudo signed-nvidia timer on         # daily check-update, results in /var/lib/signed-nvidia/available.json
+sudo signed-nvidia check-update     # check now
+sudo signed-nvidia update           # install when you're ready
 signed-nvidia status
 ```
+
+If you really want unattended installs, `sudo make install-auto-update` adds an
+optional `signed-nvidia-update.timer` that runs `update --auto`. It's not
+installed by default.
 
 ### Coming from deandark's `fortnite-on-linux`
 
@@ -61,8 +69,9 @@ sudo signed-nvidia restore   # RPM Fusion akmods driver, normal updates resume
 | **Discover-safe hold** | Writes the hold into `/etc/dnf/dnf.conf`, which both dnf5 and PackageKit read, rather than a dnf5-only override file. `signed-nvidia doctor` shows whether Discover is really holding back kernels. |
 | **Never leaves you without a driver** | New packages are installed in one transaction before RPM Fusion leftovers are removed; if anything fails, the GRUB default goes back to your previous kernel. |
 | **Keeps EAC kernel args** | If `lockdown=integrity` etc. didn't carry over to the new kernel's boot entry, it adds them. |
+| **Checks, never surprises** | The daily timer only checks for updates; installing is always your call. |
 | **Tells you when to reboot** | Desktop notification after an update, plus `status` shows a pending reboot or a driver/library mismatch. |
-| **`check` command** | Full EAC v2 readiness report: Secure Boot, TPM, IOMMU, lockdown, BPF LSM, unsigned modules, out-of-tree module signers, and any MOK Epic won't accept. |
+| **`check` command** | Full EAC v2 readiness report: Secure Boot, TPM, IOMMU, lockdown, BPF LSM, unsigned modules, out-of-tree module signers, and any MOK Epic won't accept. Works without root. |
 | **Dry run** | `--dry-run` resolves the real transaction without installing anything. |
 
 ## Configuration
@@ -72,6 +81,55 @@ Optional `/etc/signed-nvidia.conf`:
 ```bash
 VERIFY_IMAGE=require   # warn (default) | require | off
 NOTIFY=0               # no desktop notifications
+EAC_ARGS=(lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on)
+```
+
+`EAC_ARGS` is what `kargs` checks and applies. The default follows Epic's published
+requirements (lockdown in integrity mode and kexec disabled, both at boot; IOMMU on
+with passthrough off) and a known-good Fedora 45 setup.
+
+## For front ends (machine-readable output)
+
+These are meant for a GUI such as NVIDIA Guardian. With `--json`, stdout carries only
+one JSON object; human messages go to stderr.
+
+| Command | Root? | Output |
+|---|---|---|
+| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`. Fields that can't be read are `null`. |
+| `check --json` | no | `overall` (`pass`/`warn`/`fail`), `fails`, `warns`, `checks[]` of `{id, status, message, fix_hint}`. Stable ids: `secure_boot`, `tpm`, `iommu`, `lockdown`, `kexec`, `bpf_lsm`, `unsigned_modules`, `module_signer`, `foreign_mok`, `akmod_installed`, `kargs`. |
+| `check-update --json` | yes | Same object it writes to `/var/lib/signed-nvidia/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `note`, `error`. |
+| `kargs --json` | no (root shows every boot entry) | `required[]`, `running_missing[]`, `kernels[]` of `{kernel, missing[]}` or `null`, `boot_entries_ok`, `reboot_required`, `applied`. |
+| `mok-cleanup --json` | no | `delete[]` and `keep[]` of `{subject, sha1}`, `delete_pending`. Lists only; never deletes. |
+
+`check-update` compares the registry digest with `skopeo inspect` first and only pulls
+the image when it changed. It reports an update only when a Universal Blue-signed
+driver is installed and the image has a different driver or kernel. On a network error
+it records `error` and keeps the last good values. It never makes up a version.
+`held_days` counts days since an update first became available without being installed.
+
+`update --progress` adds lines like `@@PROGRESS 4 8 Installing the kernel and driver packages`.
+
+`setup --password-stdin` and `mok-cleanup --password-stdin --yes` read the one-time
+MOK password (8–256 characters) from stdin, hash it with `mokutil --generate-hash` (also
+via stdin) into a private temp file, pass it with `--hash-file`, and wipe it. The
+password never appears on a command line.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | ok |
+| 1 | error |
+| 2 | usage error |
+| 10 | update available (`check-update`) |
+| 20 | done, reboot required (`update`, `setup`, `mok-cleanup`, `kargs`, `status`) |
+| 30 | setup incomplete (`check`, `kargs`, `mok-cleanup --json`) |
+
+## Development
+
+```bash
+make lint   # shellcheck + bash -n
+make test   # offline tests: no root, no network, no system changes (needs jq, openssl)
 ```
 
 ## Caveats

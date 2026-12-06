@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily check for a new signed NVIDIA driver
+Description=Daily automatic install of a new signed NVIDIA driver (optional)
 
 [Timer]
 OnCalendar=daily

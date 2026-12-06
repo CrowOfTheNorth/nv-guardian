@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.1.0"
+readonly PROG_VERSION="0.2.0"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -28,21 +28,35 @@ COSIGN_PUB_URL="https://raw.githubusercontent.com/ublue-os/main/main/cosign.pub"
 VERIFY_IMAGE="warn"
 NEGATIVO_REPO_BASE="https://negativo17.org/repos/nvidia/fedora-%s/x86_64/"
 NEGATIVO_GPGKEY="https://negativo17.org/repos/RPM-GPG-KEY-slaanesh"
-# Kernel command-line arguments EAC v2 needs. Copied onto new kernels if missing.
-EAC_ARGS=(lockdown=integrity)
+# Kernel command-line arguments EAC v2 needs. `kargs --apply` adds them to
+# every boot entry; `update` copies them onto new kernels if they're missing.
+# Epic requires lockdown in integrity mode and kexec disabled, both set at
+# boot, plus IOMMU on with passthrough off.
+EAC_ARGS=(lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on)
 NOTIFY=1
 
-readonly CONF_FILE="/etc/${PROG}.conf"
-readonly STATE_DIR="/var/lib/${PROG}"
-readonly KEY_DIR="/etc/pki/${PROG}"
-readonly KEY_PATH="${KEY_DIR}/ublue-akmods.der"
-readonly LOCK_FILE="/run/lock/${PROG}.lock"
-readonly DNF_CONF="/etc/dnf/dnf.conf"
+# Paths. Not readonly so the offline tests can point them at a temp dir.
+CONF_FILE="/etc/${PROG}.conf"
+STATE_DIR="/var/lib/${PROG}"
+KEY_DIR="/etc/pki/${PROG}"
+KEY_PATH="${KEY_DIR}/ublue-akmods.der"
+LOCK_FILE="/run/lock/${PROG}.lock"
+DNF_CONF="/etc/dnf/dnf.conf"
+REBOOT_FLAG="/run/${PROG}/reboot-required"
+HASH_DIR="/run"
+
 readonly MARK_BEGIN="# >>> ${PROG} managed block (do not edit) >>>"
 readonly MARK_END="# <<< ${PROG} managed block <<<"
-readonly REBOOT_FLAG="/run/${PROG}/reboot-required"
 readonly OLD_TOOL_OVERRIDE="/etc/dnf/repos.override.d/80-fortnite-on-linux.repo"
 readonly OLD_TOOL_TIMER="fortnite-on-linux-update.timer"
+readonly CHECK_TIMER="${PROG}-check.timer"
+readonly UPDATE_TIMER="${PROG}-update.timer"
+
+# Exit codes. 0 ok and 1 error are implicit.
+readonly EX_USAGE=2
+readonly EX_UPDATE_AVAILABLE=10
+readonly EX_REBOOT_REQUIRED=20
+readonly EX_SETUP_INCOMPLETE=30
 
 readonly KERNEL_PKGS=(kernel kernel-core kernel-modules kernel-modules-core kernel-modules-extra)
 # Packages kept away from normal `dnf upgrade` / Discover so they only
@@ -63,25 +77,45 @@ DRY_RUN=0
 AUTO=0
 ASSUME_YES=0
 ALLOW_DOWNGRADE=0
+JSON=0
+PROGRESS=0
+PASSWORD_STDIN=0
+APPLY=0
 WORKDIR=""
 CONTAINER=""
 GRUB_RESTORE=""
+HASH_FILE=""
+MOK_PW=""
 
 # ---------------------------------------------------------------------------
 # Output helpers
 # ---------------------------------------------------------------------------
-if [[ -t 1 ]]; then
-  C_R=$'\e[31m' C_G=$'\e[32m' C_Y=$'\e[33m' C_B=$'\e[1m' C_0=$'\e[0m'
-else
-  C_R="" C_G="" C_Y="" C_B="" C_0=""
-fi
-log()  { printf '%s\n' "${C_B}==>${C_0} $*"; }
-info() { printf '    %s\n' "$*"; }
+C_R="" C_G="" C_Y="" C_B="" C_0=""
+set_colors() {
+  if [[ -t 1 ]] && (( ! JSON )); then
+    C_R=$'\e[31m' C_G=$'\e[32m' C_Y=$'\e[33m' C_B=$'\e[1m' C_0=$'\e[0m'
+  fi
+}
+
+# Human-readable output. With --json, stdout carries only JSON, so this goes to stderr.
+say() {
+  if (( JSON )); then printf '%s\n' "$*" >&2; else printf '%s\n' "$*"; fi
+}
+log()  { say "${C_B}==>${C_0} $*"; }
+info() { say "    $*"; }
 warn() { printf '%s\n' "${C_Y}warning:${C_0} $*" >&2; }
 die()  { printf '%s\n' "${C_R}error:${C_0} $*" >&2; exit 1; }
-pass() { printf '  %s %s\n' "${C_G}PASS${C_0}" "$*"; }
-fail() { printf '  %s %s\n' "${C_R}FAIL${C_0}" "$*"; CHECK_FAILS=$((CHECK_FAILS + 1)); }
-note() { printf '  %s %s\n' "${C_Y}WARN${C_0}" "$*"; CHECK_WARNS=$((CHECK_WARNS + 1)); }
+usage_die() {
+  printf '%s\n' "${C_R}error:${C_0} $*" >&2
+  printf 'Run "%s --help" for usage.\n' "$PROG" >&2
+  exit "$EX_USAGE"
+}
+
+# Machine-readable progress for the GUI (only with --progress).
+progress() {
+  (( PROGRESS )) || return 0
+  printf '@@PROGRESS %d %d %s\n' "$1" "$2" "$3"
+}
 
 confirm() {
   (( ASSUME_YES )) && return 0
@@ -93,16 +127,18 @@ confirm() {
 
 run() {
   if (( DRY_RUN )); then
-    printf '    [dry-run] %s\n' "$*"
+    say "    [dry-run] $*"
   else
     "$@"
   fi
 }
 
-need_root() { (( EUID == 0 )) || die "run this as root: sudo $PROG $*"; }
+is_root() { (( EUID == 0 )); }
+need_root() { is_root || die "run this as root: sudo $PROG $*"; }
 
 cleanup() {
   local rc=$?
+  wipe_password
   [[ -n $CONTAINER ]] && podman rm -f "$CONTAINER" >/dev/null 2>&1 || true
   [[ -n $WORKDIR && -d $WORKDIR ]] && rm -rf "$WORKDIR"
   if [[ -n $GRUB_RESTORE && $rc -ne 0 ]]; then
@@ -119,7 +155,51 @@ take_lock() {
   flock -n 9 || die "another $PROG run is in progress"
 }
 
-fedora_release() { rpm -E %fedora; }
+fedora_release() {
+  if command -v rpm >/dev/null; then
+    rpm -E %fedora
+  else
+    # shellcheck source=/dev/null
+    ( . /etc/os-release 2>/dev/null && printf '%s\n' "${VERSION_ID:-}" )
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# JSON helpers (no jq needed at runtime)
+# ---------------------------------------------------------------------------
+json_str() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  s=$(LC_ALL=C tr -d '\001-\010\013\014\016-\037\177' <<<"$s")
+  printf '"%s"' "$s"
+}
+json_opt() {
+  if [[ -n ${1:-} ]]; then json_str "$1"; else printf 'null'; fi
+}
+json_bool() {
+  case ${1:-} in
+    1|true) printf 'true' ;;
+    0|false) printf 'false' ;;
+    *) printf 'null' ;;
+  esac
+}
+json_int() {
+  if [[ ${1:-} =~ ^-?[0-9]+$ ]]; then printf '%s' "$1"; else printf 'null'; fi
+}
+json_str_array() {
+  local first=1 x
+  printf '['
+  for x in "$@"; do
+    if (( ! first )); then printf ','; fi
+    first=0
+    json_str "$x"
+  done
+  printf ']'
+}
 
 # ---------------------------------------------------------------------------
 # Preflight
@@ -143,6 +223,100 @@ preflight() {
 }
 
 # ---------------------------------------------------------------------------
+# Kernel modules (work without root: `modinfo <name>` needs modules.dep,
+# which isn't readable by normal users on Fedora 45, so fall back to a path)
+# ---------------------------------------------------------------------------
+module_file() {
+  local m=$1 f
+  f=$(modinfo -n "$m" 2>/dev/null) || f=""
+  if [[ -n $f && -e $f ]]; then
+    printf '%s\n' "$f"
+    return 0
+  fi
+  f=$(find "/lib/modules/$(uname -r)" \( -name "$m.ko*" -o -name "${m//_/-}.ko*" \) -print -quit 2>/dev/null) || f=""
+  [[ -n $f ]] || return 1
+  printf '%s\n' "$f"
+}
+
+module_signer() {
+  local f
+  f=$(module_file "$1") || return 0
+  modinfo -F signer "$f" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# Machine Owner Keys
+# ---------------------------------------------------------------------------
+have_efi() { [[ -d /sys/firmware/efi ]] && command -v mokutil >/dev/null; }
+
+# Matched strictly. The akmods key Fedora generates is named after the host
+# ("O=fedora, OU=fedora, CN=fedora_…"), so a loose "*fedora*" match would
+# wrongly trust the very key EAC rejects.
+mok_is_ublue()     { [[ ${1,,} == *"o=universal blue"* ]]; }
+mok_is_fedora_ca() { [[ ${1,,} == *"ou=fedora secure boot ca"* ]]; }
+mok_trusted()      { mok_is_ublue "$1" || mok_is_fedora_ca "$1"; }
+
+mok_subjects() { mokutil "$1" 2>/dev/null | sed -n 's/^ *Subject: *//p' || true; }
+
+secure_boot_state() {
+  command -v mokutil >/dev/null || return 0
+  case $(mokutil --sb-state 2>/dev/null || true) in
+    *enabled*) echo 1 ;;
+    *disabled*) echo 0 ;;
+  esac
+}
+
+# Sets UB_ENROLLED, UB_PENDING, MOK_DELETE_PENDING ("" = unknown) and FOREIGN_MOKS.
+collect_mok_facts() {
+  UB_ENROLLED="" UB_PENDING="" MOK_DELETE_PENDING="" FOREIGN_MOKS=()
+  have_efi || return 0
+  local s enrolled=() pending=()
+  mapfile -t enrolled < <(mok_subjects --list-enrolled)
+  mapfile -t pending < <(mok_subjects --list-new)
+  UB_ENROLLED=0 UB_PENDING=0 MOK_DELETE_PENDING=0
+  for s in "${enrolled[@]}"; do
+    if mok_is_ublue "$s"; then
+      UB_ENROLLED=1
+    elif ! mok_trusted "$s"; then
+      FOREIGN_MOKS+=("$s")
+    fi
+  done
+  if key_enrolled; then UB_ENROLLED=1; fi
+  for s in "${pending[@]}"; do
+    if mok_is_ublue "$s"; then UB_PENDING=1; fi
+  done
+  if mokutil --list-delete 2>/dev/null | grep -q 'Subject:'; then MOK_DELETE_PENDING=1; fi
+}
+
+# One-time MOK password, read from stdin (never from the command line).
+read_password_stdin() {
+  local pw=""
+  IFS= read -r pw || [[ -n $pw ]] || die "--password-stdin: no password on stdin"
+  (( ${#pw} >= 8 )) || die "the one-time password must be at least 8 characters"
+  (( ${#pw} <= 256 )) || die "the one-time password must be at most 256 characters"
+  MOK_PW=$pw
+}
+
+# Hashes MOK_PW into a private temp file for `mokutil --hash-file`. The
+# password goes to mokutil on stdin, so it never shows up in `ps`.
+make_hash_file() {
+  [[ -n $MOK_PW ]] || die "internal: no password to hash"
+  local hash
+  hash=$(printf '%s\n%s\n' "$MOK_PW" "$MOK_PW" | mokutil --generate-hash 2>/dev/null | grep '^[$]6[$]' | tail -n1) || hash=""
+  [[ -n $hash ]] || die "could not hash the one-time password"
+  HASH_FILE=$(mktemp "$HASH_DIR/${PROG}-hash.XXXXXXXX")
+  chmod 0600 "$HASH_FILE"
+  printf '%s\n' "$hash" > "$HASH_FILE"
+}
+
+wipe_password() {
+  if [[ -n $HASH_FILE && -e $HASH_FILE ]]; then
+    shred -u "$HASH_FILE" 2>/dev/null || rm -f "$HASH_FILE"
+  fi
+  HASH_FILE="" MOK_PW=""
+}
+
+# ---------------------------------------------------------------------------
 # Universal Blue key
 # ---------------------------------------------------------------------------
 fetch_key() {
@@ -163,6 +337,11 @@ fetch_key() {
 key_enrolled() {
   [[ -r $KEY_PATH ]] || return 1
   mokutil --test-key "$KEY_PATH" 2>&1 | grep -qi "already enrolled"
+}
+
+key_pending() {
+  [[ -r $KEY_PATH ]] || return 1
+  mokutil --test-key "$KEY_PATH" 2>&1 | grep -qi "enrollment request"
 }
 
 # ---------------------------------------------------------------------------
@@ -262,6 +441,53 @@ newest_installed_kernel() {
   rpm -q kernel-core --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' 2>/dev/null | sort -V | tail -n1
 }
 
+# The installed kmod-nvidia: sets INST_DRIVER, INST_KERNEL, INST_SIGNER ("" if none).
+installed_kmod_info() {
+  INST_DRIVER="" INST_KERNEL="" INST_SIGNER=""
+  command -v rpm >/dev/null || return 0
+  INST_DRIVER=$(rpm -qa --qf '%{VERSION}\n' 'kmod-nvidia*' 2>/dev/null | sort -V | tail -n1) || INST_DRIVER=""
+  INST_KERNEL=$(rpm -qal 'kmod-nvidia*' 2>/dev/null \
+    | sed -nE 's#^(/usr)?/lib/modules/([^/]+)/.*/nvidia\.ko(\.xz|\.zst)?$#\2#p' | sort -V | tail -n1) || INST_KERNEL=""
+  if [[ -n $INST_KERNEL ]]; then
+    local ko
+    ko=$(find "/lib/modules/$INST_KERNEL" -name 'nvidia.ko*' -print -quit 2>/dev/null) || ko=""
+    if [[ -n $ko ]]; then INST_SIGNER=$(modinfo -F signer "$ko" 2>/dev/null) || INST_SIGNER=""; fi
+  fi
+}
+
+installed_is_ublue() { [[ -n $INST_SIGNER && ${INST_SIGNER,,} == *"${UBLUE_SIGNER_MATCH,,}"* ]]; }
+
+# ---------------------------------------------------------------------------
+# Kernel arguments
+# ---------------------------------------------------------------------------
+read_cmdline() { cat /proc/cmdline 2>/dev/null || true; }
+
+cmdline_has_arg() {
+  local toks=() tok want=$2
+  read -r -a toks <<<"$1"
+  for tok in "${toks[@]}"; do
+    if [[ $tok == "$want" ]]; then return 0; fi
+    # confidentiality is stricter than integrity and satisfies EAC too.
+    if [[ $want == lockdown=integrity && $tok == lockdown=confidentiality ]]; then return 0; fi
+  done
+  return 1
+}
+
+# Prints the EAC_ARGS missing from a command line, one per line.
+missing_args() {
+  local a
+  for a in "${EAC_ARGS[@]}"; do
+    if ! cmdline_has_arg "$1" "$a"; then printf '%s\n' "$a"; fi
+  done
+}
+
+# "kernel<TAB>args" for every boot entry. Needs root (boot entries are 0600).
+grubby_entries() {
+  grubby --info=ALL 2>/dev/null | awk '
+    /^kernel=/ { k = substr($0, 8); gsub(/"/, "", k) }
+    /^args=/   { a = substr($0, 6); gsub(/"/, "", a); if (k != "") print k "\t" a; k = "" }'
+}
+
 kernel_args_have() { grubby --info="/boot/vmlinuz-$1" 2>/dev/null | grep -q -- "$2"; }
 
 # Copy EAC args to the new kernel if they are on the running kernel but
@@ -289,6 +515,9 @@ notify_desktop() {
   done < <(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1, $2, $3}')
 }
 
+# ---------------------------------------------------------------------------
+# State: last install (state) and last update check (available.state)
+# ---------------------------------------------------------------------------
 save_state() {
   mkdir -p "$STATE_DIR"
   cat > "$STATE_DIR/state" <<EOF
@@ -311,25 +540,220 @@ load_state() {
   done < "$STATE_DIR/state"
 }
 
+# Last *good* check result; kept when a later check fails.
+load_available() {
+  AV_DIGEST="" AV_DRIVER="" AV_KERNEL="" AV_UPDATE="" AV_HELD_SINCE="" AV_LAST_SUCCESS=""
+  local f="$STATE_DIR/available.state" k v
+  [[ -r $f ]] || return 0
+  while IFS='=' read -r k v; do
+    case $k in
+      DIGEST) AV_DIGEST=$v ;; DRIVER) AV_DRIVER=$v ;; KERNEL) AV_KERNEL=$v ;;
+      UPDATE) AV_UPDATE=$v ;; HELD_SINCE) AV_HELD_SINCE=$v ;; LAST_SUCCESS) AV_LAST_SUCCESS=$v ;;
+    esac
+  done < "$f"
+}
+
+save_available() {
+  mkdir -p "$STATE_DIR"
+  local tmp
+  tmp=$(mktemp "$STATE_DIR/.available.state.XXXXXX")
+  cat > "$tmp" <<EOF
+DIGEST=$AV_DIGEST
+DRIVER=$AV_DRIVER
+KERNEL=$AV_KERNEL
+UPDATE=$AV_UPDATE
+HELD_SINCE=$AV_HELD_SINCE
+LAST_SUCCESS=$AV_LAST_SUCCESS
+EOF
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$STATE_DIR/available.state"
+}
+
+held_days() {
+  [[ -n $AV_HELD_SINCE ]] || return 0
+  local since now
+  since=$(date -d "$AV_HELD_SINCE" +%s 2>/dev/null) || return 0
+  now=$(date +%s)
+  printf '%d\n' $(( (now - since) / 86400 ))
+}
+
+available_json() {
+  printf '{'
+  printf '"checked_at":%s,' "$(json_opt "$CU_CHECKED_AT")"
+  printf '"last_success_at":%s,' "$(json_opt "$AV_LAST_SUCCESS")"
+  printf '"update_available":%s,' "$(json_bool "$AV_UPDATE")"
+  printf '"current_driver":%s,' "$(json_opt "$CU_CUR_DRIVER")"
+  printf '"current_kernel":%s,' "$(json_opt "$CU_CUR_KERNEL")"
+  printf '"available_driver":%s,' "$(json_opt "$AV_DRIVER")"
+  printf '"available_kernel":%s,' "$(json_opt "$AV_KERNEL")"
+  printf '"available_digest":%s,' "$(json_opt "$AV_DIGEST")"
+  printf '"image":%s,' "$(json_str "$(image_ref)")"
+  printf '"held_since":%s,' "$(json_opt "$AV_HELD_SINCE")"
+  printf '"held_days":%s,' "$(json_int "$(held_days)")"
+  printf '"note":%s,' "$(json_opt "$CU_NOTE")"
+  printf '"error":%s' "$(json_opt "$CU_ERROR")"
+  printf '}\n'
+}
+
+# World-readable, written atomically, so the tray app can watch it.
+write_available_file() {
+  local tmp
+  tmp=$(mktemp "$STATE_DIR/.available.json.XXXXXX")
+  available_json > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$STATE_DIR/available.json"
+}
+
+# ---------------------------------------------------------------------------
+# check-update: is a newer signed driver available? Never installs.
+# ---------------------------------------------------------------------------
+# Remote manifest digest, without pulling the image.
+remote_digest() {
+  local ref
+  ref=$(image_ref)
+  if command -v skopeo >/dev/null; then
+    skopeo inspect --format '{{.Digest}}' "docker://$ref"
+  else
+    podman pull -q "$ref" >/dev/null && podman image inspect --format '{{.Digest}}' "$ref"
+  fi
+}
+
+# Pulls + inspects the image in a subshell. Prints "KVER DRIVER_VER".
+resolve_image() {
+  (
+    trap '[[ -n $CONTAINER ]] && podman rm -f "$CONTAINER" >/dev/null 2>&1; true' EXIT
+    fetch_image >&2
+    inspect_kmod >&2
+    printf '%s %s\n' "$KVER" "$DRIVER_VER"
+  )
+}
+
+last_error_line() {
+  sed -E 's/\x1b\[[0-9;]*m//g; s/^error: //' "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n1 || true
+}
+
+# Sets AV_UPDATE (0/1) and CU_NOTE from the current and available versions.
+compute_update_available() {
+  AV_UPDATE=0
+  if [[ -z $CU_CUR_DRIVER || -z $CU_CUR_KERNEL ]]; then
+    CU_NOTE="no Universal Blue-signed driver is installed yet; run setup and update first"
+    return 0
+  fi
+  if [[ $AV_DRIVER == "$CU_CUR_DRIVER" && $AV_KERNEL == "$CU_CUR_KERNEL" ]]; then
+    return 0
+  fi
+  local newest
+  newest=$(newest_installed_kernel) || newest=""
+  if [[ -n $newest && $newest != "$AV_KERNEL" \
+        && $(printf '%s\n%s\n' "$newest" "$AV_KERNEL" | sort -V | tail -n1) == "$newest" ]]; then
+    CU_NOTE="image kernel $AV_KERNEL is older than installed kernel $newest; waiting for Universal Blue"
+    return 0
+  fi
+  AV_UPDATE=1
+}
+
+cmd_check_update() {
+  need_root check-update
+  mkdir -p "$STATE_DIR"
+  chmod 0755 "$STATE_DIR"
+  take_lock
+  load_state
+  load_available
+  WORKDIR=$(mktemp -d "/var/tmp/${PROG}.XXXXXXXX")
+  CU_CHECKED_AT=$(date -Is) CU_ERROR="" CU_NOTE=""
+
+  # Facts first: what is installed and is it Universal Blue-signed?
+  installed_kmod_info
+  CU_CUR_DRIVER="" CU_CUR_KERNEL=""
+  if installed_is_ublue; then
+    CU_CUR_DRIVER=$INST_DRIVER CU_CUR_KERNEL=$INST_KERNEL
+  fi
+
+  local errf="$WORKDIR/err" digest="" result=""
+  if ! digest=$(remote_digest 2>"$errf"); then
+    CU_ERROR="could not check $(image_ref): $(last_error_line "$errf")"
+  elif [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    CU_ERROR="unexpected digest from the registry: '$digest'"
+  elif [[ $digest == "$AV_DIGEST" && -n $AV_DRIVER && -n $AV_KERNEL ]]; then
+    : # same image as last time; no need to pull it
+  elif result=$(resolve_image 2>"$errf"); then
+    read -r AV_KERNEL AV_DRIVER <<<"$result"
+    AV_DIGEST=$digest
+  else
+    CU_ERROR="could not inspect $(image_ref): $(last_error_line "$errf")"
+  fi
+
+  if [[ -z $CU_ERROR ]]; then
+    AV_LAST_SUCCESS=$CU_CHECKED_AT
+    compute_update_available
+    if (( AV_UPDATE )); then
+      AV_HELD_SINCE=${AV_HELD_SINCE:-$CU_CHECKED_AT}
+    else
+      AV_HELD_SINCE=""
+    fi
+  fi
+
+  if (( ! DRY_RUN )); then
+    save_available
+    write_available_file
+  fi
+
+  if (( JSON )); then
+    available_json
+  else
+    log "Checked $(image_ref)"
+    info "installed: ${CU_CUR_DRIVER:+NVIDIA $CU_CUR_DRIVER on kernel $CU_CUR_KERNEL}${CU_CUR_DRIVER:-no Universal Blue-signed driver}"
+    if [[ -n $AV_DRIVER ]]; then info "available: NVIDIA $AV_DRIVER on kernel $AV_KERNEL"; fi
+    if [[ -n $CU_NOTE ]]; then info "$CU_NOTE"; fi
+    if [[ $AV_UPDATE == 1 ]]; then
+      log "Update available. Install it with: sudo $PROG update"
+    elif [[ -z $CU_ERROR ]]; then
+      log "No update"
+    fi
+  fi
+
+  if [[ -n $CU_ERROR ]]; then
+    printf '%s\n' "${C_R}error:${C_0} $CU_ERROR" >&2
+    return 1
+  fi
+  if [[ $AV_UPDATE == 1 ]]; then return "$EX_UPDATE_AVAILABLE"; fi
+  return 0
+}
+
+# After a successful update the check result is stale; record what is now installed.
+mark_available_installed() {
+  load_available
+  AV_DIGEST="" AV_DRIVER=$DRIVER_VER AV_KERNEL=$KVER AV_UPDATE=0 AV_HELD_SINCE=""
+  CU_CHECKED_AT=$(date -Is) CU_ERROR="" CU_NOTE="installed by $PROG update"
+  CU_CUR_DRIVER=$DRIVER_VER CU_CUR_KERNEL=$KVER
+  save_available
+  write_available_file
+}
+
 # ---------------------------------------------------------------------------
 # update: install the image's kernel + signed driver
 # ---------------------------------------------------------------------------
+readonly UPDATE_STEPS=8
 cmd_update() {
   need_root update
   preflight
   take_lock
   mkdir -p "$STATE_DIR"
+  progress 1 "$UPDATE_STEPS" "Checking the Universal Blue key"
   [[ -r $KEY_PATH ]] || fetch_key
   key_enrolled || die "the Universal Blue key is not enrolled yet. Run: sudo $PROG setup"
 
   WORKDIR=$(mktemp -d /var/tmp/${PROG}.XXXXXXXX)
   load_state
+  progress 2 "$UPDATE_STEPS" "Downloading the driver image"
   fetch_image
+  progress 3 "$UPDATE_STEPS" "Checking the driver image"
   inspect_kmod
 
   if [[ $IMG_DIGEST == "$IMG_DIGEST_OLD" ]] && rpm -q "kernel-core-${KVER%.x86_64}" >/dev/null 2>&1 \
      && rpm -qa 'kmod-nvidia*' | grep -qF "$KVER"; then
     log "Already up to date (kernel $KVER, NVIDIA $DRIVER_VER)"
+    progress "$UPDATE_STEPS" "$UPDATE_STEPS" "Already up to date"
     return 0
   fi
 
@@ -340,6 +764,7 @@ cmd_update() {
      && (( ! ALLOW_DOWNGRADE )); then
     warn "image kernel $KVER is older than installed kernel $newest."
     warn "Universal Blue usually catches up within a few days. Nothing changed. (--allow-downgrade to force)"
+    progress "$UPDATE_STEPS" "$UPDATE_STEPS" "Nothing changed: the image kernel is older than the installed one"
     return 0
   fi
 
@@ -379,6 +804,7 @@ cmd_update() {
       --setopt=signed-nvidia-negativo17.gpgkey="$NEGATIVO_GPGKEY" \
       --setopt=signed-nvidia-negativo17.includepkgs=nvidia-driver-selinux \
       "${pkgs[@]}" "$KMOD_RPM" "${nvrpms[@]}" || true
+    progress "$UPDATE_STEPS" "$UPDATE_STEPS" "Dry run finished; nothing was installed"
     return 0
   fi
 
@@ -387,6 +813,7 @@ cmd_update() {
 
   # Install first (with --allowerasing so conflicting RPM Fusion packages
   # are swapped in the same transaction). If this fails, nothing changed.
+  progress 4 "$UPDATE_STEPS" "Installing the kernel and driver packages"
   log "Installing"
   dnf_noexcl install -y --allowerasing \
     --repofrompath="signed-nvidia-negativo17,$neg_repo" \
@@ -396,6 +823,7 @@ cmd_update() {
     "${pkgs[@]}" "$KMOD_RPM" "${nvrpms[@]}"
 
   # Anything left from RPM Fusion that didn't conflict (akmod-nvidia itself).
+  progress 5 "$UPDATE_STEPS" "Removing old driver packages"
   local leftover
   mapfile -t leftover < <(rpm -qa --qf '%{NAME}\n' 'akmod-nvidia*' 2>/dev/null | sort -u)
   if (( ${#leftover[@]} )); then
@@ -410,28 +838,32 @@ cmd_update() {
     dnf_noexcl remove -y --noautoremove "${stale[@]}"
   fi
 
+  progress 6 "$UPDATE_STEPS" "Rebuilding the initramfs"
   log "Rebuilding initramfs for $KVER"
   depmod -a "$KVER"
   dracut --force --kver "$KVER"
 
+  progress 7 "$UPDATE_STEPS" "Checking the installed module signature"
   local ko
   ko=$(find "/lib/modules/$KVER" -name 'nvidia.ko*' -print -quit)
   [[ -n $ko ]] || die "nvidia.ko missing for $KVER after install"
   [[ $(modinfo -F signer "$ko" 2>/dev/null) == *"$UBLUE_SIGNER_MATCH"* ]] || die "installed nvidia.ko is not Universal Blue-signed"
 
+  progress 8 "$UPDATE_STEPS" "Setting the default boot kernel"
   carry_kernel_args "$KVER"
   grubby --set-default "/boot/vmlinuz-$KVER" >/dev/null
   GRUB_RESTORE=""
 
   save_state
+  mark_available_installed
   if [[ $(uname -r) != "$KVER" || $DRIVER_VER != "$DRIVER_VER_OLD" ]]; then
     mkdir -p "$(dirname "$REBOOT_FLAG")"
     echo "$KVER $DRIVER_VER" > "$REBOOT_FLAG"
     log "Done. Reboot to use kernel $KVER with NVIDIA $DRIVER_VER."
     notify_desktop "NVIDIA driver updated" "Kernel $KVER with NVIDIA $DRIVER_VER is installed. Reboot when convenient; games may fail to start until you do."
-  else
-    log "Done."
+    return "$EX_REBOOT_REQUIRED"
   fi
+  log "Done."
 }
 
 # ---------------------------------------------------------------------------
@@ -439,6 +871,8 @@ cmd_update() {
 # ---------------------------------------------------------------------------
 cmd_setup() {
   need_root setup
+  # Read the password before anything else can touch stdin.
+  if (( PASSWORD_STDIN )); then read_password_stdin; fi
   preflight
   mkdir -p "$STATE_DIR"
   fetch_key
@@ -448,11 +882,28 @@ cmd_setup() {
     || warn "Secure Boot looks disabled. EAC v2 needs it on; turn it on in firmware after setup."
 
   if ! key_enrolled; then
+    if key_pending; then
+      if (( ! PASSWORD_STDIN )); then
+        log "The Universal Blue key is already queued for enrollment."
+        info "Reboot, press a key at the blue MOK screen, choose Enroll MOK > Continue > Yes, enter the password."
+        return "$EX_REBOOT_REQUIRED"
+      fi
+      # Missed the blue screen last time: replace the request with the new password.
+      log "Replacing the pending enrollment request"
+      run mokutil --revoke-import
+    fi
     log "Queuing the Universal Blue key for enrollment"
-    info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
-    run mokutil --import "$KEY_PATH"
+    if (( PASSWORD_STDIN )); then
+      make_hash_file
+      run mokutil --import "$KEY_PATH" --hash-file "$HASH_FILE"
+      wipe_password
+    else
+      info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
+      run mokutil --import "$KEY_PATH"
+    fi
     log "Reboot, choose Enroll MOK > Continue > Yes, enter the password, then run: sudo $PROG update"
-    return 0
+    if (( DRY_RUN )); then return 0; fi
+    return "$EX_REBOOT_REQUIRED"
   fi
   info "Universal Blue key is already enrolled"
   cmd_adopt_quiet
@@ -476,6 +927,173 @@ cmd_adopt_quiet() {
     run mv "$OLD_TOOL_OVERRIDE" "$STATE_DIR/80-fortnite-on-linux.repo.bak"
   fi
   (( found == 0 )) || info "Its script is left in /usr/local/sbin; remove it yourself if you like."
+  return 0
+}
+
+fortnite_on_linux_present() {
+  [[ -e $OLD_TOOL_OVERRIDE ]] && return 0
+  systemctl list-unit-files "$OLD_TOOL_TIMER" 2>/dev/null | grep -q "$OLD_TOOL_TIMER"
+}
+
+# ---------------------------------------------------------------------------
+# mok-cleanup: queue deletion of MOKs EAC rejects (e.g. the akmods key)
+# ---------------------------------------------------------------------------
+export_moks() { ( cd "$1" && mokutil --export >/dev/null 2>&1 ); }
+
+cmd_mok_cleanup() {
+  (( JSON )) || need_root mok-cleanup
+  if (( PASSWORD_STDIN )); then read_password_stdin; fi
+  have_efi || die "mokutil or EFI firmware not available"
+  command -v openssl >/dev/null || die "missing command: openssl"
+
+  WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/${PROG}.XXXXXXXX")
+  export_moks "$WORKDIR" || die "could not export the enrolled MOKs"
+
+  local f subj fp sha
+  local del_files=() del_subj=() del_fp=() keep_subj=() keep_fp=()
+  for f in "$WORKDIR"/MOK-*.der; do
+    subj=$(openssl x509 -inform der -noout -subject -in "$f" 2>/dev/null | sed 's/^subject= *//') || subj=""
+    fp=$(openssl x509 -inform der -noout -fingerprint -sha1 -in "$f" 2>/dev/null | sed 's/^.*Fingerprint=//') || fp=""
+    sha=$(sha256sum "$f" | cut -d' ' -f1)
+    if [[ $sha == "$UBLUE_KEY_SHA256" ]] || mok_trusted "$subj"; then
+      keep_subj+=("$subj"); keep_fp+=("$fp")
+    elif [[ -z $subj ]]; then
+      warn "could not read $(basename "$f"); leaving it alone"
+      keep_subj+=("(unreadable $(basename "$f"))"); keep_fp+=("$fp")
+    else
+      del_files+=("$f"); del_subj+=("$subj"); del_fp+=("$fp")
+    fi
+  done
+  local del_pending=0
+  if mokutil --list-delete 2>/dev/null | grep -q 'Subject:'; then del_pending=1; fi
+
+  if (( JSON )); then
+    local i first
+    printf '{"delete":['
+    first=1
+    for i in "${!del_subj[@]}"; do
+      if (( ! first )); then printf ','; fi; first=0
+      printf '{"subject":%s,"sha1":%s}' "$(json_str "${del_subj[i]}")" "$(json_opt "${del_fp[i]}")"
+    done
+    printf '],"keep":['
+    first=1
+    for i in "${!keep_subj[@]}"; do
+      if (( ! first )); then printf ','; fi; first=0
+      printf '{"subject":%s,"sha1":%s}' "$(json_str "${keep_subj[i]}")" "$(json_opt "${keep_fp[i]}")"
+    done
+    printf '],"delete_pending":%s}\n' "$(json_bool "$del_pending")"
+    if (( ${#del_files[@]} )); then return "$EX_SETUP_INCOMPLETE"; fi
+    return 0
+  fi
+
+  local s
+  for s in "${keep_subj[@]}"; do info "keep:   $s"; done
+  for s in "${del_subj[@]}"; do info "remove: $s"; done
+  if (( ${#del_files[@]} == 0 )); then
+    log "No MOKs to remove. Only Fedora and Universal Blue keys are enrolled."
+    return 0
+  fi
+
+  if (( del_pending )); then
+    if (( ! PASSWORD_STDIN )); then
+      log "A MOK deletion is already queued. Reboot and choose Delete MOK at the blue screen."
+      return "$EX_REBOOT_REQUIRED"
+    fi
+    log "Replacing the pending deletion request"
+    run mokutil --revoke-delete
+  fi
+
+  confirm "Queue ${#del_files[@]} key(s) for deletion at next boot?" || die "cancelled"
+  if (( PASSWORD_STDIN )); then
+    make_hash_file
+    run mokutil --delete "${del_files[@]}" --hash-file "$HASH_FILE"
+    wipe_password
+  else
+    info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
+    run mokutil --delete "${del_files[@]}"
+  fi
+  log "Reboot, press a key at the blue MOK screen, choose Delete MOK > Continue > Yes, enter the password, Reboot."
+  if (( DRY_RUN )); then return 0; fi
+  return "$EX_REBOOT_REQUIRED"
+}
+
+# ---------------------------------------------------------------------------
+# kargs: report or apply the EAC kernel arguments
+# ---------------------------------------------------------------------------
+cmd_kargs() {
+  if (( APPLY )); then need_root kargs --apply; fi
+
+  local running_missing=() kernels=() kmiss=() m=() k a entries_known=0 entries_bad=0 applied=0
+  mapfile -t running_missing < <(missing_args "$(read_cmdline)")
+
+  read_entries() {
+    kernels=() kmiss=() entries_bad=0
+    while IFS=$'\t' read -r k a; do
+      mapfile -t m < <(missing_args "$a")
+      kernels+=("$k")
+      kmiss+=("${m[*]}")
+      if (( ${#m[@]} )); then entries_bad=1; fi
+    done < <(grubby_entries)
+  }
+
+  if is_root && command -v grubby >/dev/null; then
+    entries_known=1
+    read_entries
+  fi
+
+  if (( APPLY )); then
+    if (( entries_bad || ${#kernels[@]} == 0 )); then
+      log "Adding EAC kernel arguments to every boot entry: ${EAC_ARGS[*]}"
+      run grubby --update-kernel=ALL --args="${EAC_ARGS[*]}"
+      applied=1
+      if (( ! DRY_RUN )); then read_entries; fi
+    else
+      log "Every boot entry already has: ${EAC_ARGS[*]}"
+    fi
+  fi
+
+  local reboot=0
+  if (( ${#running_missing[@]} )) && (( entries_known && ! entries_bad )); then reboot=1; fi
+
+  if (( JSON )); then
+    local i first=1
+    printf '{"required":%s,' "$(json_str_array "${EAC_ARGS[@]}")"
+    printf '"running_missing":%s,' "$(json_str_array "${running_missing[@]}")"
+    if (( entries_known )); then
+      printf '"kernels":['
+      for i in "${!kernels[@]}"; do
+        if (( ! first )); then printf ','; fi; first=0
+        local miss=()
+        read -r -a miss <<<"${kmiss[i]}"
+        printf '{"kernel":%s,"missing":%s}' "$(json_str "${kernels[i]}")" "$(json_str_array "${miss[@]}")"
+      done
+      printf '],"boot_entries_ok":%s,' "$(json_bool $(( ! entries_bad )))"
+    else
+      printf '"kernels":null,"boot_entries_ok":null,'
+    fi
+    printf '"reboot_required":%s,"applied":%s}\n' "$(json_bool "$reboot")" "$(json_bool "$applied")"
+  else
+    log "EAC kernel arguments: ${EAC_ARGS[*]}"
+    if (( ${#running_missing[@]} )); then
+      info "running kernel: missing ${running_missing[*]}"
+    else
+      info "running kernel: all present"
+    fi
+    if (( entries_known )); then
+      local i
+      for i in "${!kernels[@]}"; do
+        info "${kernels[i]}: ${kmiss[i]:+missing }${kmiss[i]:-ok}"
+      done
+    else
+      info "(run as root to check every boot entry)"
+    fi
+    if (( reboot )); then log "Reboot to use the new kernel arguments."; fi
+    if (( entries_known && entries_bad && ! APPLY )); then log "Fix with: sudo $PROG kargs --apply"; fi
+  fi
+
+  if (( entries_bad )); then return "$EX_SETUP_INCOMPLETE"; fi
+  if (( reboot )); then return "$EX_REBOOT_REQUIRED"; fi
+  if (( ${#running_missing[@]} && ! entries_known )); then return "$EX_SETUP_INCOMPLETE"; fi
   return 0
 }
 
@@ -505,121 +1123,270 @@ cmd_restore() {
     run mokutil --import /etc/pki/akmods/certs/public_key.der
   fi
   run akmods --force
-  run systemctl disable --now "${PROG}-update.timer" 2>/dev/null || true
-  run rm -f "$STATE_DIR/state"
+  run systemctl disable --now "$CHECK_TIMER" "$UPDATE_TIMER" 2>/dev/null || true
+  run rm -f "$STATE_DIR/state" "$STATE_DIR/available.state" "$STATE_DIR/available.json"
   log "Restored. Reboot. Normal kernel and driver updates are back on."
 }
 
 # ---------------------------------------------------------------------------
-# check: EAC v2 readiness report (no root needed for most of it)
+# check: EAC v2 readiness report (no root needed)
 # ---------------------------------------------------------------------------
 CHECK_FAILS=0
 CHECK_WARNS=0
-# shellcheck disable=SC2015  # pass/fail/note always return 0
-cmd_check() {
-  printf '%s\n' "${C_B}EAC Linux v2 readiness$C_0  ($(uname -r))"
+CHECK_IDS=() CHECK_STATUS=() CHECK_MSG=() CHECK_FIX=()
 
+# record <id> <pass|fail|warn> <message> [fix hint]
+record() {
+  CHECK_IDS+=("$1") CHECK_STATUS+=("$2") CHECK_MSG+=("$3") CHECK_FIX+=("${4:-}")
+  case $2 in
+    fail) CHECK_FAILS=$((CHECK_FAILS + 1)) ;;
+    warn) CHECK_WARNS=$((CHECK_WARNS + 1)) ;;
+  esac
+}
+
+run_checks() {
   local sb
-  sb=$(mokutil --sb-state 2>/dev/null || true)
-  [[ $sb == *enabled* ]] && pass "Secure Boot enabled" || fail "Secure Boot not enabled"
+  sb=$(secure_boot_state)
+  case $sb in
+    1) record secure_boot pass "Secure Boot enabled" ;;
+    0) record secure_boot fail "Secure Boot not enabled" "Turn on Secure Boot in your firmware (BIOS/UEFI) settings." ;;
+    *) record secure_boot warn "Secure Boot state unknown (mokutil not available)" "sudo dnf install mokutil" ;;
+  esac
 
   local tpm
   tpm=$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null || true)
-  [[ $tpm == 2 ]] && pass "TPM 2.0 present" || fail "TPM 2.0 not found"
+  if [[ $tpm == 2 ]]; then
+    record tpm pass "TPM 2.0 present"
+  else
+    record tpm fail "TPM 2.0 not found" "Enable TPM 2.0 (AMD fTPM or Intel PTT) in your firmware settings."
+  fi
 
   local iommu=(/sys/class/iommu/*)
-  (( ${#iommu[@]} )) && pass "IOMMU active" || fail "IOMMU not active (enable SVM/IOMMU or VT-d in firmware)"
+  if (( ${#iommu[@]} )); then
+    record iommu pass "IOMMU active"
+  else
+    record iommu fail "IOMMU not active" "Enable SVM/IOMMU (AMD) or VT-d (Intel) in your firmware settings."
+  fi
 
   local lock
   lock=$(cat /sys/kernel/security/lockdown 2>/dev/null || true)
-  [[ $lock == *"[integrity]"* || $lock == *"[confidentiality]"* ]] \
-    && pass "Kernel lockdown: ${lock}" || fail "Kernel lockdown not in integrity mode (${lock:-unavailable})"
+  if [[ $lock == *"[integrity]"* || $lock == *"[confidentiality]"* ]]; then
+    record lockdown pass "Kernel lockdown: ${lock}"
+  else
+    record lockdown fail "Kernel lockdown not in integrity mode (${lock:-unavailable})" "sudo $PROG kargs --apply, then reboot"
+  fi
 
   local kx
   kx=$(cat /proc/sys/kernel/kexec_load_disabled 2>/dev/null || echo "?")
-  [[ $kx == 1 ]] && pass "kexec disabled" || note "kexec_load_disabled=$kx (lockdown usually covers this)"
+  if [[ $kx == 1 ]]; then
+    record kexec pass "kexec disabled"
+  else
+    record kexec warn "kexec_load_disabled=$kx (lockdown usually covers this)" "sudo $PROG kargs --apply, then reboot"
+  fi
 
   local lsm
   lsm=$(cat /sys/kernel/security/lsm 2>/dev/null || true)
-  [[ ,$lsm, == *,bpf,* ]] && pass "BPF LSM active" || fail "BPF LSM not in active list ($lsm)"
+  if [[ ,$lsm, == *,bpf,* ]]; then
+    record bpf_lsm pass "BPF LSM active"
+  else
+    record bpf_lsm fail "BPF LSM not in active list (${lsm:-unavailable})" \
+      "Fedora enables it by default; check for an lsm= kernel argument that leaves out bpf."
+  fi
 
   # Unsigned modules set taint bit 13 (E).
   local taint
   taint=$(cat /proc/sys/kernel/tainted 2>/dev/null || echo 0)
   if (( taint & 8192 )); then
-    fail "an unsigned kernel module has been loaded this boot (taint flag E)"
+    record unsigned_modules fail "an unsigned kernel module has been loaded this boot (taint flag E)" \
+      "Remove the unsigned module's package and reboot."
   else
-    pass "no unsigned modules loaded"
+    record unsigned_modules pass "no unsigned modules loaded"
   fi
 
   # Out-of-tree modules and who signed them.
-  local m signer bad=0
+  local m signer good=() bad=() unknown=()
   for m in /sys/module/*/taint; do
     grep -q O "$m" 2>/dev/null || continue
     m=${m%/taint}; m=${m##*/}
-    signer=$(modinfo -F signer "$m" 2>/dev/null || true)
-    if [[ ${signer,,} == *"${UBLUE_SIGNER_MATCH,,}"* || ${signer,,} == *fedora* ]]; then
-      pass "out-of-tree module $m signed by: $signer"
+    signer=$(module_signer "$m")
+    if [[ -z $signer ]]; then
+      unknown+=("$m")
+    elif [[ ${signer,,} == *"${UBLUE_SIGNER_MATCH,,}"* || ${signer,,} == *"fedora kernel signing"* ]]; then
+      good+=("$m ($signer)")
     else
-      fail "out-of-tree module $m signed by: ${signer:-nobody}"; bad=1
+      bad+=("$m ($signer)")
     fi
   done
-  if (( bad )); then info "      (a module signed with your own MOK is what EAC rejects)"; fi
+  if (( ${#bad[@]} )); then
+    record module_signer fail "out-of-tree modules signed by a key EAC rejects: ${bad[*]}" \
+      "A module signed with your own MOK is what EAC rejects. Switch drivers: sudo $PROG update"
+  elif (( ${#unknown[@]} )); then
+    record module_signer warn "could not read the signer of: ${unknown[*]}"
+  elif (( ${#good[@]} )); then
+    record module_signer pass "out-of-tree modules signed by trusted keys: ${good[*]}"
+  else
+    record module_signer pass "no out-of-tree modules loaded"
+  fi
 
   # Enrolled MOKs: anything not Fedora/Universal Blue is suspicious to EAC.
-  if command -v mokutil >/dev/null; then
-    local subj unknown=0
-    while read -r subj; do
-      [[ -z $subj ]] && continue
-      if [[ ${subj,,} == *fedora* || ${subj,,} == *ublue* || ${subj,,} == *"universal blue"* ]]; then
-        pass "MOK: $subj"
-      else
-        fail "MOK not on Epic's well-known list: $subj"; unknown=1
+  collect_mok_facts
+  if [[ -z $UB_ENROLLED ]]; then
+    record foreign_mok warn "cannot read enrolled MOKs (mokutil or EFI not available)"
+  elif (( ${#FOREIGN_MOKS[@]} )); then
+    record foreign_mok fail "MOK not on Epic's well-known list: $(printf '%s; ' "${FOREIGN_MOKS[@]}")" \
+      "sudo $PROG mok-cleanup, then reboot and choose Delete MOK"
+  else
+    record foreign_mok pass "only Fedora and Universal Blue MOKs are enrolled"
+  fi
+
+  if ! command -v rpm >/dev/null; then
+    record akmod_installed warn "rpm not available; cannot check for akmod-nvidia"
+  elif rpm -q akmod-nvidia >/dev/null 2>&1; then
+    record akmod_installed fail "akmod-nvidia (RPM Fusion) is installed; its locally signed module will fail EAC" \
+      "sudo $PROG update"
+  else
+    record akmod_installed pass "akmod-nvidia (RPM Fusion) not installed"
+  fi
+
+  local miss=()
+  mapfile -t miss < <(missing_args "$(read_cmdline)")
+  if (( ${#miss[@]} )); then
+    record kargs fail "EAC kernel arguments missing from the running kernel: ${miss[*]}" \
+      "sudo $PROG kargs --apply, then reboot"
+  else
+    record kargs pass "EAC kernel arguments present: ${EAC_ARGS[*]}"
+  fi
+}
+
+cmd_check() {
+  run_checks
+  local overall=pass
+  if (( CHECK_FAILS )); then overall=fail; elif (( CHECK_WARNS )); then overall=warn; fi
+
+  if (( JSON )); then
+    local i first=1
+    printf '{"version":%s,"kernel":%s,"overall":%s,"fails":%d,"warns":%d,"checks":[' \
+      "$(json_str "$PROG_VERSION")" "$(json_str "$(uname -r)")" "$(json_str "$overall")" "$CHECK_FAILS" "$CHECK_WARNS"
+    for i in "${!CHECK_IDS[@]}"; do
+      if (( ! first )); then printf ','; fi; first=0
+      printf '{"id":%s,"status":%s,"message":%s,"fix_hint":%s}' \
+        "$(json_str "${CHECK_IDS[i]}")" "$(json_str "${CHECK_STATUS[i]}")" \
+        "$(json_str "${CHECK_MSG[i]}")" "$(json_opt "${CHECK_FIX[i]}")"
+    done
+    printf ']}\n'
+  else
+    printf '%s\n' "${C_B}EAC Linux v2 readiness$C_0  ($(uname -r))"
+    local i
+    for i in "${!CHECK_IDS[@]}"; do
+      case ${CHECK_STATUS[i]} in
+        pass) printf '  %s %s\n' "${C_G}PASS${C_0}" "${CHECK_MSG[i]}" ;;
+        fail) printf '  %s %s\n' "${C_R}FAIL${C_0}" "${CHECK_MSG[i]}" ;;
+        warn) printf '  %s %s\n' "${C_Y}WARN${C_0}" "${CHECK_MSG[i]}" ;;
+      esac
+      if [[ ${CHECK_STATUS[i]} != pass && -n ${CHECK_FIX[i]} ]]; then
+        printf '       fix: %s\n' "${CHECK_FIX[i]}"
       fi
-    done < <(mokutil --list-enrolled 2>/dev/null | sed -n 's/^ *Subject: *//p')
-    if (( unknown )); then info "      remove it with: sudo mokutil --export; sudo mokutil --delete MOK-000N.der"; fi
+    done
+    echo
+    if (( CHECK_FAILS )); then
+      printf '%s\n' "${C_R}$CHECK_FAILS problem(s)$C_0, $CHECK_WARNS warning(s). EAC v2 games will likely refuse to start."
+    else
+      printf '%s\n' "${C_G}All checks passed$C_0 ($CHECK_WARNS warning(s))."
+    fi
   fi
-
-  if rpm -q akmod-nvidia >/dev/null 2>&1; then
-    fail "akmod-nvidia (RPM Fusion) is installed; its locally signed module will fail EAC"
-  fi
-
-  echo
-  if (( CHECK_FAILS )); then
-    printf '%s\n' "${C_R}$CHECK_FAILS problem(s)$C_0, $CHECK_WARNS warning(s). EAC v2 games will likely refuse to start."
-    return 1
-  fi
-  printf '%s\n' "${C_G}All checks passed$C_0 ($CHECK_WARNS warning(s))."
+  if (( CHECK_FAILS )); then return "$EX_SETUP_INCOMPLETE"; fi
+  return 0
 }
 
 # ---------------------------------------------------------------------------
 # status
 # ---------------------------------------------------------------------------
+unit_state() {
+  local s
+  s=$(systemctl is-enabled "$1" 2>/dev/null) || true
+  if [[ -z $s || $s == not-found ]]; then s="not installed"; fi
+  printf '%s\n' "$s"
+}
+
 cmd_status() {
   load_state
-  local running drv timer
+  installed_kmod_info
+  collect_mok_facts
+  local running drv signer check_timer auto_timer hold=0 reboot=0 kmismatch=0 libmismatch=0 sb akmod=0 fol=0
   running=$(uname -r)
-  drv=$(cat /sys/module/nvidia/version 2>/dev/null || echo "not loaded")
-  timer=$(systemctl is-enabled "${PROG}-update.timer" 2>/dev/null || true)
-  [[ -z $timer || $timer == not-found ]] && timer="not installed"
-  printf '%-22s %s\n' "$PROG" "$PROG_VERSION"
-  printf '%-22s %s\n' "Running kernel" "$running"
-  printf '%-22s %s\n' "Loaded NVIDIA module" "$drv"
-  printf '%-22s %s\n' "Module signer" "$(modinfo -F signer nvidia 2>/dev/null || echo '?')"
-  printf '%-22s %s\n' "Managed kernel" "${KVER_OLD:-none yet}"
-  printf '%-22s %s\n' "Managed driver" "${DRIVER_VER_OLD:-none yet}"
-  printf '%-22s %s\n' "Image digest" "${IMG_DIGEST_OLD:-none yet}"
-  printf '%-22s %s\n' "Last update" "${UPDATED_OLD:-never}"
-  printf '%-22s %s\n' "Daily timer" "$timer"
-  printf '%-22s %s\n' "Update hold in dnf" "$(excludes_installed && echo yes || echo no)"
-  if [[ -e $REBOOT_FLAG ]]; then
-    printf '%s\n' "${C_Y}Reboot required$C_0 to finish the last update."
-  elif [[ -n $KVER_OLD && $running != "$KVER_OLD" ]]; then
-    printf '%s\n' "${C_Y}Running kernel differs from the managed kernel$C_0; reboot or check GRUB default."
+  drv=$(cat /sys/module/nvidia/version 2>/dev/null || true)
+  signer=""
+  if [[ -n $drv ]]; then signer=$(module_signer nvidia); fi
+  check_timer=$(unit_state "$CHECK_TIMER")
+  auto_timer=$(unit_state "$UPDATE_TIMER")
+  if excludes_installed; then hold=1; fi
+  if [[ -e $REBOOT_FLAG ]]; then reboot=1; fi
+  if [[ -n $KVER_OLD && $running != "$KVER_OLD" ]]; then kmismatch=1; fi
+  if command -v nvidia-smi >/dev/null && ! nvidia-smi >/dev/null 2>&1; then libmismatch=1; fi
+  sb=$(secure_boot_state)
+  if command -v rpm >/dev/null && rpm -q akmod-nvidia >/dev/null 2>&1; then akmod=1; fi
+  if fortnite_on_linux_present; then fol=1; fi
+  local akmods_mok=""
+  if [[ -n $UB_ENROLLED ]]; then akmods_mok=$(( ${#FOREIGN_MOKS[@]} > 0 )); fi
+
+  if (( JSON )); then
+    printf '{'
+    printf '"version":%s,' "$(json_str "$PROG_VERSION")"
+    printf '"root":%s,' "$(json_bool "$(is_root && echo 1 || echo 0)")"
+    printf '"fedora_release":%s,' "$(json_opt "$(fedora_release)")"
+    printf '"image":%s,' "$(json_str "$(image_ref)")"
+    printf '"running_kernel":%s,' "$(json_str "$running")"
+    printf '"loaded_driver":%s,' "$(json_opt "$drv")"
+    printf '"module_signer":%s,' "$(json_opt "$signer")"
+    printf '"installed_kmod":{"driver":%s,"kernel":%s,"signer":%s},' \
+      "$(json_opt "$INST_DRIVER")" "$(json_opt "$INST_KERNEL")" "$(json_opt "$INST_SIGNER")"
+    printf '"managed_kernel":%s,' "$(json_opt "$KVER_OLD")"
+    printf '"managed_driver":%s,' "$(json_opt "$DRIVER_VER_OLD")"
+    printf '"image_digest":%s,' "$(json_opt "$IMG_DIGEST_OLD")"
+    printf '"last_update":%s,' "$(json_opt "$UPDATED_OLD")"
+    printf '"reboot_required":%s,' "$(json_bool "$reboot")"
+    printf '"kernel_mismatch":%s,' "$(json_bool "$kmismatch")"
+    printf '"driver_library_mismatch":%s,' "$(json_bool "$libmismatch")"
+    printf '"check_timer":%s,' "$(json_str "$check_timer")"
+    printf '"auto_update_timer":%s,' "$(json_str "$auto_timer")"
+    printf '"update_hold":%s,' "$(json_bool "$hold")"
+    printf '"secure_boot":%s,' "$(json_bool "$sb")"
+    printf '"ublue_key_enrolled":%s,' "$(json_bool "$UB_ENROLLED")"
+    printf '"ublue_key_pending":%s,' "$(json_bool "$UB_PENDING")"
+    printf '"akmods_mok_enrolled":%s,' "$(json_bool "$akmods_mok")"
+    printf '"foreign_moks":%s,' "$(json_str_array "${FOREIGN_MOKS[@]}")"
+    printf '"mok_delete_pending":%s,' "$(json_bool "$MOK_DELETE_PENDING")"
+    printf '"akmod_installed":%s,' "$(json_bool "$akmod")"
+    printf '"fortnite_on_linux":%s' "$(json_bool "$fol")"
+    printf '}\n'
+  else
+    yesno() { case ${1:-} in 1) echo yes ;; 0) echo no ;; *) echo unknown ;; esac; }
+    printf '%-24s %s\n' "$PROG" "$PROG_VERSION"
+    printf '%-24s %s\n' "Running kernel" "$running"
+    printf '%-24s %s\n' "Loaded NVIDIA module" "${drv:-not loaded}"
+    printf '%-24s %s\n' "Module signer" "${signer:-?}"
+    printf '%-24s %s\n' "Installed kmod-nvidia" "${INST_DRIVER:-none}${INST_KERNEL:+ for $INST_KERNEL}"
+    printf '%-24s %s\n' "Managed kernel" "${KVER_OLD:-none yet}"
+    printf '%-24s %s\n' "Managed driver" "${DRIVER_VER_OLD:-none yet}"
+    printf '%-24s %s\n' "Image digest" "${IMG_DIGEST_OLD:-none yet}"
+    printf '%-24s %s\n' "Last update" "${UPDATED_OLD:-never}"
+    printf '%-24s %s\n' "Daily update check" "$check_timer"
+    printf '%-24s %s\n' "Automatic install" "$auto_timer"
+    printf '%-24s %s\n' "Update hold in dnf" "$(yesno "$hold")"
+    printf '%-24s %s\n' "Secure Boot" "$(yesno "$sb")"
+    printf '%-24s %s\n' "Universal Blue key" "$(if [[ $UB_ENROLLED == 1 ]]; then echo enrolled; elif [[ $UB_PENDING == 1 ]]; then echo "queued (reboot to enroll)"; else yesno "$UB_ENROLLED" | sed 's/^no$/not enrolled/'; fi)"
+    printf '%-24s %s\n' "Other MOKs (EAC rejects)" "${#FOREIGN_MOKS[@]}"
+    if (( reboot )); then
+      printf '%s\n' "${C_Y}Reboot required$C_0 to finish the last update."
+    elif (( kmismatch )); then
+      printf '%s\n' "${C_Y}Running kernel differs from the managed kernel$C_0; reboot or check GRUB default."
+    fi
+    if (( libmismatch )); then
+      printf '%s\n' "${C_Y}nvidia-smi fails$C_0 (driver/library mismatch until reboot is normal after an update)."
+    fi
   fi
-  if command -v nvidia-smi >/dev/null && ! nvidia-smi >/dev/null 2>&1; then
-    printf '%s\n' "${C_Y}nvidia-smi fails$C_0 (driver/library mismatch until reboot is normal after an update)."
-  fi
+  if (( reboot )); then return "$EX_REBOOT_REQUIRED"; fi
+  return 0
 }
 
 # Confirms Discover/PackageKit honours the hold, the open question with
@@ -636,9 +1403,9 @@ cmd_doctor() {
 cmd_timer() {
   need_root timer
   case ${1:-} in
-    on)  run systemctl enable --now "${PROG}-update.timer"; systemctl list-timers "${PROG}-update.timer" --no-pager ;;
-    off) run systemctl disable --now "${PROG}-update.timer" ;;
-    *)   die "usage: $PROG timer on|off" ;;
+    on)  run systemctl enable --now "$CHECK_TIMER"; systemctl list-timers "$CHECK_TIMER" --no-pager ;;
+    off) run systemctl disable --now "$CHECK_TIMER" ;;
+    *)   usage_die "usage: $PROG timer on|off" ;;
   esac
 }
 
@@ -654,18 +1421,35 @@ Commands:
   setup            First run: fetch + verify the Universal Blue key and queue it for enrollment;
                    takes over from fortnite-on-linux if that was used before
   update           Install the latest signed driver and its matching Fedora kernel
+  check-update     See whether a newer signed driver is available; writes
+                   $STATE_DIR/available.json and never installs anything
+  kargs            Report the EAC kernel arguments on each boot entry (--apply adds them)
+  mok-cleanup      Queue removal of enrolled MOKs that EAC rejects (e.g. the akmods key)
   restore          Go back to RPM Fusion's akmods driver
-  timer on|off     Daily automatic updates (off by default)
+  timer on|off     Daily update check (check-update only; never installs)
   doctor           Check that dnf AND Discover respect the kernel/driver hold
   version
 
 Options:
   -n, --dry-run          Show and resolve what would happen; change nothing
   -y, --yes              Don't ask for confirmation
-      --auto             Unattended mode used by the timer (never switches drivers)
+      --json             Machine-readable output (status, check, check-update, kargs, mok-cleanup)
+      --progress         Print "@@PROGRESS <step> <total> <message>" lines (update)
+      --password-stdin   Read the one-time MOK password from stdin (setup, mok-cleanup;
+                         mok-cleanup also needs --yes)
+      --apply            Add missing kernel arguments to every boot entry (kargs)
+      --auto             Unattended mode for the optional auto-install timer (never switches drivers)
       --allow-downgrade  Install the image kernel even if a newer one is installed
 
-Settings live in $CONF_FILE (e.g. VERIFY_IMAGE=require, NOTIFY=0).
+Exit codes:
+  0   ok
+  1   error
+  2   usage error
+  10  update available (check-update)
+  20  reboot required (update, setup, mok-cleanup, kargs, status)
+  30  setup incomplete (check, kargs, mok-cleanup --json)
+
+Settings live in $CONF_FILE (e.g. VERIFY_IMAGE=require, NOTIFY=0, EAC_ARGS=(...)).
 EOF
 }
 
@@ -679,23 +1463,50 @@ main() {
       -y|--yes) ASSUME_YES=1 ;;
       --auto) AUTO=1 ;;
       --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
+      --json) JSON=1 ;;
+      --progress) PROGRESS=1 ;;
+      --password-stdin) PASSWORD_STDIN=1 ;;
+      --apply) APPLY=1 ;;
       -h|--help) usage; exit 0 ;;
+      -*) usage_die "unknown option: $1" ;;
       *) args+=("$1") ;;
     esac
     shift
   done
+  set_colors
+
   case $cmd in
-    check)   cmd_check ;;
-    status)  cmd_status ;;
-    setup)   cmd_setup ;;
-    update)  cmd_update ;;
-    restore) cmd_restore ;;
-    timer)   cmd_timer "${args[@]:-}" ;;
-    doctor)  cmd_doctor ;;
+    status|check|check-update|kargs|mok-cleanup) ;;
+    *) (( ! JSON )) || usage_die "--json is not supported by '$cmd'" ;;
+  esac
+  case $cmd in
+    setup|mok-cleanup) ;;
+    *) (( ! PASSWORD_STDIN )) || usage_die "--password-stdin is not supported by '$cmd'" ;;
+  esac
+  if (( APPLY )) && [[ $cmd != kargs ]]; then usage_die "--apply is only for 'kargs'"; fi
+  if (( PROGRESS )) && [[ $cmd != update ]]; then usage_die "--progress is only for 'update'"; fi
+  if [[ $cmd == mok-cleanup ]] && (( PASSWORD_STDIN && ! ASSUME_YES && ! JSON )); then
+    usage_die "mok-cleanup --password-stdin also needs --yes (stdin is used for the password)"
+  fi
+
+  case $cmd in
+    check)        cmd_check ;;
+    status)       cmd_status ;;
+    setup)        cmd_setup ;;
+    update)       cmd_update ;;
+    check-update) cmd_check_update ;;
+    kargs)        cmd_kargs ;;
+    mok-cleanup)  cmd_mok_cleanup ;;
+    restore)      cmd_restore ;;
+    timer)        cmd_timer "${args[@]:-}" ;;
+    doctor)       cmd_doctor ;;
     version|--version) echo "$PROG $PROG_VERSION" ;;
     ""|help|-h|--help) usage ;;
-    *) usage >&2; exit 2 ;;
+    *) usage >&2; exit "$EX_USAGE" ;;
   esac
 }
 
-main "$@"
+# Run unless sourced (the offline tests source this file).
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi
