@@ -1,7 +1,7 @@
 """CrowOfTheNorth's NV Guardian icon, in every size that ships (no Qt here).
 
-``assets/nv-guardian-blue-<size>.png`` are the shipped sizes. The master
-``assets/nv-guardian-blue-source.png`` (1254 px) is kept in the repo only as
+``assets/nv-guardian-<size>.png`` are the shipped sizes. The master
+``assets/nv-guardian-source.png`` (1254 px) is kept in the repo only as
 the source file; nothing loads it and it is not packaged.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 from importlib.resources import as_file, files
 
 ICON_SIZES = (16, 22, 24, 32, 48, 64, 128, 256, 512)
-ICON_NAME = "nv-guardian-blue"
+ICON_NAME = "nv-guardian"
 SOURCE_ICON = f"{ICON_NAME}-source.png"
 
 

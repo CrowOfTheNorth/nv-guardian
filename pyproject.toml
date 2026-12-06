@@ -22,7 +22,7 @@ version = { attr = "nvidia_guardian.__version__" }
 include = ["nvidia_guardian*"]
 
 [tool.setuptools.package-data]
-nvidia_guardian = ["assets/nv-guardian-blue-[0-9]*.png", "assets/mok/*.svg"]  # not the -source.png master
+nvidia_guardian = ["assets/nv-guardian-[0-9]*.png", "assets/mok/*.svg"]  # not the -source.png master
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

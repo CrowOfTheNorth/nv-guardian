@@ -1,13 +1,15 @@
-"""The setup assistant (Phase 3): one dialog that always shows the first step
-this computer still needs, worked out from real state.
+"""The setup assistant (Phase 3): the main window's Setup page, which always
+shows the first step this computer still needs, worked out from real state.
 
 Deviation from the plan's ``QWizard``: steps here aren't a fixed sequence
 the user clicks through. After every action (and on every open) the
 assistant reloads ``status/check/kargs --json`` and the GPU probe, and
 ``setup_stage.derive_stage`` picks the page. So it resumes by itself after a
 reboot, never repeats a finished step, and "Back" never leads to a page that
-no longer applies. A plain ``QDialog`` with one page at a time fits that
-better than ``QWizard``'s linear history.
+no longer applies. Showing one step at a time inside the page fits that
+better than ``QWizard``'s linear history. Each step replaces the previous
+one inside the Setup page; "Show these steps on my phone" swaps the
+pictures for the phone view in place.
 
 Helper actions go through the controller (one action at a time, same
 runner as updates). Passwords go to the helper's stdin only: never logged,
@@ -27,7 +29,6 @@ from PySide6.QtGui import QFont
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
     QCheckBox,
-    QDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -60,6 +61,7 @@ from nvidia_guardian.setup_stage import (
     StageResult,
     derive_stage,
 )
+from nvidia_guardian.ui.main_window import PAGE_HOME, PAGE_SETUP, title_font
 from nvidia_guardian.ui.progress import ProgressPanel
 from nvidia_guardian.ui.qr import qr_pixmap
 
@@ -69,7 +71,6 @@ PAGE_LOADING = "loading"
 PAGE_INTRO = "intro"
 
 PASSWORD_MIN, PASSWORD_MAX = 8, 256
-WINDOW_WIDTH = 560
 
 # ---- texts -------------------------------------------------------------------
 
@@ -227,13 +228,6 @@ def password_problem(first: str, second: str) -> str | None:
     return None
 
 
-def _title_font(widget: QWidget) -> QFont:
-    font = QFont(widget.font())
-    font.setPointSizeF(font.pointSizeF() * 1.4)
-    font.setBold(True)
-    return font
-
-
 class Page(QWidget):
     """One screen: title, text, extra widgets, and a row of buttons."""
 
@@ -245,7 +239,7 @@ class Page(QWidget):
         self.layout_.setSpacing(10)
         self.title_label = QLabel(title)
         self.title_label.setWordWrap(True)
-        self.title_label.setFont(_title_font(self.title_label))
+        self.title_label.setFont(title_font(self.title_label))
         self.layout_.addWidget(self.title_label)
         self.text_label = self.add_text(text) if text else None
         self.buttons: dict[str, QPushButton] = {}
@@ -276,7 +270,6 @@ class Page(QWidget):
         return b
 
     def finish_layout(self) -> None:
-        self.layout_.addStretch()
         self.layout_.addLayout(self._button_row)
 
     def set_enabled_buttons(self, enabled: bool) -> None:
@@ -292,13 +285,11 @@ class SetupAssistant(QObject):
     completed = Signal()      # setup confirmed (final screen + helper succeeded)
     page_changed = Signal(str)
 
-    def __init__(self, controller, loader, parent: QWidget | None = None, label: str = "") -> None:
+    def __init__(self, controller, loader, host=None, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._controller = controller
         self._loader = loader
-        self._parent = parent
-        self._label = label
-        self.window: QDialog | None = None
+        self._host = host
         self.page: Page | None = None
         self.facts: SetupFacts | None = None
         self.result: StageResult | None = None
@@ -315,7 +306,11 @@ class SetupAssistant(QObject):
         self.timer_box: QCheckBox | None = None
         self.guide_image: QSvgWidget | None = None
         self.guide_caption: QLabel | None = None
-        self.phone_dialog: QDialog | None = None
+        self.phone_panel: QWidget | None = None
+        self._guide_box: QWidget | None = None
+        self._build()
+        if host is not None:
+            host.add_page(PAGE_SETUP, self.widget)
         loader.loaded.connect(self._on_facts)
         runner = controller.runner
         runner.output.connect(self._on_output)
@@ -325,7 +320,15 @@ class SetupAssistant(QObject):
     # ---- public ---------------------------------------------------------------
 
     def is_visible(self) -> bool:
-        return self.window is not None and self.window.isVisible()
+        if self._host is not None:
+            return self._host.is_showing(PAGE_SETUP)
+        return self.widget.isVisible()
+
+    def present(self) -> None:
+        if self._host is not None:
+            self._host.show_page(PAGE_SETUP)
+        else:
+            self.widget.show()
 
     @property
     def page_name(self) -> str | None:
@@ -334,10 +337,7 @@ class SetupAssistant(QObject):
     def open(self) -> None:
         """Show the assistant and work out the current step."""
         self._startup = False
-        self._ensure_window()
-        self.window.show()
-        self.window.raise_()
-        self.window.activateWindow()
+        self.present()
         if self._action is None:
             self.recheck()
 
@@ -362,7 +362,6 @@ class SetupAssistant(QObject):
         self.output_view.setVisible(visible)
         self.details_button.setChecked(visible)
         self.details_button.setText("Hide details" if visible else "Show details")
-        self._fit()
 
     def status_text(self) -> str:
         return self.status_label.text() if self.status_label is not None and \
@@ -381,11 +380,9 @@ class SetupAssistant(QObject):
         if self._startup:
             self._startup = False
             if self.result.stage == STAGE_DONE:
+                self._show(self._page_for(self.result))
                 return
-            self._ensure_window()
-            self.window.show()
-        if self.window is None:
-            return
+            self.present()
         if self.result.needs_intro and not self._intro_ok:
             self._show(self._intro_page())
         else:
@@ -435,7 +432,7 @@ class SetupAssistant(QObject):
         p = Page(name, title, text)
         for line in lines:
             p.add_text(f"•  {line}")
-        p.add_button("close", "Close", self._close)
+        p.add_button("close", "Back to Home", self._close)
         if recheck:
             p.add_button("recheck", "Check again", self.recheck, default=True)
         p.finish_layout()
@@ -455,7 +452,7 @@ class SetupAssistant(QObject):
         for problem, fix in zip(r.problems, r.fixes):
             p.add_text(problem, bold=True)
             p.add_text(fix)
-        p.add_button("close", "Close", self._close)
+        p.add_button("close", "Back to Home", self._close)
         p.add_button("recheck", "Check again", self.recheck, default=True)
         p.finish_layout()
         return p
@@ -499,15 +496,18 @@ class SetupAssistant(QObject):
         p = Page(name, GUIDE_TITLE[kind], GUIDE_TEXT)
         self._guide_kind = kind
         self._guide_step = 0
+        self._guide_box = QWidget()
+        gl = QVBoxLayout(self._guide_box)
+        gl.setContentsMargins(0, 0, 0, 0)
         self.guide_image = QSvgWidget()
         self.guide_image.setFixedSize(480, 270)
-        p.layout_.addWidget(self.guide_image, alignment=Qt.AlignmentFlag.AlignHCenter)
+        gl.addWidget(self.guide_image, alignment=Qt.AlignmentFlag.AlignLeft)
         self.guide_caption = QLabel()
         self.guide_caption.setWordWrap(True)
         f = QFont(self.guide_caption.font())
         f.setBold(True)
         self.guide_caption.setFont(f)
-        p.add_widget(self.guide_caption)
+        gl.addWidget(self.guide_caption)
         nav_widget = QWidget()
         nav = QHBoxLayout(nav_widget)
         nav.setContentsMargins(0, 0, 0, 0)
@@ -517,10 +517,13 @@ class SetupAssistant(QObject):
         nav.addWidget(self.guide_prev)
         nav.addStretch()
         nav.addWidget(self.guide_next)
-        p.add_widget(nav_widget)
+        gl.addWidget(nav_widget)
+        p.add_widget(self._guide_box)
+        self.phone_panel = None
         p.add_text(GUIDE_MISSED_NOTE)
         p.add_text(REBOOT_NOTE)
-        p.add_button("phone", "Show these steps on my phone", lambda: self.show_phone_steps(kind))
+        p.add_button("phone", "Show these steps on my phone",
+                     lambda: self.toggle_phone_steps(kind))
         p.add_button("later", "Later", self._close)
         p.add_button("reboot", "Reboot now", self._reboot, default=True)
         p.finish_layout()
@@ -580,7 +583,7 @@ class SetupAssistant(QObject):
 
     def _done_page(self, r: StageResult) -> Page:
         p = Page(STAGE_DONE, DONE_TITLE, DONE_TEXT)
-        p.add_button("close", "Close", self._close, default=True)
+        p.add_button("close", "Back to Home", self._close, default=True)
         p.finish_layout()
         return p
 
@@ -647,7 +650,6 @@ class SetupAssistant(QObject):
     def _on_progress(self, p) -> None:
         if self._action is not None and self.progress is not None:
             self.progress.on_progress(p)
-            self._fit()
 
     def _on_finished(self, action: str, code: int) -> None:
         if action != self._action:
@@ -689,51 +691,62 @@ class SetupAssistant(QObject):
         self._close()
         self.completed.emit()
 
-    # ---- phone ----------------------------------------------------------------------
+    # ---- phone -----------------------------------------------------------------------
 
-    def show_phone_steps(self, kind: str) -> QDialog:
-        d = QDialog(self.window)
-        d.setWindowTitle(f"Blue screen steps — {APP_NAME}")
-        layout = QVBoxLayout(d)
+    def toggle_phone_steps(self, kind: str) -> None:
+        if self.phone_panel is not None and not self.phone_panel.isHidden():
+            self._hide_phone_steps()
+        else:
+            self.show_phone_steps(kind)
+
+    def show_phone_steps(self, kind: str) -> QWidget:
+        """Replace the pictures with a QR code (or large text) for a phone."""
+        if self.phone_panel is not None:
+            self.phone_panel.setParent(None)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
         text = phone_text(kind)
         pix = qr_pixmap(text)
         if pix is not None:
+            layout.addWidget(QLabel("Scan this with your phone's camera:"))
             img = QLabel()
             img.setPixmap(pix)
-            img.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            layout.addWidget(QLabel("Scan this with your phone's camera:"))
-            layout.addWidget(img)
+            layout.addWidget(img, alignment=Qt.AlignmentFlag.AlignLeft)
         else:
             layout.addWidget(QLabel("Take a photo of these steps with your phone:"))
             big = QLabel(text)
             big.setWordWrap(True)
             big.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             f = QFont(big.font())
-            f.setPointSizeF(f.pointSizeF() * 1.4)
+            f.setPointSizeF(f.pointSizeF() * 1.3)
             big.setFont(f)
             layout.addWidget(big)
-        close = QPushButton("Close")
-        close.clicked.connect(d.accept)
-        layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
-        d.setProperty("has_qr", pix is not None)
-        if self.phone_dialog is not None:
-            self.phone_dialog.setParent(None)
-        self.phone_dialog = d
-        d.show()
-        return d
+        panel.setProperty("has_qr", pix is not None)
+        self.phone_panel = panel
+        if self.page is not None and self._guide_box is not None:
+            index = self.page.layout_.indexOf(self._guide_box)
+            self.page.layout_.insertWidget(index + 1, panel)
+            panel.show()  # added to a visible page: Qt won't show it by itself
+            self._guide_box.setVisible(False)
+            self.page.buttons["phone"].setText("Back to the pictures")
+        return panel
 
-    # ---- window -----------------------------------------------------------------------
+    def _hide_phone_steps(self) -> None:
+        if self.phone_panel is not None:
+            self.phone_panel.setVisible(False)
+        if self._guide_box is not None:
+            self._guide_box.setVisible(True)
+        if self.page is not None and "phone" in self.page.buttons:
+            self.page.buttons["phone"].setText("Show these steps on my phone")
 
-    def _ensure_window(self) -> None:
-        if self.window is not None:
-            return
-        self.window = QDialog(self._parent)
-        self.window.setModal(False)
-        title = f"Setup — {APP_NAME}" + (f" [{self._label}]" if self._label else "")
-        self.window.setWindowTitle(title)
-        self.window.setFixedWidth(WINDOW_WIDTH)
-        outer = QVBoxLayout(self.window)
-        outer.setSpacing(10)
+    # ---- page area ---------------------------------------------------------------------
+
+    def _build(self) -> None:
+        self.widget = QWidget()
+        outer = QVBoxLayout(self.widget)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(12)
         self._page_holder = QVBoxLayout()
         outer.addLayout(self._page_holder)
         self.status_label = QLabel()
@@ -750,12 +763,11 @@ class SetupAssistant(QObject):
         outer.addWidget(self.details_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.output_view = QPlainTextEdit()
         self.output_view.setReadOnly(True)
-        self.output_view.setMinimumHeight(140)
+        self.output_view.setFixedHeight(200)
         outer.addWidget(self.output_view)
         self.set_details_visible(False)
 
     def _show(self, page: Page) -> None:
-        self._ensure_window()
         if self.page is not None:
             self._page_holder.removeWidget(self.page)
             self.page.hide()
@@ -764,11 +776,13 @@ class SetupAssistant(QObject):
             self.progress = None
         if page.name not in (STAGE_ENROLL, STAGE_REMOVE_KEY):
             self.password_fields = None
+        if page.name not in (STAGE_ENROLL_REBOOT, STAGE_REMOVE_REBOOT):
+            self._guide_box = None
+            self.phone_panel = None
         self.page = page
         self._page_holder.addWidget(page)
-        page.show()  # now, not on the next event loop pass: _fit() needs its size
+        page.show()
         self._set_status("")
-        self._fit()
         self.page_changed.emit(page.name)
 
     def _set_status(self, text: str) -> None:
@@ -776,24 +790,14 @@ class SetupAssistant(QObject):
             return
         self.status_label.setText(text)
         self.status_label.setVisible(bool(text))
-        self._fit()
 
     def _log(self, line: str) -> None:
-        self._ensure_window()
         if line:
             self.output_view.appendPlainText(line)
 
-    def _fit(self) -> None:
-        # Size to the content at a fixed width: word-wrapped labels need
-        # height-for-width, which adjustSize() alone gets wrong.
-        if self.window is None:
-            return
-        layout = self.window.layout()
-        layout.activate()
-        h = layout.heightForWidth(WINDOW_WIDTH) if layout.hasHeightForWidth() else \
-            layout.sizeHint().height()
-        self.window.setFixedHeight(max(h, layout.minimumSize().height()))
-
     def _close(self) -> None:
-        if self.window is not None:
-            self.window.close()
+        """Leave the assistant (Later / Not now / Back to Home)."""
+        if self._host is not None:
+            self._host.show_page(PAGE_HOME)
+        else:
+            self.widget.hide()

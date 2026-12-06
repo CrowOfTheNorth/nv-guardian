@@ -6,8 +6,8 @@ Changes from the archive:
 - "Check for updates now" really checks (helper ``check-update``), replacing
   the archive's item that only replayed the last notification.
 - One icon per state (see ``resources.state_icon``).
-- Left-click opens the update window when an update is pending (KDE may not
-  forward notification clicks), otherwise the main window.
+- Left-click opens the Driver update page when an update is pending (KDE may not
+  forward notification clicks), otherwise the Home page.
 """
 
 from __future__ import annotations

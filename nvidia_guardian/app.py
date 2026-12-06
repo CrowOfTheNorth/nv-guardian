@@ -63,10 +63,9 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     from nvidia_guardian.controller import AppController
     from nvidia_guardian.ui.notifications import NotificationManager
     from nvidia_guardian.icons import best_icon_file
+    from nvidia_guardian.ui.main_window import MainWindow
     from nvidia_guardian.ui.resources import app_icon, clear_cache
-    from nvidia_guardian.ui.status_window import StatusWindow
     from nvidia_guardian.ui.tray import TrayIcon
-    from nvidia_guardian.ui.update_window import UpdateWindow
 
     args = args or parse_args([])
     backend = make_backend(args.fake_backend, args.backend, args.helper)
@@ -81,8 +80,7 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     app.setDesktopFileName(APP_ID)
     app.setWindowIcon(app_icon())
 
-    status_window = StatusWindow(label=label)
-    update_window = UpdateWindow(label=label)
+    main = MainWindow(label=label)  # the one window; every page lives in it
     tray = TrayIcon(label=label)
     notifications = NotificationManager(icon_name=best_icon_file(128))
     files = {}
@@ -91,32 +89,20 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
         # working copy, so a walkthrough never changes the real ones.
         files = {"settings_file": backend.directory / "settings.json",
                  "autostart_file": backend.directory / "autostart.desktop"}
-    controller = AppController(backend, tray, notifications, update_window, status_window,
-                               **files)
-
-    def show_main() -> None:
-        status_window.show()
-        status_window.raise_()
-        status_window.activateWindow()
-
-    def on_detected(info) -> None:
-        if info is not None:
-            controller.gpu = info.gpu_model
+    controller = AppController(backend, tray, notifications, main, **files)
 
     def quit_app() -> None:
         if controller.can_quit():
             controller.stop()
             app.quit()
 
-    tray.open_main_requested.connect(show_main)
     tray.quit_requested.connect(quit_app)
     controller.message.connect(tray.show_message)
     app.aboutToQuit.connect(controller.stop)
-    status_window.detected.connect(on_detected)
 
     controller.start()
-    status_window.refresh()
-    controller.check_setup_on_startup()  # opens the setup assistant unless setup is done
+    main.home.refresh()
+    controller.check_setup_on_startup()  # opens the Setup page unless setup is done
 
     if TrayIcon.is_available():
         app.setQuitOnLastWindowClosed(False)
@@ -124,7 +110,7 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     else:
         # No tray (e.g. some sessions): run as a normal window instead.
         log.warning("no system tray available; showing the main window instead")
-        show_main()
+        controller.open_home()
 
     code = app.exec()
     clear_cache()

@@ -1,10 +1,12 @@
-"""Update window (moved from ``QtUpdateWindow`` in the archived ``dev/visual_test.py``).
+"""Driver update page of the main window (from ``QtUpdateWindow`` in the
+archived ``dev/visual_test.py``).
 
-Looks like an ordinary dialog, sized to its content: a "620.85.02 → 625.12.04"
-header with the exact driver and kernel builds right under it (always
-visible; CrowOfTheNorth wants them here, unlike the popup and tray, which use plain
-words), a short "What happens" paragraph, a release-notes link and the
-buttons. The helper's log is under "Show details".
+A "620.85.02 → 625.12.04" header with the exact driver and kernel builds
+right under it (always visible; CrowOfTheNorth wants them here, unlike the popup and
+tray, which use plain words), a short "What happens" paragraph, a
+release-notes link and the choices: Skip this version · Remind me in … ·
+Update now (the popup's "Details" lands here). The helper's log is under
+"Show details". With no update, the page says so and offers a check.
 
 Everything shown comes from real data:
 - Versions come from ``available.json`` / ``status --json``.
@@ -28,7 +30,7 @@ from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QFont, QPalette
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
-    QDialog,
+    QComboBox,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
@@ -40,11 +42,11 @@ from PySide6.QtWidgets import (
 
 from nvidia_guardian.backend import Progress
 from nvidia_guardian.constants import (
-    APP_NAME,
     EXIT_REBOOT_REQUIRED,
     HELD_WARNING_DAYS,
     PKEXEC_CANCELLED_EXITS,
     RELEASES_API,
+    SNOOZE_CHOICES_DAYS,
     SUCCESS_EXITS,
 )
 from nvidia_guardian.models import AvailableInfo, StatusInfo
@@ -53,6 +55,8 @@ from nvidia_guardian.snapshot import (
     driver_changes,
     includes_system_update,
 )
+from nvidia_guardian.ui.main_window import PAGE_UPDATE, bold_font, title_font
+from nvidia_guardian.ui.notifications import snooze_label
 from nvidia_guardian.ui.progress import (  # noqa: F401  (re-exported for callers)
     STEP_COMPLETED,
     STEP_FAILED,
@@ -70,17 +74,18 @@ END_REBOOT = "reboot"
 END_CANCELLED = "cancelled"
 END_FAILED = "failed"
 
+NO_UPDATE_TITLE = "No driver update available"
 NOTES_LINK_TEXT = "View NVIDIA's release notes"
 NOTES_UNAVAILABLE = "Release notes unavailable."
 GITHUB_RELEASE_PAGE = "https://github.com/NVIDIA/open-gpu-kernel-modules/releases/tag/{version}"
 
 WHAT_HAPPENS_DRIVER = (
-    "Guardian downloads NVIDIA {driver}, signed by Universal Blue{extra}, and sets your "
+    "NV Guardian downloads NVIDIA {driver}, signed by Universal Blue{extra}, and sets your "
     "computer to use it the next time it starts. You'll be asked for your password once, "
     "and a reboot is needed afterwards."
 )
 WHAT_HAPPENS_SYSTEM = (
-    "Guardian installs a Linux system update together with a matching copy of your "
+    "NV Guardian installs a Linux system update together with a matching copy of your "
     "NVIDIA {driver} driver, signed by Universal Blue, and sets your computer to use it "
     "the next time it starts. You'll be asked for your password once, and a reboot is "
     "needed afterwards."
@@ -166,89 +171,100 @@ class ReleaseNotesFetcher(QObject):
         self.finished.emit(version, release_notes_link(version, data, status if isinstance(status, int) else None))
 
 
-class UpdateWindow(QObject):
+class UpdatePage(QObject):
+    """The Driver update page. ``host`` is the main window (None in some tests:
+    the page widget is then shown on its own)."""
+
     update_requested = Signal()
     reboot_requested = Signal()
+    snooze_requested = Signal(int)   # days
+    skip_requested = Signal()
+    check_requested = Signal()
+    home_requested = Signal()
 
-    def __init__(self, parent: QWidget | None = None, fetcher: ReleaseNotesFetcher | None = None,
-                 label: str = "") -> None:
+    def __init__(self, host=None, fetcher: ReleaseNotesFetcher | None = None,
+                 parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._parent = parent
-        self._label = label
-        self.window: QDialog | None = None
+        self._host = host
         self._fetcher = fetcher if fetcher is not None else ReleaseNotesFetcher(self)
         self._fetcher.finished.connect(self._on_notes)
         self._version = ""
         self.running = False
         self.end_state: str | None = None
-
-        self.header_label: QLabel | None = None
-        self.builds_label: QLabel | None = None
-        self.subtitle_label: QLabel | None = None
-        self.what_label: QLabel | None = None
-        self.held_label: QLabel | None = None
-        self.notes_label: QLabel | None = None
-        self.result_label: QLabel | None = None
-        self.update_button: QPushButton | None = None
-        self.close_button: QPushButton | None = None
-        self.reboot_button: QPushButton | None = None
-        self.later_button: QPushButton | None = None
-        self.details_button: QToolButton | None = None
-        self._progress_box: ProgressPanel | None = None
-        self._details_box: QWidget | None = None
-        self.output_view: QPlainTextEdit | None = None
+        self.has_update = False
+        self._build()
+        if host is not None:
+            host.add_page(PAGE_UPDATE, self.widget)
 
     # ---- public API -------------------------------------------------------
 
     def is_visible(self) -> bool:
-        return self.window is not None and self.window.isVisible()
+        if self._host is not None:
+            return self._host.is_showing(PAGE_UPDATE)
+        return self.widget.isVisible()
 
-    def open(self, available: AvailableInfo, status: StatusInfo | None, gpu: str = "") -> None:
-        if self.window is None:
-            self._build()
+    def present(self) -> None:
+        if self._host is not None:
+            self._host.show_page(PAGE_UPDATE)
+        else:
+            self.widget.show()
+
+    def open(self, available: AvailableInfo, status: StatusInfo | None, gpu: str = "",
+             default_snooze_days: int = 1, present: bool = True) -> None:
         if not self.running:
-            self._fill(available, status, gpu)
-        self.window.show()
-        self._fit()
-        self.window.raise_()
-        self.window.activateWindow()
-        log.info("update window opened: %s", self.header_label.text())
+            self._fill(available, status, gpu, default_snooze_days)
+        if not present:
+            return
+        self.present()
+        log.info("update page opened: %s", self.header_label.text())
+
+    def show_no_update(self, note: str = "", present: bool = True) -> None:
+        """No update to offer: say so, with the last check and a check button."""
+        if self.running:
+            if present:
+                self.present()
+            return
+        self.has_update = False
+        self.end_state = None
+        self.header_label.setText(NO_UPDATE_TITLE)
+        self.builds_label.setVisible(False)
+        self.subtitle_label.setText(note)
+        self.subtitle_label.setVisible(bool(note))
+        self._update_box.setVisible(False)
+        self._progress_box.setVisible(False)
+        self.result_label.setVisible(False)
+        self._set_buttons(check=True)
+        if present:
+            self.present()
 
     def notes_text(self) -> str:
-        return self.notes_label.text() if self.notes_label is not None else ""
+        return self.notes_label.text()
 
     def step_statuses(self) -> dict[str, str]:
-        return self._progress_box.statuses() if self._progress_box is not None else {}
+        return self._progress_box.statuses()
 
     def progress_value(self) -> int:
-        return self._progress_box.value() if self._progress_box is not None else 0
+        return self._progress_box.value()
 
     def output_text(self) -> str:
-        return self.output_view.toPlainText() if self.output_view is not None else ""
+        return self.output_view.toPlainText()
 
     def begin_update(self) -> None:
         """The helper is starting; show the progress area."""
-        if self.window is None:
-            self._build()
         self.running = True
         self.end_state = None
         self._progress_box.reset()
         self.output_view.clear()
         self._progress_box.setVisible(True)
         self.result_label.setVisible(False)
+        self._set_buttons(update=True)
         self.update_button.setEnabled(False)
-        self.close_button.setEnabled(False)
-        self.reboot_button.setVisible(False)
-        self.later_button.setVisible(False)
-        self._fit()
 
     def on_progress(self, p: Progress) -> None:
-        if self._progress_box is not None:
-            self._progress_box.on_progress(p)
-        self._fit()
+        self._progress_box.on_progress(p)
 
     def append_output(self, line: str) -> None:
-        if line and self.output_view is not None:
+        if line:
             self.output_view.appendPlainText(line)
 
     def finish(self, code: int) -> None:
@@ -267,36 +283,42 @@ class UpdateWindow(QObject):
         self.result_label.setText(END_TEXT[self.end_state])
         self.append_output(f"(finished with exit code {code})")  # details only
         self.result_label.setVisible(True)
-        self.close_button.setEnabled(True)
-        rebooting = self.end_state == END_REBOOT
-        self.reboot_button.setVisible(rebooting)
-        self.later_button.setVisible(rebooting)
-        self.close_button.setVisible(not rebooting)
-        # Retry is allowed after a cancel or failure, never after success.
-        self.update_button.setEnabled(self.end_state in (END_CANCELLED, END_FAILED))
-        self.update_button.setVisible(not rebooting and self.end_state != END_DONE)
-        self.update_button.setText("Try again" if self.end_state == END_FAILED else "Update now")
-        self._fit()
+        if self.end_state == END_REBOOT:
+            self._set_buttons(reboot=True)
+        elif self.end_state == END_DONE:
+            self._set_buttons()
+        else:
+            # Retry is allowed after a cancel or failure, never after success.
+            self._set_buttons(update=True, choices=True)
+            self.update_button.setText("Try again" if self.end_state == END_FAILED else "Update now")
         log.info("update finished: exit %s -> %s", code, self.end_state)
 
     def set_details_visible(self, visible: bool) -> None:
-        if self._details_box is None:
-            return
         self._details_box.setVisible(visible)
         self.details_button.setChecked(visible)
         self.details_button.setText("Hide details" if visible else "Show details")
-        self._fit()
 
     def details_visible(self) -> bool:
-        return self._details_box is not None and not self._details_box.isHidden()
+        return not self._details_box.isHidden()
+
+    def snooze_days(self) -> int:
+        return int(self.snooze_combo.currentData())
 
     # ---- internals ----------------------------------------------------------
 
-    def _fit(self) -> None:
-        if self.window is not None:
-            self.window.adjustSize()
+    def _set_buttons(self, *, update: bool = False, choices: bool = False, reboot: bool = False,
+                     check: bool = False) -> None:
+        self.update_button.setVisible(update)
+        self.update_button.setEnabled(update)
+        for w in (self.skip_button, self.snooze_combo, self.snooze_button):
+            w.setVisible(choices)
+            w.setEnabled(choices)
+        self.reboot_button.setVisible(reboot)
+        self.later_button.setVisible(reboot)
+        self.check_button.setVisible(check)
 
-    def _fill(self, av: AvailableInfo, st: StatusInfo | None, gpu: str) -> None:
+    def _fill(self, av: AvailableInfo, st: StatusInfo | None, gpu: str, snooze_days: int) -> None:
+        self.has_update = True
         cur_driver = (st.loaded_driver if st else None) or av.current_driver or "unknown"
         cur_kernel = (st.running_kernel if st else None) or av.current_kernel or "unknown"
         new_driver = av.available_driver or "unknown"
@@ -305,6 +327,7 @@ class UpdateWindow(QObject):
             f"Current:  NVIDIA {cur_driver}  ·  Linux {cur_kernel}\n"
             f"Available:  NVIDIA {new_driver}  ·  Linux {new_kernel}"
             + (f"\nGraphics card:  {gpu}" if gpu else ""))
+        self.builds_label.setVisible(True)
         if driver_changes(av):
             self.header_label.setText(f"{cur_driver} → {new_driver}")
             self.subtitle_label.setText("")
@@ -318,17 +341,15 @@ class UpdateWindow(QObject):
         held = av.held_days is not None and av.held_days >= HELD_WARNING_DAYS
         self.held_label.setText(HELD_SECURITY_TEXT if held else "")
         self.held_label.setVisible(held)
+        self._update_box.setVisible(True)
         self.end_state = None
         self._progress_box.reset()
         self._progress_box.setVisible(False)
         self.result_label.setVisible(False)
         self.update_button.setText("Update now")
-        self.update_button.setVisible(True)
-        self.update_button.setEnabled(True)
-        self.close_button.setVisible(True)
-        self.close_button.setEnabled(True)
-        self.reboot_button.setVisible(False)
-        self.later_button.setVisible(False)
+        self._set_buttons(update=True, choices=True)
+        index = self.snooze_combo.findData(snooze_days)
+        self.snooze_combo.setCurrentIndex(max(0, index))
         self.output_view.clear()
         self.set_details_visible(False)
         if av.available_driver and av.available_driver != self._version:
@@ -344,26 +365,21 @@ class UpdateWindow(QObject):
             self.notes_label.setText(f'<a href="{link}">{NOTES_LINK_TEXT}</a>')
 
     def _on_notes(self, version: str, link) -> None:
-        if self.notes_label is None or version != self._version:
+        if version != self._version:
             return
         self._set_notes_link(link)
 
     def _build(self) -> None:
-        self.window = QDialog(self._parent)
-        self.window.setModal(False)
-        kind = "NVIDIA driver update" + (f" [{self._label}]" if self._label else "")
-        self.window.setWindowTitle(f"{kind} — {APP_NAME}")
-        self.window.setMinimumWidth(480)
-        layout = QVBoxLayout(self.window)
+        self.widget = QWidget()
+        layout = QVBoxLayout(self.widget)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
 
-        kind_label = QLabel(kind)
+        kind_label = QLabel("NVIDIA driver update")
         kind_label.setEnabled(False)  # theme's secondary text colour
         self.header_label = QLabel()
-        font = QFont(self.header_label.font())
-        font.setPointSizeF(font.pointSizeF() * 1.8)
-        font.setBold(True)
-        self.header_label.setFont(font)
+        self.header_label.setFont(title_font(self.header_label, 1.8))
+        self.header_label.setWordWrap(True)
         self.builds_label = QLabel()
         self.builds_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         small = QFont(self.builds_label.font())
@@ -374,28 +390,32 @@ class UpdateWindow(QObject):
                            secondary.color(QPalette.ColorRole.PlaceholderText))
         self.builds_label.setPalette(secondary)
         self.subtitle_label = QLabel()
+        self.subtitle_label.setWordWrap(True)
+
+        # What the update does (hidden when there's nothing to install).
+        self._update_box = QWidget()
+        ul = QVBoxLayout(self._update_box)
+        ul.setContentsMargins(0, 0, 0, 0)
+        ul.setSpacing(10)
         self.held_label = QLabel()
         self.held_label.setWordWrap(True)
-        bold = QFont(self.held_label.font())
-        bold.setBold(True)
-        self.held_label.setFont(bold)
+        self.held_label.setFont(bold_font(self.held_label))
         what_title = QLabel("What happens")
-        what_title.setFont(bold)
+        what_title.setFont(bold_font(what_title))
         self.what_label = QLabel()
         self.what_label.setWordWrap(True)
         self.notes_label = QLabel(NOTES_UNAVAILABLE)
         self.notes_label.setOpenExternalLinks(True)
+        for w in (self.held_label, what_title, self.what_label, self.notes_label):
+            ul.addWidget(w)
 
-        # Progress (hidden until the update runs).
         self._progress_box = ProgressPanel()
         self._progress_box.setVisible(False)
-
         self.result_label = QLabel()
         self.result_label.setWordWrap(True)
-        self.result_label.setFont(bold)
+        self.result_label.setFont(bold_font(self.result_label))
         self.result_label.setVisible(False)
 
-        # Details: full versions and the log.
         self.details_button = QToolButton()
         self.details_button.setCheckable(True)
         self.details_button.setAutoRaise(True)
@@ -405,31 +425,46 @@ class UpdateWindow(QObject):
         dl.setContentsMargins(0, 0, 0, 0)
         self.output_view = QPlainTextEdit()
         self.output_view.setReadOnly(True)
-        self.output_view.setMinimumHeight(140)
+        self.output_view.setFixedHeight(200)
         dl.addWidget(self.output_view)
 
         buttons = QHBoxLayout()
         buttons.addWidget(self.details_button)
         buttons.addStretch()
-        self.close_button = QPushButton("Close")
+        self.skip_button = QPushButton("Skip this version")
+        self.snooze_combo = QComboBox()
+        for days in SNOOZE_CHOICES_DAYS:
+            self.snooze_combo.addItem(snooze_label(days), days)
+        self.snooze_button = QPushButton("Remind me later")
+        self.check_button = QPushButton("Check for updates now")
         self.later_button = QPushButton("Later")
         self.reboot_button = QPushButton("Reboot now")
         self.update_button = QPushButton("Update now")
         self.update_button.setDefault(True)
-        for b in (self.close_button, self.later_button, self.reboot_button, self.update_button):
+        for b in (self.skip_button, self.snooze_combo, self.snooze_button, self.check_button,
+                  self.later_button, self.reboot_button, self.update_button):
             buttons.addWidget(b)
-        self.close_button.clicked.connect(self.window.close)
-        self.later_button.clicked.connect(self.window.close)
+        self.skip_button.clicked.connect(self.skip_requested.emit)
+        self.snooze_button.clicked.connect(lambda: self.snooze_requested.emit(self.snooze_days()))
+        self.check_button.clicked.connect(self.check_requested.emit)
+        self.later_button.clicked.connect(self.home_requested.emit)
         self.reboot_button.clicked.connect(self.reboot_requested.emit)
         self.update_button.clicked.connect(self._on_update_clicked)
 
-        for w in (kind_label, self.header_label, self.builds_label, self.subtitle_label, self.held_label,
-                  what_title, self.what_label, self.notes_label, self._progress_box,
-                  self.result_label):
+        for w in (kind_label, self.header_label, self.builds_label, self.subtitle_label,
+                  self._update_box, self._progress_box, self.result_label):
             layout.addWidget(w)
         layout.addLayout(buttons)
         layout.addWidget(self._details_box)
         self.set_details_visible(False)
+        self.show_no_update_state()
+
+    def show_no_update_state(self) -> None:
+        self.header_label.setText(NO_UPDATE_TITLE)
+        self.builds_label.setVisible(False)
+        self.subtitle_label.setVisible(False)
+        self._update_box.setVisible(False)
+        self._set_buttons(check=True)
 
     def _on_update_clicked(self) -> None:
         if self.running:

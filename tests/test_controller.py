@@ -2,6 +2,7 @@
 watcher refresh, update runs and their end states. Nothing touches the system."""
 
 import json
+import re
 
 import pytest
 from PySide6.QtCore import QObject, Signal
@@ -17,7 +18,7 @@ from nvidia_guardian.ui.notifications import (
     ACTION_UPDATE,
     UpdatePromptResult,
 )
-from nvidia_guardian.ui.update_window import (
+from nvidia_guardian.ui.update_page import (
     END_CANCELLED,
     END_FAILED,
     END_REBOOT,
@@ -60,8 +61,9 @@ class FakeFetcher(QObject):
 def app_env(qapp, scenario, tmp_path):
     from nvidia_guardian.controller import AppController
     from nvidia_guardian.events import LocalEventBus
+    from nvidia_guardian.models import DriverVersionInfo
+    from nvidia_guardian.ui.main_window import MainWindow
     from nvidia_guardian.ui.tray import TrayIcon
-    from nvidia_guardian.ui.update_window import UpdateWindow
 
     made = []
 
@@ -69,8 +71,10 @@ def app_env(qapp, scenario, tmp_path):
         d = scenario(name)
         tray = TrayIcon(label="FAKE BACKEND")
         notes = FakeNotifications()
-        window = UpdateWindow(fetcher=FakeFetcher(), label="FAKE BACKEND")
-        ctl = AppController(FakeBackend(d), tray, notes, window, bus=LocalEventBus(),
+        main = MainWindow(label="FAKE BACKEND", fetcher=FakeFetcher(),
+                          detect_fn=lambda: DriverVersionInfo("NVIDIA GeForce RTX 5080", "620.85.02"))
+        window = main.update_page
+        ctl = AppController(FakeBackend(d), tray, notes, main, bus=LocalEventBus(),
                             settings_file=tmp_path / "settings.json",
                             autostart_file=tmp_path / "autostart" / "nvidia-guardian.desktop", **kw)
         messages = []
@@ -83,8 +87,7 @@ def app_env(qapp, scenario, tmp_path):
     yield make
     for ctl, window in made:
         ctl.stop()
-        if window.window is not None:
-            window.window.close()
+        ctl.main.close()
 
 
 def run_update(qapp, ctl):
@@ -163,7 +166,7 @@ def test_update_success_reboot_flow(qapp, app_env):
     statuses = window.step_statuses()
     assert len(statuses) == 8 and set(statuses.values()) == {STEP_COMPLETED}
     assert window.end_state == END_REBOOT and window.progress_value() == 100
-    assert window.reboot_button.isVisibleTo(window.window) and window.later_button.isVisibleTo(window.window)
+    assert window.reboot_button.isVisibleTo(window.widget) and window.later_button.isVisibleTo(window.widget)
     assert "[FAKE BACKEND]" in window.output_text()
     assert "@@PROGRESS" not in window.output_text()
 
@@ -232,47 +235,111 @@ def test_check_now_offline(qapp, app_env):
 
 
 def test_reboot_pending(qapp, app_env):
-    ctl, tray, notes, *_ = app_env("reboot-pending")
+    ctl, tray, notes, window, *_ = app_env("reboot-pending")
     assert tray.state.kind == TRAY_REBOOT and notes.shown == []
     assert ctl.open_update_window() is False
+    assert window.is_visible() and window.header_label.text() == "No driver update available"
 
 
 def test_setup_incomplete_readiness(qapp, app_env):
-    from nvidia_guardian.ui.dialogs import ReadinessDialog
+    from nvidia_guardian.ui.main_window import PAGE_COMPAT
 
-    ctl, tray, notes, *_ = app_env("setup-incomplete", readiness_factory=ReadinessDialog)
+    ctl, tray, notes, *_ = app_env("setup-incomplete")
     assert tray.state.kind == TRAY_WARNING
-    ctl.open_readiness()
-    dlg = ctl._readiness
-    lines = dlg.lines()
+    tray.readiness_requested.emit()
+    page = ctl.compat
+    assert ctl.main.is_showing(PAGE_COMPAT)
+    lines = page.lines()
     assert len(lines) == 12
     assert "✘  Startup settings needed by anti-cheat games are missing." in lines
     assert "✔  Secure Boot" in lines
     assert not any("kargs" in l or "MOK" in l for l in lines)
-    assert "Not ready" in dlg.summary.text()
-    assert dlg.details.isHidden()
-    assert "fix: sudo signed-nvidia kargs --apply" in dlg.details.toPlainText()
-    ctl._readiness.close()
+    assert "Not ready" in page.summary.text()
+    assert page.details.isHidden()
+    assert "fix: sudo signed-nvidia kargs --apply" in page.details.toPlainText()
 
 
-def test_settings_dialog_applies(qapp, app_env, tmp_path):
-    from nvidia_guardian.ui.dialogs import SettingsDialog
+def test_settings_page_applies(qapp, app_env, tmp_path):
+    from nvidia_guardian.ui.main_window import PAGE_SETTINGS
 
     ctl, tray, notes, *_ = app_env("update-available")
     notes.choose(ACTION_SKIP)
-    dialog = SettingsDialog(ctl.settings, autostart=False)
-    dialog.notifications.setChecked(False)
-    dialog.snooze.setCurrentIndex(dialog.snooze.findData(7))
-    dialog.autostart.setChecked(True)
-    dialog.clear_skip.click()
-    ctl.apply_settings_dialog(dialog)
+    tray.settings_requested.emit()
+    assert ctl.main.is_showing(PAGE_SETTINGS)
+    page = ctl.settings_page
+    assert page.skipped_label.text() == "Skipped: NVIDIA 625.12.04"
+    page.notifications.setChecked(False)
+    page.snooze.setCurrentIndex(page.snooze.findData(7))
+    page.autostart.setChecked(True)
+    page.clear_skip.click()
+    page.save_button.click()
     saved = load_settings(tmp_path / "settings.json")
     assert saved.notifications_enabled is False and saved.default_snooze_days == 7
-    assert saved.skipped_driver is None
+    assert saved.skipped_driver is None and page.status_label.text() == "Saved."
     assert (tmp_path / "autostart" / "nvidia-guardian.desktop").is_file()
-    dialog.autostart.setChecked(False)
-    ctl.apply_settings_dialog(dialog)
+    page.autostart.setChecked(False)
+    page.save_button.click()
     assert not (tmp_path / "autostart" / "nvidia-guardian.desktop").exists()
+
+
+def test_one_window_and_navigation(qapp, app_env):
+    from PySide6.QtWidgets import QApplication
+
+    from nvidia_guardian.ui.main_window import (
+        PAGE_COMPAT, PAGE_HOME, PAGE_SETTINGS, PAGE_SETUP, PAGE_UPDATE)
+    from nvidia_guardian.ui.notifications import ACTION_DETAILS
+
+    ctl, tray, notes, window, *_ = app_env("update-available")
+    main = ctl.main
+    notes.choose(ACTION_DETAILS)                       # popup "Details" → Driver update page
+    assert main.is_showing(PAGE_UPDATE) and not window.skip_button.isHidden()
+    tray.open_main_requested.emit()
+    assert main.is_showing(PAGE_HOME)
+    assert not main.home.update_card.isHidden()
+    main.home.view_update_button.click()               # in-app button → Driver update page
+    assert main.is_showing(PAGE_UPDATE)
+    for row, page in enumerate((PAGE_HOME, PAGE_UPDATE, PAGE_COMPAT, PAGE_SETUP, PAGE_SETTINGS)):
+        main.nav.setCurrentRow(row)                    # the sidebar
+        assert main.is_showing(page), page
+    main.compat.setup_button.click()
+    assert main.is_showing(PAGE_SETUP)
+    tops = [w for w in QApplication.topLevelWidgets() if w.isVisible()]
+    assert tops == [main]                              # nothing else opened a window
+
+
+def test_update_page_snooze_and_skip(qapp, app_env, tmp_path):
+    from nvidia_guardian.ui.main_window import PAGE_HOME
+
+    ctl, tray, notes, window, *_ = app_env("update-available")
+    notes.choose(ACTION_UPDATE)
+    window.snooze_combo.setCurrentIndex(window.snooze_combo.findData(3))
+    window.snooze_button.click()
+    s = load_settings(tmp_path / "settings.json")
+    assert s.snoozed_driver == NEW[0] and ctl.main.is_showing(PAGE_HOME)
+    ctl.open_update_window()
+    window.skip_button.click()
+    assert load_settings(tmp_path / "settings.json").skipped_driver == NEW[0]
+    assert tray.state.kind == TRAY_OK
+
+
+def test_sidebar_disabled_while_running(qapp, app_env):
+    ctl, tray, notes, window, *_ = app_env("update-available")
+    notes.choose(ACTION_UPDATE)
+    assert ctl.start_update()
+    assert not ctl.main.nav.isEnabled()
+    assert wait_until(qapp, lambda: not ctl.busy())
+    assert ctl.main.nav.isEnabled()
+
+
+def test_window_geometry_is_remembered(qapp, app_env, tmp_path):
+    ctl, *_ = app_env("up-to-date")
+    ctl.open_home()
+    ctl.main.close()
+    saved = load_settings(tmp_path / "settings.json").window_geometry
+    # The offscreen test screen is smaller than the window, so Qt clamps a
+    # restored size; check the saved state itself round-trips instead.
+    assert saved == ctl.main.geometry_hex()
+    assert ctl.main.restoreGeometry(bytes.fromhex(saved))
 
 
 def test_tray_menu_check_runs_helper(qapp, app_env):
@@ -292,34 +359,43 @@ FORBIDDEN = ("check-update", "signed-nvidia", "mok", "kargs", "polkit", "pkexec"
              "fc45", "x86_64", "nvidia guardian")
 
 
-def _visible_texts(ctl, tray, window):
-    from PySide6.QtWidgets import QLabel, QPushButton
+QUOTED = re.compile(r"“[^”]*”")  # exact blue-screen words, e.g. “Enroll MOK”
 
-    texts = [tray.tooltip(), *tray.menu_texts()]
-    if window.window is not None:
-        details = window._details_box  # "Show details" may hold technical text
-        for w in window.window.findChildren(QLabel) + window.window.findChildren(QPushButton):
-            if (w.isVisibleTo(window.window) and not details.isAncestorOf(w)
-                    and w is not window.builds_label):  # exact builds belong here (CrowOfTheNorth)
-                texts.append(w.text())
-        texts += list(window.step_statuses())
-    if ctl._readiness is not None:
-        texts += [ctl._readiness.summary.text(), *ctl._readiness.lines()]
+
+def visible_page_texts(main):
+    """Texts a user can see on the current page (not inside a "Show details" log)."""
+    from PySide6.QtWidgets import QCheckBox, QLabel, QPlainTextEdit, QPushButton
+
+    page = main.stack.currentWidget()
+    logs = [w for w in page.findChildren(QPlainTextEdit)]
+    texts = [main.windowTitle(), *main.nav_texts()]
+    for cls in (QLabel, QPushButton, QCheckBox):
+        for w in page.findChildren(cls):
+            if not w.isVisibleTo(main) or any(log.isAncestorOf(w) for log in logs):
+                continue
+            if w is main.update_page.builds_label:     # exact builds belong here (CrowOfTheNorth)
+                continue
+            texts.append(QUOTED.sub("", w.text()))
     return texts
 
 
 @pytest.mark.parametrize("name", ["up-to-date", "update-available", "held-20-days", "reboot-pending",
                                   "offline", "update-fails", "setup-incomplete"])
 def test_no_internal_names_on_normal_screens(qapp, app_env, name):
-    from nvidia_guardian.ui.dialogs import ReadinessDialog
+    from nvidia_guardian.ui.main_window import PAGES
 
-    ctl, tray, notes, window, messages, _ = app_env(name, readiness_factory=ReadinessDialog)
-    ctl.open_readiness()
+    ctl, tray, notes, window, messages, _ = app_env(name)
     if ctl.open_update_window():
         run_update(qapp, ctl)
     ctl.check_now()
     assert wait_until(qapp, lambda: not ctl.busy() and not ctl.loader.is_loading())
-    texts = _visible_texts(ctl, tray, window) + [t for t, _ in notes.shown] + messages
+    texts = [tray.tooltip(), *tray.menu_texts()] + [t for t, _ in notes.shown] + messages
+    texts += list(window.step_statuses())
+    for key, _title in PAGES:
+        ctl.navigate(key)
+        if key == "setup":
+            a = ctl.assistant
+            assert wait_until(qapp, lambda: a.page_name not in (None, "loading"))
+        texts += visible_page_texts(ctl.main)
     bad = [t for t in texts if any(f in t.lower() for f in FORBIDDEN)]
     assert bad == []
-    ctl._readiness.close()

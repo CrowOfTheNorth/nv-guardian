@@ -6,9 +6,10 @@ in a QProcess; ``notify-send`` waits for the click and prints the chosen
 action's name, which becomes an ``UpdatePromptResult``.
 
 Notifications only have flat buttons, so "Remind me later" in the popup
-snoozes for the default from Settings; clicking the notification body opens
-``UpdatePromptDialog``, which has the 1 day / 3 days / 1 week choice. When
-``notify-send`` is missing or fails, the dialog is shown instead.
+snoozes for the default from Settings. **Details** (or clicking the
+notification body) opens the main window's Driver update page, which has the
+1 day / 3 days / 1 week choice inline. When ``notify-send`` is missing or
+fails, the result is the same as Details: the Driver update page opens.
 
 ``NotificationManager`` (from the archive) is still the place the controller
 calls; tests use it directly with a fake presenter.
@@ -21,26 +22,16 @@ import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QObject, QProcess, Signal
-from PySide6.QtWidgets import (
-    QButtonGroup,
-    QDialog,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QRadioButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import QObject, QProcess
 
-from nvidia_guardian.constants import APP_ID, APP_NAME, SNOOZE_CHOICES_DAYS
+from nvidia_guardian.constants import APP_ID, APP_NAME
 
 log = logging.getLogger(__name__)
 
 ACTION_UPDATE = "update"
 ACTION_LATER = "later"
 ACTION_SKIP = "skip"
-ACTION_DETAILS = "default"   # notification body clicked
+ACTION_DETAILS = "default"   # Details / notification body: open the Driver update page
 ACTION_DISMISSED = ""        # closed without a choice
 
 POPUP_TITLE = "NVIDIA driver update available"
@@ -48,7 +39,7 @@ POPUP_TITLE = "NVIDIA driver update available"
 
 @dataclass(frozen=True)
 class UpdatePromptResult:
-    action: str               # ACTION_UPDATE / ACTION_LATER / ACTION_SKIP / ACTION_DISMISSED
+    action: str               # ACTION_UPDATE / _LATER / _SKIP / _DETAILS / _DISMISSED
     snooze_days: int | None = None
 
 
@@ -80,68 +71,6 @@ def parse_notify_send_output(out: str) -> str:
     return ACTION_DISMISSED
 
 
-class UpdatePromptDialog(QDialog):
-    """Fallback popup, and the "Details" view: all three choices plus the snooze length."""
-
-    chosen = Signal(object)  # UpdatePromptResult
-
-    def __init__(self, text: str, default_snooze_days: int, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle(POPUP_TITLE)
-        self.result_value: UpdatePromptResult | None = None
-        layout = QVBoxLayout(self)
-        self.text_label = QLabel(text)
-        self.text_label.setWordWrap(True)
-        layout.addWidget(self.text_label)
-
-        layout.addWidget(QLabel("Remind me in:"))
-        self._snooze_group = QButtonGroup(self)
-        row = QHBoxLayout()
-        for days in SNOOZE_CHOICES_DAYS:
-            rb = QRadioButton(snooze_label(days))
-            rb.setChecked(days == default_snooze_days)
-            self._snooze_group.addButton(rb, days)
-            row.addWidget(rb)
-        row.addStretch()
-        layout.addLayout(row)
-
-        buttons = QHBoxLayout()
-        self.update_button = QPushButton("Update now")
-        self.later_button = QPushButton("Remind me later")
-        self.skip_button = QPushButton("Skip this version")
-        buttons.addWidget(self.skip_button)
-        buttons.addStretch()
-        buttons.addWidget(self.later_button)
-        buttons.addWidget(self.update_button)
-        layout.addLayout(buttons)
-        self.update_button.setDefault(True)
-
-        self.update_button.clicked.connect(lambda: self._choose(UpdatePromptResult(ACTION_UPDATE)))
-        self.skip_button.clicked.connect(lambda: self._choose(UpdatePromptResult(ACTION_SKIP)))
-        self.later_button.clicked.connect(
-            lambda: self._choose(UpdatePromptResult(ACTION_LATER, self.snooze_days())))
-
-    def snooze_days(self) -> int:
-        days = self._snooze_group.checkedId()
-        return days if days in SNOOZE_CHOICES_DAYS else SNOOZE_CHOICES_DAYS[0]
-
-    def set_snooze_days(self, days: int) -> None:
-        button = self._snooze_group.button(days)
-        if button is not None:
-            button.setChecked(True)
-
-    def _choose(self, result: UpdatePromptResult) -> None:
-        self.result_value = result
-        self.chosen.emit(result)
-        self.accept()
-
-    def reject(self) -> None:  # window closed: treat as "not now", no snooze
-        if self.result_value is None:
-            self.result_value = UpdatePromptResult(ACTION_DISMISSED)
-            self.chosen.emit(self.result_value)
-        super().reject()
-
-
 class NotificationManager(QObject):
     """Shows the update popup and calls back with the user's choice."""
 
@@ -152,17 +81,12 @@ class NotificationManager(QObject):
         self._use_notify_send = use_notify_send and shutil.which("notify-send") is not None
         self._proc: QProcess | None = None
         self._spent: QProcess | None = None  # last finished notify-send, released on the next popup
-        self._dialog: UpdatePromptDialog | None = None
         self._callback: Callable[[UpdatePromptResult], None] | None = None
         self._text = ""
         self._default_days = 1
 
-    @property
-    def dialog(self) -> UpdatePromptDialog | None:
-        return self._dialog
-
     def is_showing(self) -> bool:
-        return self._proc is not None or (self._dialog is not None and self._dialog.isVisible())
+        return self._proc is not None
 
     def show_update_available(self, text: str, default_snooze_days: int,
                               callback: Callable[[UpdatePromptResult], None]) -> None:
@@ -172,14 +96,7 @@ class NotificationManager(QObject):
         if self._use_notify_send:
             self._start_notify_send()
         else:
-            self.show_dialog()
-
-    def show_dialog(self) -> None:
-        self._dialog = UpdatePromptDialog(self._text, self._default_days)
-        self._dialog.chosen.connect(self._deliver)
-        self._dialog.show()
-        self._dialog.raise_()
-        self._dialog.activateWindow()
+            self._deliver(UpdatePromptResult(ACTION_DETAILS))
 
     def close(self) -> None:
         proc, self._proc = self._proc, None
@@ -189,10 +106,6 @@ class NotificationManager(QObject):
             proc.kill()
             proc.waitForFinished(1000)
             self._retire(proc)
-        if self._dialog is not None:
-            self._dialog.chosen.disconnect()
-            self._dialog.close()
-            self._dialog = None
 
     def _retire(self, proc: QProcess) -> None:
         # Not deleteLater: PySide can crash on it (see ActionRunner._done).
@@ -211,10 +124,10 @@ class NotificationManager(QObject):
 
     def _on_notify_error(self, proc: QProcess, err: QProcess.ProcessError) -> None:
         if proc is self._proc and err == QProcess.ProcessError.FailedToStart:
-            log.warning("notify-send failed to start; showing the update dialog instead")
+            log.warning("notify-send failed to start; opening the Driver update page instead")
             self._proc = None
             self._retire(proc)
-            self.show_dialog()
+            self._deliver(UpdatePromptResult(ACTION_DETAILS))
 
     def _on_notify_done(self, proc: QProcess, code: int) -> None:
         if proc is not self._proc:
@@ -223,21 +136,18 @@ class NotificationManager(QObject):
         out = proc.readAllStandardOutput().data().decode("utf-8", "replace")
         self._retire(proc)
         if code != 0:
-            log.warning("notify-send exited %s; showing the update dialog instead", code)
-            self.show_dialog()
+            log.warning("notify-send exited %s; opening the Driver update page instead", code)
+            self._deliver(UpdatePromptResult(ACTION_DETAILS))
             return
         self.handle_action(parse_notify_send_output(out))
 
     def handle_action(self, action: str) -> None:
         """Turn a notification action into a result (tests call this directly)."""
-        if action == ACTION_DETAILS:
-            self.show_dialog()
-        elif action == ACTION_LATER:
+        if action == ACTION_LATER:
             self._deliver(UpdatePromptResult(ACTION_LATER, self._default_days))
         else:
             self._deliver(UpdatePromptResult(action))
 
     def _deliver(self, result: UpdatePromptResult) -> None:
-        self._dialog = None
         if self._callback is not None:
             self._callback(result)

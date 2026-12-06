@@ -229,16 +229,18 @@ def setup_env(qapp, scenario, tmp_path):
 
     from nvidia_guardian.controller import AppController
     from nvidia_guardian.events import LocalEventBus
+    from nvidia_guardian.models import DriverVersionInfo
+    from nvidia_guardian.ui.main_window import MainWindow
     from nvidia_guardian.ui.tray import TrayIcon
-    from nvidia_guardian.ui.update_window import UpdateWindow
 
     made = []
 
     def make(name):
         d = scenario(name)
-        window = UpdateWindow(fetcher=FakeFetcher(), label="FAKE BACKEND")
+        main = MainWindow(label="FAKE BACKEND", fetcher=FakeFetcher(),
+                          detect_fn=lambda: DriverVersionInfo("x", "y"))
         ctl = AppController(FakeBackend(d), TrayIcon(label="FAKE BACKEND"), FakeNotifications(),
-                            window, bus=LocalEventBus(),
+                            main, bus=LocalEventBus(),
                             settings_file=tmp_path / "settings.json",
                             autostart_file=tmp_path / "autostart" / "nvidia-guardian.desktop")
         messages = []
@@ -251,10 +253,7 @@ def setup_env(qapp, scenario, tmp_path):
     yield make
     for ctl in made:
         ctl.stop()
-        if ctl.assistant is not None and ctl.assistant.window is not None:
-            ctl.assistant.window.close()
-        if ctl.assistant is not None and ctl.assistant.phone_dialog is not None:
-            ctl.assistant.phone_dialog.close()
+        ctl.main.close()
 
 
 def open_at(qapp, ctl, page=None):
@@ -323,6 +322,7 @@ def test_full_walkthrough_from_rpmfusion(qapp, setup_env, tmp_path):
     a.autostart_box.setChecked(False)
     click(qapp, a, "continue")
     assert wait_until(qapp, lambda: not a.is_visible())
+    assert ctl.main.current_page() == "home"
     s = load_settings(tmp_path / "settings.json")
     assert s.setup_complete
     assert not autostart_enabled(tmp_path / "autostart" / "nvidia-guardian.desktop")
@@ -350,13 +350,13 @@ def test_startup_opens_only_when_needed(qapp, setup_env):
     a = ctl.setup_assistant()
     a.check_on_startup()
     assert wait_until(qapp, lambda: a.result is not None)
-    assert a.result.stage == STAGE_DONE and not a.is_visible()
+    assert a.result.stage == STAGE_DONE and not a.is_visible() and not ctl.main.isVisible()
 
     ctl2, _, _ = setup_env("setup-remove-key")
     a2 = ctl2.setup_assistant()
     a2.check_on_startup()
     assert wait_until(qapp, lambda: a2.page_name == STAGE_REMOVE_KEY)
-    assert a2.is_visible()
+    assert a2.is_visible() and ctl2.main.current_page() == "setup"
 
 
 def test_missed_key_page(qapp, setup_env):
@@ -403,29 +403,31 @@ def test_firmware_and_unsupported_pages(qapp, setup_env):
     assert "GeForce GTX 1080" in labels and "too old" in labels
 
 
-def test_phone_steps_fall_back_to_large_text(qapp, setup_env, monkeypatch):
+def test_phone_steps_inline_with_large_text_fallback(qapp, setup_env, monkeypatch):
     import nvidia_guardian.ui.setup_assistant as sa
+    from PySide6.QtWidgets import QApplication, QLabel
 
     monkeypatch.setattr(sa, "qr_pixmap", lambda text: None)
-    ctl, _, _ = setup_env("setup-already-signed-nvidia")
-    a = ctl.setup_assistant()
-    a.open()
-    d = a.show_phone_steps("enroll")
-    assert d.property("has_qr") is False
-    from PySide6.QtWidgets import QLabel
+    ctl, _, d = setup_env("setup-fresh")
+    for f in (d / "after-setup").iterdir():
+        (d / f.name).write_text(f.read_text())
+    ctl.settings.switched_here = True
+    a = open_at(qapp, ctl, STAGE_ENROLL_REBOOT)
+    click(qapp, a, "phone")
+    panel = a.phone_panel
+    assert panel is not None and panel.property("has_qr") is False
+    assert panel.isVisibleTo(ctl.main) and a._guide_box.isHidden()
+    assert any("Enroll MOK" in w.text() for w in panel.findChildren(QLabel))
+    assert [w for w in QApplication.topLevelWidgets() if w.isVisible()] == [ctl.main]
+    click(qapp, a, "phone")                            # "Back to the pictures"
+    assert panel.isHidden() and not a._guide_box.isHidden()
 
-    assert any("Enroll MOK" in w.text() for w in d.findChildren(QLabel))
 
-
-def test_readiness_dialog_opens_assistant(qapp, setup_env):
-    from nvidia_guardian.ui.dialogs import ReadinessDialog
-
+def test_compatibility_page_opens_assistant(qapp, setup_env):
     ctl, _, _ = setup_env("setup-incomplete")
-    ctl._readiness_factory = ReadinessDialog
     ctl.open_readiness()
-    ctl._readiness.setup_button.click()
-    assert ctl.assistant is not None and ctl.assistant.is_visible()
-    ctl._readiness.close()
+    ctl.compat.setup_button.click()
+    assert ctl.assistant.is_visible() and ctl.main.current_page() == "setup"
 
 
 # ---- wording rule on the assistant's screens ----------------------------------------------
@@ -441,10 +443,10 @@ def visible_texts(a):
 
     out = []
     for cls in (QLabel, QPushButton, QCheckBox):
-        for w in a.window.findChildren(cls):
-            if w.isVisibleTo(a.window) and not a.output_view.isAncestorOf(w):
+        for w in a.widget.findChildren(cls):
+            if w.isVisibleTo(a.widget) and not a.output_view.isAncestorOf(w):
                 out.append(QUOTED.sub("", w.text()))
-    out.append(a.window.windowTitle())
+    out.append(a.widget.window().windowTitle())
     if a.progress is not None:
         out += list(a.progress.statuses())
     return out

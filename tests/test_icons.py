@@ -15,7 +15,7 @@ ASSETS = ROOT / "nvidia_guardian" / "assets"
 
 def test_assets_are_exactly_the_icon_set():
     names = sorted(p.name for p in ASSETS.iterdir() if p.is_file())
-    assert names == sorted([f"nv-guardian-blue-{s}.png" for s in ICON_SIZES] + [SOURCE_ICON])
+    assert names == sorted([f"nv-guardian-{s}.png" for s in ICON_SIZES] + [SOURCE_ICON])
 
 
 def test_mok_illustrations_are_drawn_svgs():

@@ -3,11 +3,11 @@
 Flow:
     available.json changes (QFileSystemWatcher) / timer / after an action
       → SnapshotLoader (status --json, check --json, available.json)
-      → tray state + main window + maybe the update popup
-    popup / tray menu / update window
+      → tray state + main window pages + maybe the update popup
+    popup / tray menu / sidebar / in-page buttons
+      → the one main window, at the right page (``navigate``)
       → ActionRunner (pkexec helper <action>) → refresh
-    setup assistant (opened on startup until setup is confirmed, or from the
-    game compatibility check)
+    Setup page (opened on startup until setup is confirmed)
       → run_action() on the same runner; the assistant shows the results
 
 One helper action runs at a time. The popup is shown once per update per
@@ -53,7 +53,15 @@ from nvidia_guardian.ui.notifications import (
     ACTION_LATER,
     ACTION_SKIP,
     ACTION_UPDATE,
+    ACTION_DETAILS,
     UpdatePromptResult,
+)
+from nvidia_guardian.ui.main_window import (
+    PAGE_COMPAT,
+    PAGE_HOME,
+    PAGE_SETTINGS,
+    PAGE_SETUP,
+    PAGE_UPDATE,
 )
 from nvidia_guardian.ui.processes import ActionRunner, SnapshotLoader
 
@@ -71,8 +79,7 @@ class AppController(QObject):
         backend,
         tray,
         notifications,
-        update_window,
-        status_window=None,
+        main,
         *,
         settings: Settings | None = None,
         settings_file: Path | None = None,
@@ -81,8 +88,6 @@ class AppController(QObject):
         state: StateStore | None = None,
         loader: SnapshotLoader | None = None,
         runner: ActionRunner | None = None,
-        readiness_factory: Callable | None = None,
-        settings_factory: Callable | None = None,
         assistant_factory: Callable | None = None,
         parent: QObject | None = None,
     ) -> None:
@@ -90,8 +95,11 @@ class AppController(QObject):
         self.backend = backend
         self.tray = tray
         self.notifications = notifications
-        self.update_window = update_window
-        self.status_window = status_window
+        self.main = main
+        self.update_window = main.update_page
+        self.home = main.home
+        self.compat = main.compat
+        self.settings_page = main.settings_page
         self._settings_file = settings_file
         self._autostart_file = autostart_file
         self.settings = settings if settings is not None else load_settings(settings_file)
@@ -99,8 +107,6 @@ class AppController(QObject):
         self.state = state or StateStore()
         self.loader = loader or SnapshotLoader(backend, self)
         self.runner = runner or ActionRunner(self)
-        self._readiness_factory = readiness_factory
-        self._settings_factory = settings_factory
         self._assistant_factory = assistant_factory
         self.assistant = None
         # The setup assistant started the running action and shows its result.
@@ -111,7 +117,6 @@ class AppController(QObject):
         self._prompt_key: tuple[str, str] | None = None
         # "" / "running" (check-update started) / "done" (next snapshot reports it)
         self._manual_check = ""
-        self._readiness = None
         self._watcher: QFileSystemWatcher | None = None
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
@@ -133,20 +138,35 @@ class AppController(QObject):
         self.runner.progress.connect(self._on_progress)
         self.runner.finished.connect(self._on_action_finished)
         self.tray.check_requested.connect(self.check_now)
+        self.tray.open_main_requested.connect(self.open_home)
         self.tray.open_update_requested.connect(self.open_update_window)
         self.tray.readiness_requested.connect(self.open_readiness)
         self.tray.settings_requested.connect(self.open_settings)
+        self.main.page_requested.connect(self.navigate)
+        self.main.closed.connect(self._save_geometry)
         self.update_window.update_requested.connect(self.start_update)
         self.update_window.reboot_requested.connect(self.reboot)
-        if self.status_window is not None:
-            self.status_window.check_requested.connect(self.check_now)
-            self.status_window.refresh_requested.connect(self.refresh)
-            self.status_window.readiness_requested.connect(self.open_readiness)
+        self.update_window.snooze_requested.connect(self.snooze_update)
+        self.update_window.skip_requested.connect(self.skip_update)
+        self.update_window.check_requested.connect(self.check_now)
+        self.update_window.home_requested.connect(self.open_home)
+        self.home.check_requested.connect(self.check_now)
+        self.home.refresh_requested.connect(self.refresh)
+        self.home.readiness_requested.connect(self.open_readiness)
+        self.home.update_requested.connect(self.open_update_window)
+        self.home.detected.connect(self._on_detected)
+        self.compat.setup_requested.connect(self.open_setup)
+        self.compat.recheck_requested.connect(self.refresh)
+        self.settings_page.saved.connect(self.apply_settings_page)
+        self.main.restore_geometry_hex(self.settings.window_geometry)
+        self.setup_assistant()
         self._watch()
         self._timer.start()
         self.refresh()
 
     def stop(self) -> None:
+        if self._started and self.main.isVisible():
+            self._save_geometry()
         self._timer.stop()
         self._debounce.stop()
         self.notifications.close()
@@ -202,8 +222,8 @@ class AppController(QObject):
         self.update_tray()
         self._bus.publish(TOPIC_SNAPSHOT_CHANGED, snap)
         self.snapshot_changed.emit(snap)
-        if self._readiness is not None and self._readiness.isVisible():
-            self._readiness.show_check(snap.check)
+        self.compat.show_check(snap.check)
+        self._refresh_update_page()
         manual = self._manual_check == "done"
         if manual:
             self._manual_check = ""
@@ -222,10 +242,10 @@ class AppController(QObject):
         state = self.current_tray_state()
         self.tray.set_state(state, update_ready=self._update_key() is not None)
         self.state.set(state, self.snapshot)
-        if self.status_window is not None:
-            self.status_window.set_busy(self.busy())
-            if self.snapshot is not None:
-                self.status_window.show_snapshot(self.snapshot, state)
+        self.main.set_nav_enabled(not self.busy())
+        self.home.set_busy(self.busy())
+        if self.snapshot is not None:
+            self.home.show_snapshot(self.snapshot, state)
 
     def maybe_prompt(self, manual: bool = False) -> bool:
         key = self._update_key()
@@ -266,7 +286,7 @@ class AppController(QObject):
         log.info("popup choice: %s", result)
         if key is None:
             return
-        if result.action == ACTION_UPDATE:
+        if result.action in (ACTION_UPDATE, ACTION_DETAILS):
             self.open_update_window()
         elif result.action == ACTION_LATER:
             self.settings.snooze(key, result.snooze_days or self.settings.default_snooze_days)
@@ -284,33 +304,78 @@ class AppController(QObject):
             log.error("could not save settings: %s", exc)
             self.message.emit(APP_NAME, f"Could not save settings: {exc}")
 
-    # ---- windows ------------------------------------------------------------------
+    # ---- the main window's pages --------------------------------------------------
+
+    def navigate(self, page: str) -> None:
+        """A sidebar section was picked: fill the page with fresh data and show it."""
+        {
+            PAGE_HOME: self.open_home,
+            PAGE_UPDATE: self.open_update_window,
+            PAGE_COMPAT: self.open_readiness,
+            PAGE_SETUP: self.open_setup,
+            PAGE_SETTINGS: self.open_settings,
+        }[page]()
+
+    def open_home(self) -> None:
+        self.main.show_page(PAGE_HOME)
 
     def open_update_window(self) -> bool:
+        """Driver update page. True if it offers an update (or one is running)."""
         if self.update_window.running:
-            self.update_window.window.show()
-            self.update_window.window.raise_()
+            self.update_window.present()
             return True
         av = self.snapshot.available if self.snapshot else None
         if av is None or not av.has_update:
-            self.message.emit(APP_NAME, "No driver update is available.")
+            self.update_window.show_no_update(self._last_check_note())
             return False
         self.notifications.close()
-        self.update_window.open(av, self.snapshot.status, self.gpu)
+        self.update_window.open(av, self.snapshot.status, self.gpu,
+                                self.settings.default_snooze_days)
         return True
 
+    def _refresh_update_page(self) -> None:
+        """Keep an open Driver update page current, without bringing it forward."""
+        page = self.update_window
+        if not page.is_visible() or page.running or page.end_state is not None:
+            return
+        av = self.snapshot.available if self.snapshot else None
+        if av is not None and av.has_update:
+            page.open(av, self.snapshot.status, self.gpu, self.settings.default_snooze_days,
+                      present=False)
+        else:
+            page.show_no_update(self._last_check_note(), present=False)
+
+    def snooze_update(self, days: int) -> None:
+        key = self._update_key()
+        if key is None:
+            return
+        self.settings.snooze(key, days)
+        self._prompted.discard(key)  # may prompt again once the snooze ends
+        self._save()
+        self.update_tray()
+        self.open_home()
+
+    def skip_update(self) -> None:
+        key = self._update_key()
+        if key is None:
+            return
+        self.settings.skip(key)
+        self._save()
+        self.update_tray()
+        self.open_home()
+
     def open_readiness(self) -> None:
-        if self._readiness_factory is None:
-            from nvidia_guardian.ui.dialogs import ReadinessDialog
-            self._readiness_factory = ReadinessDialog
-        if self._readiness is None:
-            self._readiness = self._readiness_factory()
-            if hasattr(self._readiness, "setup_requested"):
-                self._readiness.setup_requested.connect(self.open_setup)
-        self._readiness.show_check(self.snapshot.check if self.snapshot else None)
-        self._readiness.show()
-        self._readiness.raise_()
+        self.compat.show_check(self.snapshot.check if self.snapshot else None)
+        self.main.show_page(PAGE_COMPAT)
         self.refresh()
+
+    def _on_detected(self, info) -> None:
+        if info is not None:
+            self.gpu = info.gpu_model
+
+    def _save_geometry(self) -> None:
+        self.settings.window_geometry = self.main.geometry_hex()
+        self._save()
 
     def setup_assistant(self):
         if self.assistant is None:
@@ -318,9 +383,8 @@ class AppController(QObject):
                 from nvidia_guardian.ui.processes import SetupLoader
                 from nvidia_guardian.ui.setup_assistant import SetupAssistant
 
-                label = "FAKE BACKEND" if getattr(self.backend, "fake", False) else ""
                 self._assistant_factory = lambda c: SetupAssistant(
-                    c, SetupLoader(c.backend, c), label=label)
+                    c, SetupLoader(c.backend, c), host=c.main, parent=c)
             self.assistant = self._assistant_factory(self)
             self.assistant.completed.connect(self._on_setup_completed)
         return self.assistant
@@ -349,20 +413,20 @@ class AppController(QObject):
             log.error("could not change autostart: %s", exc)
 
     def open_settings(self) -> None:
-        if self._settings_factory is None:
-            from nvidia_guardian.ui.dialogs import SettingsDialog
-            self._settings_factory = SettingsDialog
-        dialog = self._settings_factory(self.settings, autostart_enabled(self._autostart_file))
-        if dialog.exec():
-            self.apply_settings_dialog(dialog)
+        self.settings_page.load(self.settings, self.autostart_on())
+        self.main.show_page(PAGE_SETTINGS)
 
-    def apply_settings_dialog(self, dialog) -> None:
-        autostart = dialog.apply_to(self.settings)
-        self._save()
+    def apply_settings_page(self) -> None:
+        autostart = self.settings_page.apply_to(self.settings)
+        ok = True
         try:
+            save_settings(self.settings, self._settings_file)
             set_autostart(autostart, self._autostart_file)
         except OSError as exc:
-            self.message.emit(APP_NAME, f"Could not change autostart: {exc}")
+            log.error("could not save settings: %s", exc)
+            ok = False
+        self.settings_page.load(self.settings, self.autostart_on())
+        self.settings_page.show_saved(ok)
         self.update_tray()
 
     # ---- helper actions -----------------------------------------------------------
@@ -370,9 +434,10 @@ class AppController(QObject):
     def run_action(self, action: str, stdin: bytes | None = None) -> bool:
         """Run a helper action for the setup assistant, which shows its output
         and result itself. ``stdin`` (one-time passwords) is never logged."""
+        self._external_action = True  # before starting: a missing helper finishes at once
         if not self._run(action, stdin):
+            self._external_action = False
             return False
-        self._external_action = True
         return True
 
     def _run(self, action: str, stdin: bytes | None = None) -> bool:

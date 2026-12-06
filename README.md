@@ -23,6 +23,14 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 
 What works now:
 
+- **One main window** (about 940×720, remembers its size and position), like
+  the NVIDIA app on Windows: a sidebar with the icon and **Home · Driver
+  update · Game compatibility · Setup · Settings**. Every page is laid out from
+  the top in a readable-width column with normal spacing; spare space stays at
+  the bottom. Tray items, popup buttons and in-page buttons all open this
+  window at the right page; there is only ever one, brought to the front if
+  it's open. Nothing else opens a window except the system password prompt.
+  The sidebar is disabled while a password-protected action runs.
 - **Tray icon** (CrowOfTheNorth's shield icon, all sizes in one QIcon) that shows the real
   state with a small dot in the bottom-right corner: none = up to date, amber =
   update available, purple = reboot required, red = needs attention, blue =
@@ -32,26 +40,31 @@ What works now:
 - **Update popup** when `/var/lib/signed-nvidia/available.json` reports a new
   driver: "NVIDIA X is available. Includes a Linux system update." (no raw
   kernel strings in the popup or tray) with Update now · Remind me in
-  1 day · Skip this version · Details (1 day / 3 days / 1 week). After 14 days
+  1 day · Skip this version · Details (opens the Driver update page, which
+  has the 1 day / 3 days / 1 week choice). After 14 days
   on an old driver it adds the kernel security sentence. Skip and snooze are
   per (driver, kernel) pair, so a newer driver or kernel pops up again.
-- **Update window:** an ordinary dialog sized to its content: a "620.85.02 →
+- **Driver update page:** a "620.85.02 →
   625.12.04" header with the exact current/available driver and kernel builds
   and the GPU right under it, a short "What happens" paragraph, and "View
   NVIDIA's release notes" (NVIDIA's page via GitHub, or the GitHub release tag
   page while offline; "Release notes unavailable." only if GitHub says there
-  is no such release). Then a progress bar and step list driven only
+  is no such release), then Skip this version · Remind me in [1 day ▾] ·
+  Update now. Then a progress bar and step list driven only
   by the helper's `@@PROGRESS` lines, with a collapsible log. The ending
   comes only from the exit code: 20 → Reboot now / Later, 0 → done, password
   prompt cancelled → nothing changed, anything else → didn't finish (log opens).
-- **Main window** with GPU, driver, kernel, signer, Secure Boot, key and last
-  check, plus a read-only readiness list (plain words; backend details under
-  "Show details").
-- **Settings:** popup on/off, "Remind me later" default, start at login
+  With no update, the page says so and offers "Check for updates now".
+- **Home page:** graphics card, loaded driver, an update card when there is
+  one, the last check, and the system facts under "Show details".
+- **Game compatibility page:** the pass/fail list in plain words (backend
+  details under "Show details"), Check again, Open setup assistant.
+- **Settings page:** popup on/off, "Remind me later" default, start at login
   (`~/.config/autostart/nvidia-guardian.desktop`), forget skipped version.
   Stored in `~/.config/nvidia-guardian/settings.json` (honours `XDG_CONFIG_HOME`).
-- **Setup assistant** (Phase 3): opens on launch until setup is confirmed, and
-  from Game compatibility check → "Open setup assistant". It always shows the
+- **Setup page** (Phase 3 setup assistant): opens on launch until setup is
+  confirmed, and from the sidebar or Game compatibility → "Open setup
+  assistant". It always shows the
   first step this computer still needs, worked out from real state
   (`status`/`check`/`kargs --json`, `lspci`, `/run/ostree-booted`), so it
   resumes by itself after every restart and never repeats a finished step:
@@ -65,7 +78,7 @@ What works now:
      to the helper's stdin, never logged or stored) → illustrated guide to the
      blue screen (drawn mockups, step by step, plus "Show these steps on my
      phone") → **Reboot now**.
-  6. Driver not installed/running → same progress view as the update window → restart.
+  6. Driver not installed/running → same progress view as the Driver update page → restart.
   7. Old akmods key still trusted → new one-time password → "Delete" guide → restart.
   8. Anything else still failing → plain list, **Check again**.
   9. All good → "You're ready for anti-cheat games" or, when nothing had to
@@ -135,7 +148,7 @@ tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 | `reboot-pending` | Reboot badge |
 | `offline` | Warning; "Check for updates now" fails politely |
 | `update-fails` | Update stops at step 4, log opens, Update now can retry |
-| `setup-incomplete` | Warning; readiness list shows two ✘ items; the assistant opens at the startup settings |
+| `setup-incomplete` | Warning; Game compatibility shows two ✘ items; Setup opens at the startup settings |
 | `setup-fresh` | RPM Fusion driver: walk the whole switch, from "What will happen" to the final screen (see below) |
 | `setup-key-missed` | Restarted but the blue screen was missed: "The security key wasn't added", try again |
 | `setup-remove-key` | Universal Blue driver running, old key still there: opens at "Remove the old security key" |
@@ -216,19 +229,20 @@ so no window appears.
 | `nvidia_guardian/models.py`, `state.py`, `constants.py` | JSON contracts (`available.json`, `status`, `check`), state, constants | `shared/models.py`, `daemon/state.py`, `shared/constants.py` |
 | `nvidia_guardian/ui/tray.py` | Tray icon + menu | `QtTrayManager` in `dev/visual_test.py` |
 | `nvidia_guardian/ui/resources.py` | Assets + per-state badge icons | new |
-| `nvidia_guardian/ui/notifications.py` | Update popup (`notify-send` actions, dialog fallback) | `agent/notifications.py`, `QtNotificationManager` |
-| `nvidia_guardian/ui/update_window.py` | Update window, async release notes | `QtUpdateWindow` (fake steps, `.run` download and scraping removed) |
+| `nvidia_guardian/ui/main_window.py` | The one window: sidebar, page stack, layout helpers, saved geometry | replaces the separate windows and dialogs |
+| `nvidia_guardian/ui/notifications.py` | Update popup (`notify-send` actions; Details / no notify-send → Driver update page) | `agent/notifications.py`, `QtNotificationManager` |
+| `nvidia_guardian/ui/update_page.py` | Driver update page, async release notes | `QtUpdateWindow` (fake steps, `.run` download and scraping removed) |
 | `nvidia_guardian/ui/processes.py` | `QProcess` runners (helper actions; status/check for the tray, status/check/kargs/lspci for setup) | new |
 | `nvidia_guardian/setup_stage.py` | Which setup step this computer is on, from real state only | new |
 | `nvidia_guardian/probe.py` | GPU generation from `lspci -nn`, Atomic Fedora | new |
-| `nvidia_guardian/ui/setup_assistant.py` | The setup assistant | new (replaces the archive's wizard ideas) |
-| `nvidia_guardian/ui/progress.py` | Step list + progress bar shared by the update window and the assistant | split out of `update_window.py` |
+| `nvidia_guardian/ui/setup_assistant.py` | The setup assistant (Setup page) | new (replaces the archive's wizard ideas) |
+| `nvidia_guardian/ui/progress.py` | Step list + progress bar shared by the Driver update and Setup pages | split out of the update window |
 | `nvidia_guardian/ui/qr.py` | QR code for the phone (optional `python3-qrcode`) | new |
 | `nvidia_guardian/assets/mok/*.svg`, `tools/make_mok_screens.py` | Drawn mockups of the blue key screen, and their generator | new |
 | `tools/make_setup_fixtures.py` | Writes the `tests/fixtures/setup-*` scenarios | new |
-| `nvidia_guardian/ui/status_window.py` | Main window | replaces the `VisualTestWindow` debug panel |
-| `nvidia_guardian/ui/dialogs.py` | Settings and readiness dialogs | new |
-| `nvidia_guardian/icons.py`, `assets/nv-guardian-blue-<size>.png` | CrowOfTheNorth's icon in 16–512 px, used for tray, windows, notifications and the autostart entry. `nv-guardian-blue-source.png` is the 1254 px master: kept in the repo, never loaded, not packaged | new (the archive's NVIDIA-logo `tray-icon.png` was removed) |
+| `nvidia_guardian/ui/home_page.py` | Home page | replaces the `VisualTestWindow` debug panel |
+| `nvidia_guardian/ui/pages.py` | Game compatibility and Settings pages | new |
+| `nvidia_guardian/icons.py`, `assets/nv-guardian-<size>.png` | CrowOfTheNorth's icon in 16–512 px, used for tray, windows, notifications and the autostart entry. `nv-guardian-source.png` is the 1254 px master: kept in the repo, never loaded, not packaged | new (the archive's NVIDIA-logo `tray-icon.png` was removed) |
 | `helper/` | Root helper + polkit policy (`make install-helper`) | rewrite of the skeleton policy |
 | `tests/` | pytest suite | new |
 
@@ -238,7 +252,7 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 
 ## Decisions made in Phase 0
 
-- ~~The update window has one size everywhere, 900×640.~~ Replaced in the Phase 3 polish: the window is a normal dialog sized to its content.
+- ~~The update window has one size everywhere, 900×640.~~ Replaced: there is one main window (about 940×720) and the update is a page in it.
 - The archive's "Check for Update" menu item was dropped: it never checked anything. Phase 2 adds a real one.
 - The `NG_USE_MOCK*` environment variables were dropped. Phase 2's `--fake-backend` fixtures replace them.
 
@@ -246,9 +260,10 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 
 - The popup is a real Plasma notification with buttons (`notify-send --action`,
   run in a `QProcess`). Notifications only have flat buttons, so "Remind me" in
-  the popup uses the default snooze from Settings; **Details** opens a dialog
-  with the 1 day / 3 days / 1 week choice. Without `notify-send`, the dialog is
-  shown directly.
+  the popup uses the default snooze from Settings; **Details** opens the
+  Driver update page, which has the 1 day / 3 days / 1 week choice. Without
+  `notify-send`, that page opens directly. (Before the one-window change this
+  was a separate dialog.)
 - An update is the (driver, kernel) pair: skipping 625.12.04 on kernel 7.4.2
   doesn't hide 625.12.04 on a newer kernel (that one carries kernel security fixes).
 - A dismissed popup (closed without a choice) doesn't come back in the same
@@ -287,4 +302,22 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   version", since restore is Phase 4.
 - `adopt` and `adopt-no-timer` were added to the helper's allowlist. The daily-check
   checkbox picks between them, so the helper still takes exactly one argument.
+
+## Decisions made for the one-window layout (before Phase 4)
+
+- `MainWindow` owns a `QStackedWidget`; each page is a plain widget wrapped
+  by `page_column` (scrollable, max ~680 px wide, top-aligned, stretch below),
+  so nothing is stretched to fill the height.
+- The sidebar only *asks* for a page (`page_requested`); the controller fills
+  it with fresh data, then shows it. Tray, popup and buttons use the same path.
+- The snooze choice moved into the Driver update page, and "Show these steps
+  on my phone" became an inline panel on the Setup page ("Back to the
+  pictures"), so no separate window is needed for either.
+- Closing the window hides it (the app keeps running in the tray); its size
+  and position are saved in the settings file (`window_geometry`).
+- Icon files are named `nv-guardian-<size>.png` and `nv-guardian-source.png`
+  (renamed with `git mv`, history follows them).
+- For Phase 4 (approved, not built yet): the helper's `self-update` action
+  will be the one exception to "exactly one argument". It will accept only a
+  path inside Guardian's own private download directory, and validate it.
 

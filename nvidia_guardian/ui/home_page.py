@@ -1,4 +1,4 @@
-"""Main window opened from the tray ("Open NV Guardian").
+"""Home page of the main window: driver status, update card, last check.
 
 Replaces the archived debug panel (``VisualTestWindow``). Shows only real
 facts: GPU detection (worker thread) plus the latest backend ``Snapshot``
@@ -10,18 +10,17 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
-    QMainWindow,
     QPushButton,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from nvidia_guardian.constants import APP_NAME
+from nvidia_guardian.constants import HELD_WARNING_DAYS
 from nvidia_guardian.driver_info import detect
 from nvidia_guardian.models import DriverVersionInfo
 from nvidia_guardian.snapshot import (
@@ -29,9 +28,15 @@ from nvidia_guardian.snapshot import (
     NO_STATUS,
     Snapshot,
     TrayState,
+    HELD_SECURITY_TEXT,
+    SYSTEM_UPDATE_TEXT,
+    TRAY_UPDATE,
+    driver_changes,
     friendly_time,
-    update_summary,
+    includes_system_update,
+    update_headline,
 )
+from nvidia_guardian.ui.main_window import bold_font, card, page_title
 
 log = logging.getLogger(__name__)
 
@@ -69,55 +74,76 @@ def _v(value, missing: str = "unknown") -> str:
     return str(value)
 
 
-class StatusWindow(QMainWindow):
+class HomePage(QWidget):
     detected = Signal(object)  # DriverVersionInfo | None
     check_requested = Signal()
     refresh_requested = Signal()
     readiness_requested = Signal()
+    update_requested = Signal()
 
-    def __init__(self, detect_fn: Callable[[], DriverVersionInfo] = detect, label: str = "") -> None:
-        super().__init__()
+    def __init__(self, detect_fn: Callable[[], DriverVersionInfo] = detect,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
         self._detect_fn = detect_fn
         self.last_info: DriverVersionInfo | None = None
-        self.setWindowTitle(f"{APP_NAME} [{label}]" if label else APP_NAME)
-        self.resize(560, 300)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        layout.addWidget(page_title("Home"))
 
-        root = QWidget()
-        layout = QVBoxLayout(root)
-        title = QLabel(APP_NAME + (f"  [{label}]" if label else ""))
-        title.setStyleSheet("font-weight: bold; font-size: 14px;")
+        # Driver status.
+        status_card, sl = card()
         self.state_label = QLabel("Reading status…")
         self.state_label.setWordWrap(True)
-        self.state_label.setStyleSheet("font-weight: bold;")
-        self.gpu_label = QLabel("GPU: detecting…")
+        self.state_label.setFont(bold_font(self.state_label))
+        self.gpu_label = QLabel("Graphics card: detecting…")
         self.driver_label = QLabel("Loaded driver: detecting…")
         self.details_label = QLabel("")
         self.details_label.setWordWrap(True)
+        self.details_label.setTextInteractionFlags(
+            self.details_label.textInteractionFlags() | Qt.TextInteractionFlag.TextSelectableByMouse)
         self.details_button = QToolButton()
         self.details_button.setCheckable(True)
         self.details_button.setAutoRaise(True)
         self.details_button.toggled.connect(self.set_details_visible)
+        for w in (self.state_label, self.gpu_label, self.driver_label):
+            sl.addWidget(w)
+        sl.addWidget(self.details_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        sl.addWidget(self.details_label)
+        layout.addWidget(status_card)
+
+        # Update available (only when there is one).
+        self.update_card, ul = card()
+        self.update_title = QLabel()
+        self.update_title.setWordWrap(True)
+        self.update_title.setFont(bold_font(self.update_title))
+        self.update_text = QLabel()
+        self.update_text.setWordWrap(True)
+        self.view_update_button = QPushButton("View update")
+        self.view_update_button.clicked.connect(self.update_requested.emit)
+        ul.addWidget(self.update_title)
+        ul.addWidget(self.update_text)
+        ul.addWidget(self.view_update_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.update_card.setVisible(False)
+        layout.addWidget(self.update_card)
+
+        # Last check + actions.
+        check_card, cl = card()
         self.updates_label = QLabel("Update check: waiting for data…")
         self.updates_label.setWordWrap(True)
-
         buttons = QHBoxLayout()
-        self.refresh_button = QPushButton("Refresh")
         self.check_button = QPushButton("Check for updates now")
-        self.readiness_button = QPushButton("Game compatibility check…")
-        for b in (self.refresh_button, self.check_button, self.readiness_button):
+        self.refresh_button = QPushButton("Refresh")
+        self.readiness_button = QPushButton("Game compatibility check")
+        for b in (self.check_button, self.refresh_button, self.readiness_button):
             buttons.addWidget(b)
         buttons.addStretch()
         self.refresh_button.clicked.connect(self.refresh)
         self.check_button.clicked.connect(self.check_requested.emit)
         self.readiness_button.clicked.connect(self.readiness_requested.emit)
-
-        for w in (title, self.state_label, self.gpu_label, self.driver_label, self.updates_label):
-            layout.addWidget(w)
-        layout.addStretch()
-        layout.addLayout(buttons)
-        layout.addWidget(self.details_button)
-        layout.addWidget(self.details_label)
-        self.setCentralWidget(root)
+        cl.addWidget(self.updates_label)
+        cl.addLayout(buttons)
+        layout.addWidget(check_card)
         self.set_details_visible(False)
 
         self._signals = _DetectSignals(self)
@@ -138,6 +164,8 @@ class StatusWindow(QMainWindow):
 
     def show_snapshot(self, snap: Snapshot, state: TrayState) -> None:
         self.state_label.setText("\n".join([state.title, *state.details]))
+        # With an update, the update card below says it; don't repeat it here.
+        self.state_label.setVisible(state.kind != TRAY_UPDATE)
         st = snap.status
         if st is None:
             self.details_label.setText(NO_STATUS)
@@ -150,17 +178,24 @@ class StatusWindow(QMainWindow):
                 f"{_v(st.ublue_key_enrolled)} · Daily update check: {daily}"
             )
         av = snap.available
+        has_update = av is not None and av.has_update
+        self.update_card.setVisible(has_update)
+        if has_update:
+            self.update_title.setText(update_headline(av))
+            extra = [SYSTEM_UPDATE_TEXT] if driver_changes(av) and includes_system_update(av) else []
+            if av.held_days is not None and av.held_days >= HELD_WARNING_DAYS:
+                extra.append(HELD_SECURITY_TEXT)
+            self.update_text.setText(" ".join(extra))
+            self.update_text.setVisible(bool(extra))
         if av is None:
-            self.updates_label.setText("Guardian hasn't checked for driver updates yet.")
+            self.updates_label.setText("NV Guardian hasn't checked for driver updates yet.")
         else:
             line = f"Last update check: {friendly_time(av.checked_at)}"
             if av.error:
                 line += f"\n{CHECK_FAILED}"
                 if av.last_success_at:
                     line += f" (last successful check: {friendly_time(av.last_success_at)})"
-            if av.has_update:
-                line += f"\n{update_summary(av)}"
-            elif av.update_available is False:
+            if av.update_available is False:
                 line += "\nNo newer driver than the installed one."
             self.updates_label.setText(line)
 
@@ -168,9 +203,9 @@ class StatusWindow(QMainWindow):
         self.refresh_button.setEnabled(True)
         self.last_info = info
         if info is None:
-            self.gpu_label.setText("GPU: detection failed (see log)")
+            self.gpu_label.setText("Graphics card: couldn't be detected")
             self.driver_label.setText("Loaded driver: unknown")
         else:
-            self.gpu_label.setText(f"GPU: {info.gpu_model}")
+            self.gpu_label.setText(f"Graphics card: {info.gpu_model}")
             self.driver_label.setText(f"Loaded driver: {info.installed_version}")
         self.detected.emit(info)
