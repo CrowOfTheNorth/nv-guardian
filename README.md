@@ -268,6 +268,9 @@ the blue MOK screen was missed), so offer to try again. Stored in
 
 `update --progress` adds lines like `@@PROGRESS 4 8 Installing the new kernel and driver`.
 The message is shown to end users as is, so it uses plain words (no package or tool names).
+If a first install fails part way, `@@PROGRESS-UNDO <step> <total> <message>` means that
+the running step failed and is being undone. With exit code 44, each `@@LEFT <text>`
+line names one thing that couldn't be put back.
 
 `setup --password-stdin`, `mok-cleanup --password-stdin --yes`, `restore --password-stdin --yes` and `remove-key --password-stdin --yes` read the one-time
 MOK password (8–256 characters) from stdin, hash it with `mokutil --generate-hash` (also
@@ -298,6 +301,39 @@ transaction, before it changes anything. The hold in `dnf.conf` is written only
 after the new driver is in place: a failed first install leaves `dnf.conf` byte
 for byte as it was, and a failed update keeps the existing hold.
 
+Downloads from the archive and Koji are tried five times with longer and longer
+pauses, carrying on where they stopped. Kernel packages stay in
+`/var/cache/signed-nvidia` (root only) until an install succeeds, and their
+signature is checked again every time they're used.
+
+dnf gets these packages and the ones from the image as files, and doesn't check
+signatures on those ("skipped OpenPGP checks for N packages"). So right before
+the install, `update` compares each file with the checksum taken when it was
+verified, makes sure dnf's plan holds no other files, and logs every one.
+
+### Only the driver
+
+The install adds no recommended packages and never updates the rest of the
+system along the way. If the driver needs newer versions of packages that are
+already installed, `update` stops (exit 45) and asks for Fedora's updates first.
+On a first install it finds that out before the big download.
+
+### When an install fails
+
+Any failure counts, also a package script that failed while dnf exits 0. A
+failed **first install** is undone: the packages it added are removed, replaced
+ones (RPM Fusion's driver) are put back if they can still be had, and `/boot`,
+the boot entries with their kernel arguments, the default kernel, `grubenv`,
+`/etc/default/grub`, `/etc/kernel/cmdline` and the modprobe folders are restored
+from copies and compared. Exit 43 means all of it matches; exit 44 lists what
+doesn't. If the run was cut off (power, kill), the next `update` does this
+first. Files that something else changed since then keep that change and
+only lose the driver's kernel arguments.
+
+A failed **update** of a working driver can't be undone this way, because the
+old packages aren't available any more. The hold stays, and the kernel that
+has an NVIDIA module starts by default.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -311,6 +347,10 @@ for byte as it was, and a failed update keeps the existing hold.
 | 40 | not available right now: no driver image for this Fedora version, or Fedora doesn't offer its exact kernel (`update`, `can-install`). Nothing was changed |
 | 41 | a signature is missing, wrong or can't be checked (`update`, `check-update`). Nothing was changed |
 | 42 | a download or the test run of the install failed (`update`). Nothing was changed |
+| 43 | a first install failed part way and was undone; everything is as it was before (`update`) |
+| 44 | it failed part way and something couldn't be put back; the output lists it (`update`) |
+| 45 | Fedora's updates have to be installed first (`update`). Nothing was changed |
+| 46 | Fedora's download server had a problem, but the network works (`update`). Nothing was changed |
 | 50 | another run is still in progress after waiting a minute (`check-update`) or 30 minutes (`update`). Nothing was changed |
 
 ## Development

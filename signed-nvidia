@@ -182,9 +182,16 @@ usage_die() {
 }
 
 # Machine-readable progress for the GUI (only with --progress).
+PROGRESS_STEP=1
 progress() {
+  PROGRESS_STEP=$1
   (( PROGRESS )) || return 0
   printf '@@PROGRESS %d %d %s\n' "$1" "$2" "$3"
+}
+# The running step failed; what follows is the undo.
+progress_undo() {
+  (( PROGRESS )) || return 0
+  printf '@@PROGRESS-UNDO %d %d %s\n' "$PROGRESS_STEP" "$UPDATE_STEPS" "$1"
 }
 
 confirm() {
@@ -1842,12 +1849,12 @@ undo_install() {  # now|late
   UNDO_ACTIVE=0 GRUB_RESTORE="" UNDO_LEFT=()
   if [[ ! -s $d/kver ]] || ! t=$(mktemp -d); then
     UNDO_LEFT=("The record of how it was before can't be read, so nothing was undone.")
-    undo_report; return 1
+    undo_report "$mode"; return 1
   fi
   kver=$(cat "$d/kver") def=$(cat "$d/default")
   if [[ $mode == now ]]; then
     warn "the install failed, so it's being undone"
-    progress 5 "$UPDATE_STEPS" "The install failed; putting everything back"
+    progress_undo "Putting everything back the way it was"
   else
     log "An earlier install was cut off; undoing it first"
     progress 1 "$UPDATE_STEPS" "Undoing an earlier install that was cut off"
@@ -1920,7 +1927,9 @@ undo_install() {  # now|late
     if [[ $skip == "^kernel" && $f == *"-$kver"* ]]; then   # the kernel that's running stays, without the driver's settings
       printf '%s\n' "$f" >> "$t/later"
       if [[ $f == */loader/entries/*.conf ]]; then undo_args "$f"; fi
-    elif ! on_esp "$f" && ! owned_by_rpm "$f"; then
+    # A module setting goes even if its package couldn't be removed: it would
+    # keep nouveau off without a driver to replace it.
+    elif ! on_esp "$f" && { [[ $f != "$BOOT_DIR"/* ]] || ! owned_by_rpm "$f"; }; then
       rm -f "${f:?}"; info "removed: $f"
     fi
   done < <(LC_ALL=C comm -13 <(path_of < "$d/checksums") <(path_of < "$t/checksums"))
@@ -1951,10 +1960,10 @@ undo_install() {  # now|late
   rm -rf "${t:?}"
   # The record is only kept if there's more to undo, for one more try by the next update.
   if (( ${#UNDO_LEFT[@]} == 0 )) || [[ $mode == late ]]; then rm -rf "${d:?}"; fi
-  undo_report
+  undo_report "$mode"
 }
 
-undo_report() {
+undo_report() {  # late: for the log only, the install goes on
   local line
   if (( ${#UNDO_LEFT[@]} == 0 )); then
     log "Undone. Packages, startup files, module settings and the default kernel were compared with the state before the install."
@@ -1963,7 +1972,7 @@ undo_report() {
   warn "some of it couldn't be put back:"
   for line in "${UNDO_LEFT[@]}"; do
     printf '    %s\n' "$line" >&2
-    if (( PROGRESS )); then printf '@@LEFT %s\n' "$line"; fi
+    if (( PROGRESS )) && [[ ${1:-} != late ]]; then printf '@@LEFT %s\n' "$line"; fi
   done
   return 1
 }

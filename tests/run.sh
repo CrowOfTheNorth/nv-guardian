@@ -23,7 +23,7 @@ REAL_TOOLS=(
   bash sh cat cp mv rm rmdir mkdir ln ls touch chmod chown stat mktemp readlink realpath
   basename dirname head tail sort uniq wc tr cut paste tee comm cmp diff od
   grep sed awk gawk find xargs date sleep env id printf true false seq
-  sha256sum shred truncate flock openssl jq
+  sha256sum shred truncate flock openssl jq sync
 )
 mkdir -p "$T/realbin" "$T/home" "$T/tmp"
 for cmd in "${REAL_TOOLS[@]}"; do
@@ -77,7 +77,7 @@ MODULES_DIR="$M/lib-modules"
 AKMODS_CERT="$M/akmods-key.der"
 OSTREE_FLAG="$M/ostree-booted"
 BOOT_ID_FILE="$M/boot_id"
-GUARDIAN_ICON="$M/nvidia-guardian.png"
+GUARDIAN_ICON="$M/nv-guardian.png"
 STATE_DIR="$SN_T/state"
 LOCK_FILE="$SN_T/lock"
 DNF_CACHE="$SN_T/dnf-cache"
@@ -99,9 +99,19 @@ NVIDIA_VERSION_FILE="$SN_T/nvidia_version"
 GRUB_DEFAULTS="$SN_T/grub"
 KERNEL_CMDLINE="$SN_T/kernel_cmdline"
 UNIT_DIR="$SN_T/units"
-GUARDIAN_HELPER="$SN_T/libexec/nvidia-guardian/helper"
-GUARDIAN_CHECK_HELPER="$SN_T/libexec/nvidia-guardian/check-helper"
-GUARDIAN_POLICY="$SN_T/polkit/org.katahdin.nvidia-guardian.policy"
+CACHE_DIR="$SN_T/cache"
+BOOT_DIR="$M/boot"
+MODPROBE_DIRS=("$M/etc-modprobe.d" "$M/usr-modprobe.d")
+AKMODS_CACHE="$M/akmods"
+DOWNLOAD_WAITS=(0 0 0 0)
+LOOKUP_WAITS=(0 0)
+NET_PROBE_URL="https://probe.test"
+OLD_GUARDIAN_HELPER="$SN_T/libexec/old/helper"
+OLD_GUARDIAN_CHECK_HELPER="$SN_T/libexec/old/check-helper"
+OLD_GUARDIAN_POLICY="$SN_T/polkit/old.policy"
+GUARDIAN_HELPER="$SN_T/libexec/nv-guardian/helper"
+GUARDIAN_CHECK_HELPER="$SN_T/libexec/nv-guardian/check-helper"
+GUARDIAN_POLICY="$SN_T/polkit/org.katahdin.nv-guardian.policy"
 SELF_PATH="$SN_T/self/signed-nvidia"
 SELF_DIRS="$SN_T/self"
 uname() {
@@ -1088,7 +1098,7 @@ expect "restore --to something else: usage error" test "$RC" = 2
 sn "$T/nouveau.sh" restore --to nouveau --yes
 expect "nouveau: exit 0" test "$RC" = 0
 expect "nouveau: every installed NVIDIA package removed" grep -q 'dnf --setopt=disable_excludes=\* remove -y --noautoremove kmod-nvidia-7.3.6-300.fc45.x86_64 nvidia-driver nvidia-driver-libs nvidia-kmod-common' "$T/calls"
-expect "nouveau: blacklist arguments removed from boot entries" grep -q 'grubby --update-kernel=ALL --remove-args=rd.driver.blacklist=nouveau modprobe.blacklist=nouveau' "$T/calls"
+expect "nouveau: blacklist arguments removed from boot entries" grep -q 'grubby --update-kernel=ALL --remove-args=rd.driver.blacklist=nouveau,nova-core rd.driver.blacklist=nouveau modprobe.blacklist=nouveau' "$T/calls"
 expect "nouveau: /etc/default/grub keeps everything else" test "$(cat "$T/grub")" = $'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="rhgb quiet"\nGRUB_DISABLE_RECOVERY="true"'
 expect "nouveau: /etc/kernel/cmdline keeps everything else" test "$(cat "$T/kernel_cmdline")" = 'root=UUID=abc ro rhgb quiet'
 expect "nouveau: startup images rebuilt" grep -q 'dracut --force --regenerate-all' "$T/calls"
@@ -1142,10 +1152,10 @@ sn "$T/tk.sh" key_enrolled; expect "key not enrolled (exit 0): key_enrolled says
 
 purge_reset() {
   nouveau_reset; rm -rf "$T/protected.d" "$T/units" "$T/libexec" "$T/polkit" "$T/self" "$T/pki"
-  mkdir -p "$T/units" "$T/libexec/nvidia-guardian" "$T/polkit" "$T/self" "$T/pki"
+  mkdir -p "$T/units" "$T/libexec/nv-guardian" "$T/polkit" "$T/self" "$T/pki"
   for u in signed-nvidia-check.timer signed-nvidia-check.service signed-nvidia-flatpak.service; do echo "[Unit]" > "$T/units/$u"; done
   echo "[Unit]" > "$T/units/other.service"
-  echo helper > "$T/libexec/nvidia-guardian/helper"; echo check > "$T/libexec/nvidia-guardian/check-helper"; echo policy > "$T/polkit/org.katahdin.nvidia-guardian.policy"
+  echo helper > "$T/libexec/nv-guardian/helper"; echo check > "$T/libexec/nv-guardian/check-helper"; echo policy > "$T/polkit/org.katahdin.nv-guardian.policy"
   echo script > "$T/self/signed-nvidia"
   echo "[x]" > "$T/state/80-fortnite-on-linux.repo.bak"
   echo "[hook]" > "$T/state/nvidia-flatpak-sync.actions.bak"
@@ -1167,7 +1177,7 @@ purge_reset
 sn "$T/purge.sh" purge --yes
 expect "purge: exit 0" test "$RC" = 0
 expect "purge: our units removed, others kept" test ! -e "$T/units/signed-nvidia-check.timer" -a ! -e "$T/units/signed-nvidia-flatpak.service" -a -e "$T/units/other.service"
-expect "purge: both helpers and the polkit policy removed" test ! -e "$T/libexec/nvidia-guardian" -a ! -e "$T/polkit/org.katahdin.nvidia-guardian.policy"
+expect "purge: both helpers and the polkit policy removed" test ! -e "$T/libexec/nv-guardian" -a ! -e "$T/polkit/org.katahdin.nv-guardian.policy"
 expect "purge: state dir (with the old tools' backups) removed" test ! -e "$T/state"
 expect "purge: key copy removed" test ! -e "$T/pki"
 expect "purge: only the kernel arguments it added removed" test "$(cat "$T/grub")" = 'GRUB_CMDLINE_LINUX="rhgb quiet"'
@@ -1201,9 +1211,49 @@ excludes_validate() { :; }
 key_enrolled() { return 0; }
 carry_kernel_args() { :; }
 depmod() { :; }
-dracut() { echo "dracut" >> "$U/log"; [[ ! -e $U/dracut-fails ]]; }
+dracut() { echo "dracut" >> "$U/log"; [[ ! -e $U/dracut-fails ]] && echo "built" > "$BOOT_DIR/initramfs-$3.img"; }
+uname() { case ${1:-} in -r) cat "$U/running" ;; -m) echo x86_64 ;; esac; }
 grubby() {
-  case $1 in --default-kernel) echo /boot/vmlinuz-old ;; *) echo "grubby $*" >> "$U/log" ;; esac
+  local e
+  case $1 in
+    --default-kernel) e=$(sed -n 's/^saved_entry=id-//p' "$BOOT_DIR/grub2/grubenv"); echo "$BOOT_DIR/vmlinuz-$e" ;;
+    --info=ALL) for e in "$BOOT_DIR"/loader/entries/*.conf; do
+                  e=${e##*/id-}; e=${e%.conf}
+                  printf 'kernel="/boot/vmlinuz-%s"\nargs="%s"\n' "$e" "$(sed -n 's/^options //p' "$BOOT_DIR/loader/entries/id-$e.conf")"
+                done ;;
+    --set-default) echo "grubby $*" >> "$U/log"; sed -i "s/^saved_entry=.*/saved_entry=id-${2##*/vmlinuz-}/" "$BOOT_DIR/grub2/grubenv" ;;
+    *) echo "grubby $*" >> "$U/log" ;;
+  esac
+}
+grub2-editenv() {
+  case $2 in
+    list) cat "$1" ;;
+    set) if grep -q "^${3%%=*}=" "$1"; then sed -i "s/^${3%%=*}=.*/$3/" "$1"; else echo "$3" >> "$1"; fi ;;
+    unset) sed -i "/^$3=/d" "$1" ;;
+  esac
+}
+kernel-install() { :; }
+# What the driver's packages do to the boot settings, as seen in a VM: every
+# entry's options are rebuilt, "nomodeset" is dropped, and uninstalling them
+# takes out nothing but the one argument.
+NK=7.3.6-300.fc45.x86_64
+driver_scripts() {
+  local f a="rd.driver.blacklist=nouveau,nova-core"
+  for f in "$BOOT_DIR"/loader/entries/*.conf; do sed -i "s/^options .*/options ro $a my.arg=1/" "$f"; done
+  echo "GRUB_CMDLINE_LINUX=\"$a my.arg=1\"" > "$GRUB_DEFAULTS"; echo "ro $a my.arg=1" > "$KERNEL_CMDLINE"
+}
+driver_unscripts() {
+  sed -i 's/rd.driver.blacklist=nouveau,nova-core //' "$BOOT_DIR"/loader/entries/*.conf "$GRUB_DEFAULTS" "$KERNEL_CMDLINE"
+}
+kernel_scripts() {
+  echo kernel > "$BOOT_DIR/vmlinuz-$NK"; echo hmac > "$BOOT_DIR/.vmlinuz-$NK.hmac"; echo first > "$BOOT_DIR/initramfs-$NK.img"
+  echo "options ro my.arg=1" > "$BOOT_DIR/loader/entries/id-$NK.conf"
+  sed -i "s/^saved_entry=.*/saved_entry=id-$NK/" "$BOOT_DIR/grub2/grubenv"; chmod 600 "$BOOT_DIR/grub2/grubenv"
+}
+store_plan() {  # DIR, then "ACTION REPO NEVRA" lines on stdin: the file dnf5 --store writes
+  mkdir -p "$1"
+  jq -Rn '{rpms: [inputs | split(" ") | {nevra: .[2], action: .[0], reason: "User", repo_id: (if .[1] == "@System" then .[1] else "@stored_transaction(\(.[1]))" end), package_path: "./packages/x.rpm"}], version: "1.0"}' \
+    | sed 's#/#\\/#g' > "$1/transaction.json"
 }
 modinfo() { echo "ublue kernel"; }
 rpm2cpio() { :; }
@@ -1227,8 +1277,9 @@ skopeo() {
   [[ ! -e $U/unsigned-image ]] || { echo "Source image rejected: A signature was required, but no signature exists" >&2; return 1; }
   echo "image" >> "$U/fetched"
   local d=${!#}; d=${d#dir:}
-  local l; l=$(printf 'd%.0s' {1..64})
+  local l; l=$(sha256sum </dev/null | cut -d' ' -f1)
   mkdir -p "$d"; : > "$d/$l"
+  [[ ! -e $U/bad-layer ]] || echo other > "$d/$l"
   printf '{"config": {"digest": "sha256:%s"},\n "layers": [{"digest": "sha256:%s"}]}' "$(printf 'e%.0s' {1..64})" "$l" > "$d/manifest.json"
 }
 tar() {
@@ -1240,19 +1291,30 @@ tar() {
   esac
 }
 curl() {
-  local url=${!#} out="" head=0 f
-  while (( $# )); do case $1 in -o) out=$2; shift ;; -sIL) head=1 ;; esac; shift; done
+  local url=${!#} out="" head=0 f have=0 left
+  while (( $# )); do case $1 in -o) out=$2; shift ;; -sIL|-sI) head=1 ;; esac; shift; done
+  if [[ $url == https://probe.test ]]; then [[ ! -e $U/no-net ]]; return; fi
   [[ ! -e $U/offline-fedora ]] || return 6
   case $url in
     https://archive.test/45/x86_64/*) f="$U/archive/${url##*/}" ;;
     https://koji.test/kernel/7.3.6/300.fc45/data/signed/f577861e/x86_64/*) f="$U/koji/${url##*/}" ;;
-    https://negativo17.org/repos/RPM-GPG-KEY-slaanesh) [[ ! -e $U/no-negativo ]] || return 22; echo negativo17 > "$out"; return 0 ;;
+    https://negativo17.org/repos/RPM-GPG-KEY-slaanesh) [[ ! -e $U/no-negativo ]] || return 22; echo negativo17 > "$out"; printf 200; return 0 ;;
     *) echo "unexpected url $url" >> "$U/bad-urls"; return 22 ;;
   esac
   if (( head )); then if [[ -e $f ]]; then printf 200; else printf 404; fi; return 0; fi
-  [[ -e $f ]] || return 22
+  [[ -e $f ]] || { printf 404; return 22; }
+  if [[ -s $out ]]; then
+    have=$(stat -c %s "$out"); echo "${url##*/} from $have" >> "$U/resumed"
+    [[ ! -e $U/no-resume ]] || { printf 200; return 33; }
+  fi
+  # $U/resets: so many times the connection breaks after 10 more bytes.
+  left=$(cat "$U/resets" 2>/dev/null || echo 0)
+  if (( left > 0 )); then
+    echo $((left - 1)) > "$U/resets"; tail -c "+$((have + 1))" "$f" | head -c 10 >> "$out"
+    echo "curl: (35) Recv failure: Connection reset by peer" >&2; printf 000; return 35
+  fi
   echo "${url%%.test*}" >> "$U/fetched"
-  cp "$f" "$out"
+  tail -c "+$((have + 1))" "$f" >> "$out"; printf 200
 }
 rpmkeys() {
   if [[ $1 == --delete ]]; then  # the system's key store: $U/keystore
@@ -1265,44 +1327,87 @@ rpmkeys() {
   [[ $(head -n1 "${!#}") == fedora ]]
 }
 rpm() {
+  local f
   case " $* " in
+    " -e "*) echo "erase without scripts" >> "$U/log"; [[ ! -e $U/erase-fails ]] || return 1
+             shift 3; for f in "$@"; do sed -i "/^$f\$/d" "$U/pkgs"; done; rm -f "$M/usr-modprobe.d/nvidia.conf" ;;
+    " -qf "*) return 1 ;;
+    " -qa --qf %{NEVRA}"'\n '*akmod*) grep '^akmod' "$U/pkgs" || true ;;
+    " -qa --qf %{NEVRA}"'\n ') cat "$U/pkgs" ;;
     " -qa gpg-pubkey "*) [[ ! -e $U/rpmdb-broken ]] || return 1; cat "$U/keystore" ;;
     *"/negativo17-db "*" gpg-pubkey "*) echo 0c5d0f470484ae2fc40a9b6597f3008993e8909b ;;
     *" gpg-pubkey "*) echo 4f50a6114cd5c6976a7f1179655a4b02f577861e ;;
     *" -qpl "*) echo /lib/modules/7.3.6-300.fc45.x86_64/extra/nvidia/nvidia.ko.xz ;;
+    *" -qp "*"SHA256HEADER"*) sed -n 2p "${!#}" ;;
+    *" -q "*"SHA256HEADER"*) printf 'a%.0s' {1..64}; echo ;;
+    *" -qp "*"NEVRA"*) f=${!#}; f=${f##*/}; echo "${f%.rpm}" ;;
     *" -qp "*"NAME"*) sed -n 2p "${!#}" ;;
     *" -qp "*) printf 620.85.02 ;;
     *" -qa "*) : ;;
-    *" zstd ") cat "$U/zstd" ;;
     *" -q kernel-core "*) cat "$U/newest" ;;
-    *) grep -qxF -- "${!#}" "$U/installed" ;;
+    *) grep -qxF -- "${!#}" "$U/installed" "$U/pkgs" ;;
   esac
 }
 dnf() {
   [[ $1 == --setopt=disable_excludes=\* ]] || { echo "excludes not lifted: $*" >> "$U/log"; return 1; }
-  if [[ " $* " == *" install "* ]]; then  # like dnf5: caches the repo, imports its key
-    local k; k=$(grep -o 'signed-nvidia-negativo17.gpgkey=file://[^ ]*' <<<"$*"); k=${k#*file://}
-    [[ $(cat "$k") == negativo17 ]] || echo "no key file for dnf" >> "$U/log"
-    mkdir -p "$DNF_CACHE/signed-nvidia-negativo17-759167a0c108b699/repodata"
-    if [[ " $* " != *" --downloadonly "* ]]; then
-      for k in "$SN_NEG" "$SN_FED"; do grep -qxF "$k" "$U/keystore" || echo "$k" >> "$U/keystore"; done
-      [[ ! -e $U/killed ]] || kill -KILL $BASHPID
-    fi
-  fi
+  local k a store="" files=()
+  for a in "$@"; do case $a in --store=*) store=${a#*=} ;; /*.rpm) files+=("$a") ;; esac; done
   case " $* " in
-    *" repoquery "*" zstd ") echo 1.6.0-1.fc45 ;;
     *" repoquery "*) [[ ! -e $U/offline-fedora ]] || return 1
-                     if [[ -e "$U/repos/${!#}.rpm" ]]; then echo "${!#}"; fi ;;
-    *" download "*) local d a; for a in "$@"; do case $a in --destdir=*) d=${a#*=} ;; esac; done
-                    echo repos >> "$U/fetched"; cp "$U/repos/${!#}.rpm" "$d/" ;;
-    *" --downloadonly "*) [[ ! -e $U/resolve-fails ]] || { echo "Problem: nothing provides x" >&2; return 1; } ;;
-    *" install "*)
-      [[ " $* " == *" zstd-1.6.0-1.fc45 "* ]] || echo "zstd left behind" >> "$U/log"
-      echo "install $(printf '%s\n' "$@" | grep -oE 'kernel[^/]*\.rpm$' | paste -sd' ')" >> "$U/log"
-      cmp -s "$DNF_CONF" "$U/dnf.conf.before" || echo "dnf.conf changed before the install" >> "$U/log"
-      [[ ! -e $U/install-fails ]] || { echo "Transaction failed" >&2; return 1; }
-      mkdir -p "$MODULES_DIR/7.3.6-300.fc45.x86_64"; : > "$MODULES_DIR/7.3.6-300.fc45.x86_64/nvidia.ko.xz" ;;
+                     if [[ -e "$U/repos/${!#}.rpm" ]]; then echo "${!#}"; fi; return ;;
+    *" download "*) local d; for a in "$@"; do case $a in --destdir=*) d=${a#*=} ;; esac; done
+                    if [[ ${!#} == akmod* ]]; then printf 'x\n%s\n' "$(printf 'a%.0s' {1..64})" > "$d/${!#}.rpm"; return; fi
+                    echo repos >> "$U/fetched"; cp "$U/repos/${!#}.rpm" "$d/"; return ;;
+    *" remove "*)
+      shift 4; if [[ ${1:-} == --store=* ]]; then shift; fi
+      if [[ $store ]]; then
+        { printf 'Remove @System %s\n' "$@"; if [[ -e $U/library-in-use && " $* " == *" libX11"* ]]; then echo "Remove @System steam-1-1.i686"; fi; } | store_plan "$store"
+        return
+      fi
+      echo "remove $#" >> "$U/log"
+      if [[ -e $U/scripts-broken ]]; then echo ">>> [RPM] %preun(kernel-core-$NK) scriptlet failed, exit status 127"; return 1; fi
+      for a in "$@"; do sed -i "/^$a\$/d" "$U/pkgs"; done
+      driver_unscripts; rm -f "$M/usr-modprobe.d/nvidia.conf"; return ;;
+    *" libglvnd-glx.i686 "*)
+      [[ ! -e $U/needs-updates ]] || printf 'Install updates libglvnd-1.7.0-10.fc45.i686\nUpgrade updates glibc-2.44-2.fc45.x86_64\nReplaced @System glibc-2.44-1.fc45.x86_64\n' | store_plan "$store"
+      return ;;
   esac
+  if [[ ${files[0]} == */old-rpms/* ]]; then  # putting RPM Fusion's packages back
+    for a in "${files[@]}"; do a=${a##*/}; echo "${a%.rpm}" >> "$U/pkgs"; done; return
+  fi
+  # The driver install. Like dnf5: caches the repo, imports its key.
+  [[ " $* " == *" --setopt=install_weak_deps=False "* ]] || echo "recommended packages wanted" >> "$U/log"
+  k=$(grep -o 'signed-nvidia-negativo17.gpgkey=file://[^ ]*' <<<"$*"); k=${k#*file://}
+  [[ $(cat "$k") == negativo17 ]] || echo "no key file for dnf" >> "$U/log"
+  mkdir -p "$DNF_CACHE/signed-nvidia-negativo17-759167a0c108b699/repodata"
+  if [[ $store ]]; then
+    { for a in "${files[@]}"; do a=${a##*/}; echo "Install @commandline ${a%.rpm}"; done
+      echo "Install updates libX11-1.8.13-3.fc45.i686"
+      if grep -q '^akmod' "$U/pkgs"; then echo "Remove @System $(grep '^akmod' "$U/pkgs")"; fi
+      if [[ -e $U/needs-updates-late ]]; then echo "Upgrade updates mesa-libGL-26.2.8-1.fc45.x86_64"; fi
+      if [[ -e $U/stranger ]]; then echo "Install @commandline evil-1-1.fc45.x86_64"; fi; } | store_plan "$store"
+    if [[ -e $U/tamper ]]; then echo changed >> "${files[0]}"; fi
+    return
+  fi
+  if [[ " $* " == *" --downloadonly "* ]]; then
+    [[ ! -e $U/resolve-fails ]] || { echo "Problem: nothing provides x" >&2; return 1; }
+    return 0
+  fi
+  for k in "$SN_NEG" "$SN_FED"; do grep -qxF "$k" "$U/keystore" || echo "$k" >> "$U/keystore"; done
+  echo "install $(printf '%s\n' "$@" | grep -oE 'kernel[^/]*\.rpm$' | paste -sd' ')" >> "$U/log"
+  cmp -s "$DNF_CONF" "$U/dnf.conf.before" || echo "dnf.conf changed before the install" >> "$U/log"
+  sed -i '/^akmod/d' "$U/pkgs"
+  for a in "${files[@]}"; do a=${a##*/}; echo "${a%.rpm}" >> "$U/pkgs"; done; echo "libX11-1.8.13-3.fc45.i686" >> "$U/pkgs"
+  echo "blacklist nouveau" > "$M/usr-modprobe.d/nvidia.conf"
+  mkdir -p "$MODULES_DIR/$NK"; : > "$MODULES_DIR/$NK/nvidia.ko.xz"
+  if [[ -e $U/scripts-broken || -e $U/one-script-fails ]]; then
+    echo ">>> Non-critical error in %posttrans scriptlet: kernel-core-0:$NK"
+    echo ">>> [RPM] %posttrans(kernel-core-$NK) scriptlet failed, exit status 127"
+  fi
+  [[ ! -e $U/scripts-broken ]] || return 0   # dnf can exit 0 all the same
+  driver_scripts; kernel_scripts
+  [[ ! -e $U/killed ]] || { kill -KILL $$; kill -KILL "$BASHPID"; }
+  [[ ! -e $U/install-fails ]] || { echo "Transaction failed" >&2; return 1; }
 }
 EOF
 KP=(kernel kernel-core kernel-modules kernel-modules-core)
@@ -1311,14 +1416,29 @@ offer() {  # SOURCE SIGNER
   for k in "${KP[@]}"; do printf '%s\n%s-%s\n' "$2" "$k" "$UK" > "$U/$1/$k-$UK.rpm"; done
 }
 new_machine() {  # a fresh machine: no NVIDIA driver, an older kernel, odd dnf.conf
-  rm -rf "$U" "$T/state" "$M/lib-modules"; rm -f "$T/reboot-required"
+  rm -rf "$U" "$T/state" "$M/lib-modules" "${M:?}/boot" "$M"/*-modprobe.d "$T/cache"; rm -f "$T/reboot-required"
   mkdir -p "$U/keys" "$U/repos" "$T/pki" "$T/state"
   rm -rf "${T:?}/dnf-cache"; mkdir -p "$T/dnf-cache/fedora-0123456789abcdef"; : > "$U/keystore"
   : > "$T/pki/key.der"; : > "$U/keys/RPM-GPG-KEY-fedora-45-x86_64"; : > "$U/installed"; : > "$U/log"; : > "$U/fetched"
-  echo 7.2.11-300.fc45.x86_64 > "$U/newest"; echo 1.5.7-6.fc45 > "$U/zstd"
+  echo 7.2.11-300.fc45.x86_64 > "$U/newest"; echo 7.2.11-300.fc45.x86_64 > "$U/running"
+  printf '%s\n' bash-5.3-1.fc45.x86_64 glibc-2.44-1.fc45.x86_64 kernel-core-7.2.11-300.fc45.x86_64 > "$U/pkgs"
+  mkdir -p "$M/boot/grub2" "$M/boot/loader/entries" "$M/boot/efi/EFI" "$M/etc-modprobe.d" "$M/usr-modprobe.d" "$M/lib-modules/7.2.11-300.fc45.x86_64"
+  echo old > "$M/boot/vmlinuz-7.2.11-300.fc45.x86_64"; echo old-image > "$M/boot/initramfs-7.2.11-300.fc45.x86_64.img"
+  echo "options nomodeset  my.arg=1" > "$M/boot/loader/entries/id-7.2.11-300.fc45.x86_64.conf"
+  printf 'saved_entry=id-7.2.11-300.fc45.x86_64\nboot_success=1\n' > "$M/boot/grub2/grubenv"; echo fw > "$M/boot/efi/EFI/x"
+  ln -s vmlinuz-7.2.11-300.fc45.x86_64 "$M/boot/vmlinuz-link"; echo "options snd x=1" > "$M/etc-modprobe.d/mine.conf"
+  echo 'GRUB_CMDLINE_LINUX="nomodeset  my.arg=1"' > "$T/grub"; echo "nomodeset  my.arg=1" > "$T/kernel_cmdline"
+  chmod 644 "$M/boot/grub2/grubenv"; machine_state > "$U/before"
   printf '[main]\n# mine\nexclude = foo  bar\ngpgcheck=1' > "$T/dnf.conf"   # no final newline
   cp "$T/dnf.conf" "$U/dnf.conf.before"
 }
+# Everything an undo has to put back: packages, files with modes, modules.
+machine_state() {
+  sort "$U/pkgs"
+  ( cd "$T" && find machine/boot machine/etc-modprobe.d machine/usr-modprobe.d machine/lib-modules grub kernel_cmdline \( -type f -exec sha256sum {} + \) -o -type d | sort
+    find machine/boot machine/*-modprobe.d grub kernel_cmdline -printf '%M %l %p\n' | sort )
+}
+as_before() { machine_state | diff "$U/before" - >&2; }
 untouched() { cmp -s "$T/dnf.conf" "$U/dnf.conf.before" && [[ ! -s $U/log && ! -e $T/state/state && ! -e $U/protected.conf ]]; }
 held() { grep -q 'signed-nvidia managed block' "$T/dnf.conf"; }
 update() { sn "$T/up.sh" update --yes --progress; }
@@ -1329,7 +1449,7 @@ for src in koji archive repos; do
   expect "kernel only in $src: four kernel RPMs, from there" test "$(sed -n 's/^https:\/\///;/^image$/!p' "$U/fetched" | sort | uniq -c | tr -s ' ')" = " 4 $src"
   expect "kernel only in $src: all in one transaction" grep -qE "^install kernel-7\.3\.6.* kernel-core-.* kernel-modules-7.* kernel-modules-core-" "$U/log"
   expect "kernel only in $src: hold written after the install" test -z "$(grep 'before the install' "$U/log")"
-  expect "kernel only in $src: zstd is updated along" test -z "$(grep 'left behind' "$U/log")"
+  expect "kernel only in $src: no recommended packages" test -z "$(grep recommended "$U/log")"
   expect "kernel only in $src: hold and protection are on" eval 'held && [[ -e $U/protected.conf && -e $T/state/state ]]'
 done
 expect "no unsigned Koji path or other address was used" test ! -e "$U/bad-urls"
@@ -1341,8 +1461,6 @@ expect "policy: the key is a valid public key" openssl pkey -pubin -in "$U/cosig
 
 new_machine; offer koji fedora; echo 7.3.7-300.fc45.x86_64 > "$U/newest"; update
 expect "first install with a newer Fedora kernel installed: still installs" test "$RC" = 20
-new_machine; offer koji fedora; echo 1.6.0-1.fc45 > "$U/zstd"; update
-expect "zstd already current: not named" eval '[[ $RC = 20 ]] && grep -q "left behind" "$U/log"'
 new_machine; printf '%s\n' "${KP[@]/%/-$UK}" > "$U/installed"; update
 expect "kernel already installed: no kernel download" test "$RC $(cat "$U/fetched")" = "20 image"
 
@@ -1362,9 +1480,9 @@ new_machine; offer koji fedora; printf '%s\n' "$NEG" "$OTHER" > "$U/keystore"; u
 expect "negativo17's key was there before: stays" eval '[[ $RC = 20 ]] && keys_are "$NEG" "$OTHER" "$FED"'
 expect "key was there before: no delete tried, cache still cleaned" eval '[[ ! -e $U/deleted-keys ]] && only_ours_gone'
 new_machine; offer koji fedora; touch "$U/install-fails"; update
-expect "failed install, we added the key: removed" eval '[[ $RC = 1 ]] && keys_are "$FED" && only_ours_gone'
+expect "failed install, we added the key: removed" eval '[[ $RC = 43 ]] && keys_are "$FED" && only_ours_gone'
 new_machine; offer koji fedora; touch "$U/install-fails"; echo "$NEG" > "$U/keystore"; update
-expect "failed install, key was there before: stays" eval '[[ $RC = 1 ]] && keys_are "$NEG" "$FED" && only_ours_gone'
+expect "failed install, key was there before: stays" eval '[[ $RC = 43 ]] && keys_are "$NEG" "$FED" && only_ours_gone'
 new_machine; offer koji fedora; touch "$U/killed"; update 2>/dev/null
 expect "cut off in the middle: the key is left, and noted as ours" eval 'grep -qxF "$NEG" "$U/keystore" && [[ $(cat "$MARK") = "$NEG" ]]'
 rm -rf "${T:?}"/tmp/signed-nvidia.*   # a killed run can't remove its work folder
@@ -1417,16 +1535,89 @@ hold_lock 3; sn "$T/up-busy.sh" update --yes; wait "$HOLDER"
 expect "the other run never ends: exit 50, nothing changed" eval '[[ $RC = 50 && ! -s $U/fetched ]] && untouched'
 
 new_machine; offer koji fedora; touch "$U/install-fails"; update
-expect "failed first install: fails" test "$RC" = 1
+expect "failed first install: undone (exit 43)" test "$RC" = 43
+expect "failed first install: everything as before, arguments and grubenv too" as_before
+expect "failed first install: the record is gone, the kernel packages are kept" test ! -e "$T/state/undo" -a -e "$T/cache/kernel/kernel-core-$UK.rpm"
+expect "failed first install: the app is told the step failed" grep -qx '@@PROGRESS-UNDO 5 10 Putting everything back the way it was' <<<"$OUT"
 expect "failed first install: dnf.conf byte for byte as before" cmp "$T/dnf.conf" "$U/dnf.conf.before"
 expect "failed first install: not protected, not managed" test ! -e "$U/protected.conf" -a ! -e "$T/state/state"
 new_machine; offer koji fedora; touch "$U/dracut-fails"; update
 expect "first install fails after dnf: dnf.conf as before" eval '[[ $RC != 0 ]] && cmp "$T/dnf.conf" "$U/dnf.conf.before"'
-expect "first install fails after dnf: boot default put back" grep -q -- '--set-default /boot/vmlinuz-old' "$U/log"
+expect "first install fails after dnf: undone (exit 43), everything as before" eval '[[ $RC = 43 ]] && as_before'
 new_machine; offer koji fedora; printf 'protect_backend() { die "disk full"; }\n' | cat "$T/up.sh" - > "$T/up-late.sh"
 sn "$T/up-late.sh" update --yes
-expect "failure right after the hold was written: dnf.conf byte for byte" eval '[[ $RC = 1 ]] && cmp "$T/dnf.conf" "$U/dnf.conf.before"'
+expect "failure right after the hold was written: dnf.conf byte for byte" eval '[[ $RC = 43 ]] && as_before && cmp "$T/dnf.conf" "$U/dnf.conf.before"'
 expect "failure right after the hold was written: no hold left in state" test ! -e "$T/state/dnf-excludes" -a ! -e "$T/state/state"
+
+
+# Package scripts that fail (release 6 in the VM: all of them, exit 127).
+new_machine; offer koji fedora; touch "$U/one-script-fails"; update
+expect "a failed package script counts, though dnf exits 0" eval '[[ $RC = 43 ]] && as_before && grep -q "package scripts failed" <<<"$ERR"'
+new_machine; offer koji fedora; touch "$U/scripts-broken"; update
+expect "no script works, not even to undo: still as before" eval '[[ $RC = 43 ]] && as_before && grep -q "erase without" "$U/log"'
+touch "$U/erase-fails"; update
+expect "the undo fails: exit 44, nothing claimed" eval '[[ $RC = 44 ]] && ! grep -q Undone <<<"$OUT"'
+expect "the undo fails: every leftover is named" eval 'grep -qx "@@LEFT The package kernel-core-$UK is still installed." <<<"$OUT"'
+expect "the undo fails: nouveau isn't left turned off all the same" eval '[[ ! -e $M/usr-modprobe.d/nvidia.conf ]] && ! grep -rq blacklist= "$M/boot/loader"'
+rm "$U/erase-fails" "$U/scripts-broken"; touch "$U/resolve-fails"; update
+expect "next try: cleans up what was left first" eval '[[ $RC = 42 ]] && as_before'
+
+# RPM Fusion's driver was installed.
+new_machine; offer koji fedora; echo akmod-nvidia-3:620-1.fc45.x86_64 >> "$U/pkgs"; machine_state > "$U/before"
+touch "$U/install-fails"; update
+expect "failed switch from RPM Fusion: its package is put back" eval '[[ $RC = 43 ]] && as_before'
+
+# Cut off in the middle.
+cut_off() { new_machine; offer koji fedora; touch "$U/killed"; update 2>/dev/null; rm -rf "${T:?}"/tmp/signed-nvidia.* "$U/killed"; touch "$U/resolve-fails"; }
+cut_off
+expect "cut off: nouveau is off and the record is there" test -e "$M/usr-modprobe.d/nvidia.conf" -a -e "$T/state/undo/alive"
+update
+expect "cut off, next update: arguments, grubenv and the rest exactly as before" eval '[[ $RC = 42 ]] && as_before'
+cut_off; touch -d '1 hour ago' "$T/state/undo/alive"   # hours later, after a restart:
+find "$M/boot" "$T/grub" "$T/kernel_cmdline" -type f -exec touch -d '1 hour ago' {} +
+sed -i 's/^boot_success=.*/boot_success=0/' "$M/boot/grub2/grubenv"
+echo "options ro rd.driver.blacklist=nouveau,nova-core my.arg=1 added.later=1" > "$M/boot/loader/entries/id-7.2.11-300.fc45.x86_64.conf"
+update
+expect "cut off, restarted: grub settings exactly as before" eval '[[ $(cat "$T/grub") == "GRUB_CMDLINE_LINUX=\"nomodeset  my.arg=1\"" && $(cat "$T/kernel_cmdline") == "nomodeset  my.arg=1" ]]'
+expect "cut off, restarted: default entry back, boot counter and mode right" eval '[[ $(paste -sd" " "$M/boot/grub2/grubenv") == "saved_entry=id-7.2.11-300.fc45.x86_64 boot_success=0" && $(stat -c %a "$M/boot/grub2/grubenv") == 644 ]]'
+expect "cut off, changed since: the change stays, the driver's argument goes" test "$(cat "$M/boot/loader/entries/id-7.2.11-300.fc45.x86_64.conf")" = "options ro my.arg=1 added.later=1"
+expect "cut off, restarted: no package, kernel file or module setting left" eval '! ls "$M"/boot/*7.3.6* "$M"/boot/.*7.3.6* "$M"/usr-modprobe.d/nvidia.conf 2>/dev/null && ! grep -E "nvidia|7\.3\.6" "$U/pkgs"'
+cut_off; touch "$U/library-in-use"; echo steam-1-1.i686 >> "$U/pkgs"; update
+expect "cut off, a library is in use since: it stays, the driver goes" eval 'grep -q steam "$U/pkgs" && grep -q libX11 "$U/pkgs" && ! grep -E "nvidia|7\.3\.6" "$U/pkgs"'
+cut_off; echo "$UK" > "$U/running"; update
+expect "cut off, running the new kernel: it stays, without the driver" eval 'grep -q "^kernel-core-$UK" "$U/pkgs" && ! grep -q nvidia "$U/pkgs" && ! grep -rq blacklist= "$M/boot/loader" && [[ -e $M/boot/vmlinuz-$UK ]]'
+
+# Fedora's own updates come first.
+new_machine; offer koji fedora; touch "$U/needs-updates"; update
+expect "missing updates: exit 45 before the big download" eval '[[ $RC = 45 && ! -s $U/fetched ]] && untouched && as_before'
+expect "missing updates: says what to do, and which packages" eval 'grep -q "Install Fedora.s updates first" <<<"$ERR" && grep -q "glibc-2.44-2.fc45.x86_64" <<<"$OUT"'
+new_machine; offer koji fedora; touch "$U/needs-updates-late"; update
+expect "only the full plan shows it: exit 45, nothing changed" eval '[[ $RC = 45 ]] && untouched && as_before'
+
+# Downloads that break off.
+new_machine; offer koji fedora; echo 3 > "$U/resets"; update
+expect "connection reset three times: resumes and installs" eval '[[ $RC = 20 && $(paste -sd" " "$U/resumed") == "kernel-$UK.rpm from 10 kernel-$UK.rpm from 20 kernel-$UK.rpm from 30" ]]'
+new_machine; offer koji fedora; echo 2 > "$U/resets"; touch "$U/no-resume"; update
+expect "server can't resume: starts over and installs" test "$RC" = 20
+new_machine; offer koji fedora; printf 'fedora\nkernel-core-7.3.6-300.fc45.x86_64 plus a longer file\n' > "$U/koji/kernel-core-$UK.rpm"
+echo 5 > "$U/resets"; update
+expect "five tries fail: exit 46, the part is kept" eval '[[ $RC = 46 && -s $T/cache/kernel/kernel-$UK.rpm.part ]] && untouched'
+offer koji fedora; : > "$U/resumed"; update
+expect "next run carries on with the part" eval '[[ $RC = 20 ]] && grep -q "^kernel-$UK.rpm from" "$U/resumed"'
+expect "after the install the downloads are gone" test ! -e "$T/cache/kernel"
+new_machine; offer koji fedora; mkdir -p "$T/cache/kernel"; echo damaged > "$T/cache/kernel/kernel-core-$UK.rpm.part"
+echo "https://koji.test/kernel/7.3.6/300.fc45/data/signed/f577861e/x86_64/kernel-core-$UK.rpm" > "$T/cache/kernel/kernel-core-$UK.rpm.part.url"; update
+expect "signature is wrong after resuming: downloaded again, whole" eval '[[ $RC = 20 ]] && grep -q "isn.t intact after resuming" <<<"$OUT"'
+new_machine; offer koji fedora; touch "$U/resolve-fails"; update; : > "$U/fetched"; printf 'nobody\nkernel-core-%s\n' "$UK" > "$T/cache/kernel/kernel-core-$UK.rpm"; rm "$U/resolve-fails"; update
+expect "kept packages are checked again; only a bad one is downloaded" eval '[[ $RC = 20 && $(grep -c koji "$U/fetched") = 1 ]]'
+
+# Every file dnf gets was verified here.
+new_machine; offer koji fedora; update
+expect "the log names every verified file and why dnf skips its check" eval '[[ $(grep -c "rpm: signed by Fedora" <<<"$OUT") = 4 && $(grep -c "rpm: from the image signed by Universal Blue" <<<"$OUT") = 2 ]] && grep -q "All 6 package files were verified" <<<"$OUT" && grep -q "will install 6 of them.*skipped OpenPGP checks" <<<"$OUT"'
+for why in tamper stranger bad-layer; do
+  new_machine; offer koji fedora; touch "$U/$why"; update
+  expect "unverified file ($why): refused (exit 41), nothing changed" eval '[[ $RC = 41 ]] && untouched && as_before'
+done
 
 new_machine; offer koji fedora; update          # a working setup, then a failed update
 expect "working setup has its hold" held
@@ -1444,7 +1635,10 @@ expect "one kernel package missing: exit 40, nothing changed" eval '[[ $RC = 40 
 new_machine; touch "$U/no-image"; update
 expect "no image for this Fedora: exit 40, nothing changed" eval '[[ $RC = 40 ]] && untouched'
 new_machine; offer koji fedora; touch "$U/offline-fedora"; update
-expect "Fedora unreachable: exit 42, not 'unavailable'" eval '[[ $RC = 42 ]] && untouched'
+expect "Fedora unreachable, internet fine: exit 46, not 'unavailable'" eval '[[ $RC = 46 ]] && untouched'
+expect "Fedora unreachable: says it's the server and temporary" grep -q "download server had a problem.*usually temporary" <<<"$ERR"
+touch "$U/no-net"; update
+expect "no internet: exit 42, says so" eval '[[ $RC = 42 ]] && untouched && grep -q "no internet connection" <<<"$ERR"'
 new_machine; offer koji fedora; touch "$U/offline"; update
 expect "registry unreachable: exit 42, nothing changed" eval '[[ $RC = 42 ]] && untouched'
 new_machine; offer koji fedora; touch "$U/resolve-fails"; update
