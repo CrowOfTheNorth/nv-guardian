@@ -75,7 +75,7 @@ def user_files(backend) -> dict:
 
 def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     # Qt is imported here so --version/--detect work without a display.
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMessageBox
 
     from nvidia_guardian.backend import make_backend
     from nvidia_guardian.controller import AppController
@@ -86,11 +86,19 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     from nvidia_guardian.ui.tray import TrayIcon
 
     from nvidia_guardian.diagnostics import setup_file_logging
+    from nvidia_guardian.selinux import EXPECTED_TYPE, problem_text, unexpected_type
+    from nvidia_guardian.settings import take_over_old_files
 
     from nvidia_guardian.ui.single_instance import InstanceServer, send_to_running, server_name
 
     args = args or parse_args([])
     app = QApplication(qt_argv)
+    if not args.fake_backend:
+        wrong = unexpected_type()
+        if wrong:
+            log.error("started as SELinux type %s, expected %s; stopping", wrong, EXPECTED_TYPE)
+            QMessageBox.critical(None, APP_NAME, problem_text(wrong))
+            return 1
     # Already running? Hand over --show / --uninstall (a plain start shows the
     # window too) and stop here, before anything else starts.
     name = server_name(fake=bool(args.fake_backend))
@@ -102,10 +110,13 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
 
     backend = make_backend(args.fake_backend, args.backend, args.helper)
     label = "FAKE BACKEND" if backend.fake else ""
+    moved = [] if backend.fake else take_over_old_files()  # before the log and settings are opened
     # The rotating log (a fake run keeps it in its private working copy).
     log_file = setup_file_logging(backend.directory / "guardian.log" if backend.fake else None)
     log.info("%s %s starting; log file: %s", APP_NAME, __version__, log_file)
     log.info("backend: %s", backend.describe())
+    for line in moved:
+        log.info("old name: %s", line)
 
     # Let Ctrl+C in a terminal end the Qt event loop.
     signal.signal(signal.SIGINT, signal.SIG_DFL)

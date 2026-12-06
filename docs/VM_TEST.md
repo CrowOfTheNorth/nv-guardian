@@ -26,7 +26,7 @@ make rpm                          # from the last commit of both repos
 ls dist/*.noarch.rpm
 ```
 
-You should get one file, `nv-guardian-0.2.0~dev0-6.fc45.noarch.rpm`; signed-nvidia
+You should get one file, `nv-guardian-0.2.0~dev0-7.fc45.noarch.rpm`; signed-nvidia
 is inside it. Without mock, `make rpm-local` builds the same file with this
 machine's rpmbuild.
 
@@ -115,6 +115,13 @@ rpm -qi nv-guardian | grep -E 'Vendor|Packager'   # expect: CrowOfTheNorth
 systemctl is-enabled signed-nvidia-check.timer signed-nvidia-flatpak.service
                                   # expect: disabled, enabled
 signed-nvidia status --json | grep -o '"test_no_gpu":[a-z]*'    # expect: true
+ls -Z /usr/bin/nv-guardian        # expect: bin_t (not xserver_exec_t)
+```
+
+Open NV Guardian once, then:
+
+```bash
+ps -eZ | grep nv-guardian         # expect: unconfined_t
 ```
 
 The app menu should now have **NV Guardian** and **Uninstall NV Guardian**,
@@ -141,9 +148,16 @@ both with the NV Guardian icon.
    **Reboot**. Compare it with the drawings of the blue screen that setup
    showed before the restart.
 6. After the reboot, setup should move on to installing the driver. Click
-   **Install**. It downloads about 1 GB. Under **Show details** you should see
+   **Install**. On a Fedora that isn't up to date, it must stop within a minute
+   and ask you to install Fedora's updates first. Do that in Discover, restart,
+   open NV Guardian and click **Install** again. It downloads about 1 GB. Under **Show details** you should see
    "image signature verified with Universal Blue's key" and, for each kernel
-   package, "Fedora's signature is good". It should end with **Restart**.
+   package, "Fedora's signature is good", then "All … package files were
+   verified". There must be no "scriptlet failed". It should end with **Restart**.
+
+   To try the undo, take a snapshot before this step and turn the VM off hard
+   while it says "Installing the new kernel and driver". Start it, open NV
+   Guardian and click **Install** again: it first undoes the cut-off install.
 7. Restart. **Stop here:** without an NVIDIA card the driver can't start, so
    setup keeps asking for a restart. That's expected in this VM.
 
@@ -196,7 +210,7 @@ ls /etc/dnf/protected.d/                           # expect: no nv-guardian.conf
 ls -d /var/lib/signed-nvidia /etc/pki/signed-nvidia 2>&1   # expect: No such file, twice
 mokutil --list-enrolled | grep -i 'universal\|ublue'   # expect: nothing
 cat /proc/cmdline                                  # anti-cheat arguments gone
-ls ~/.config/autostart ~/.config/nvidia-guardian 2>&1
+ls ~/.config/autostart ~/.config/nv-guardian 2>&1
 ```
 
 `/etc/signed-nvidia.conf` stays, because you created it yourself. Remove it

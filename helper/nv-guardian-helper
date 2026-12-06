@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """NV Guardian root helper.
 
-Installed as /usr/libexec/nvidia-guardian/helper and run only through
-``pkexec /usr/libexec/nvidia-guardian/helper <action>``.
+Installed as /usr/libexec/nv-guardian/helper and run only through
+``pkexec /usr/libexec/nv-guardian/helper <action>``.
 
 It takes exactly one argument, an action from a fixed allowlist, and maps it
 to one fixed ``signed-nvidia`` command line. Nothing else from the caller is
@@ -25,14 +25,15 @@ A development checkout is accepted only when
 this helper itself is not the installed copy, with a warning.
 
 Exit codes: signed-nvidia's own (0, 1, 10, 20, 30), or 2 for a bad action,
-or 3 when signed-nvidia can't be found or isn't safe to run as root.
+or 3 when signed-nvidia can't be found or isn't safe to run as root, or 4 when
+SELinux runs this helper as anything but a normal program (see wrong_context).
 """
 
 import os
 import stat
 import sys
 
-INSTALLED_HELPER = "/usr/libexec/nvidia-guardian/helper"
+INSTALLED_HELPER = "/usr/libexec/nv-guardian/helper"
 # The RPM's copy first (/usr/bin on Fedora 45), then a "make install" copy.
 SIGNED_NVIDIA_PATHS = ("/usr/bin/signed-nvidia", "/usr/sbin/signed-nvidia",
                        "/usr/local/sbin/signed-nvidia")
@@ -74,6 +75,8 @@ RESERVED_ACTIONS = ("self-update",)
 EX_FAILED = 1
 EX_USAGE = 2
 EX_BACKEND = 3
+EX_CONTEXT = 4
+EXPECTED_TYPE = "unconfined_t"
 # The whole environment of every command started here; nothing is inherited
 # from the caller.
 CLEAN_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin", "HOME": "/root",
@@ -81,7 +84,7 @@ CLEAN_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin", "HOME"
 
 
 def err(msg):
-    print(f"nvidia-guardian-helper: {msg}", file=sys.stderr, flush=True)
+    print(f"nv-guardian-helper: {msg}", file=sys.stderr, flush=True)
 
 
 def is_safe_root_file(path, stat_fn=os.stat, access_fn=os.access):
@@ -99,7 +102,7 @@ def is_safe_root_file(path, stat_fn=os.stat, access_fn=os.access):
 
 
 def dev_signed_nvidia(helper_path):
-    # helper/nvidia-guardian-helper -> <repo>/../signed-nvidia/signed-nvidia
+    # helper/nv-guardian-helper -> <repo>/../signed-nvidia/signed-nvidia
     repo = os.path.dirname(os.path.dirname(os.path.realpath(helper_path)))
     return os.path.join(os.path.dirname(repo), "signed-nvidia", "signed-nvidia")
 
@@ -163,6 +166,17 @@ def selinux_context():
         return "none"
 
 
+def wrong_context(fs="/sys/fs/selinux/enforce", context=None):
+    """The SELinux type we run as if it isn't the expected one, else None.
+    From any other, package scripts may not be allowed to run (the X server's
+    xserver_t, for one), so nothing is started at all."""
+    if not os.path.exists(fs):
+        return None  # SELinux is off
+    parts = (selinux_context() if context is None else context).split(":")
+    kind = parts[2] if len(parts) > 2 else "unknown"
+    return None if kind == EXPECTED_TYPE else kind
+
+
 def remove_packages(run=None):
     """dnf remove, then ask rpm whether the packages are really gone: that,
     not dnf's exit code alone, decides success. This file is deleted on the
@@ -194,6 +208,10 @@ def main(argv):
     if os.geteuid() != 0:
         err("must run as root (via pkexec)")
         return EX_USAGE
+    wrong = wrong_context()
+    if wrong:
+        err(f"refusing to run as SELinux type {wrong} (expected {EXPECTED_TYPE}); nothing was changed")
+        return EX_CONTEXT
     if cmd == ["remove-packages"]:
         return remove_packages()
     os.execve(cmd[0], cmd, CLEAN_ENV)

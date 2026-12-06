@@ -48,12 +48,14 @@ from nvidia_guardian.backend import Progress
 from nvidia_guardian.constants import (
     CHECKING_TEXT,
     EXIT_REBOOT_REQUIRED,
+    EXIT_UNDONE,
     HELD_WARNING_DAYS,
     NOTHING_CHANGED_TEXT,
     PKEXEC_CANCELLED_EXITS,
     RELEASES_API,
     SNOOZE_CHOICES_DAYS,
     SUCCESS_EXITS,
+    update_failed_text,
 )
 from nvidia_guardian.models import AvailableInfo, StatusInfo
 from nvidia_guardian.snapshot import (
@@ -165,7 +167,7 @@ class ReleaseNotesFetcher(QObject):
             self._nam = QNetworkAccessManager(self)
         request = QNetworkRequest(QUrl(RELEASES_API.format(version=version)))
         request.setRawHeader(b"Accept", b"application/vnd.github+json")
-        request.setRawHeader(b"User-Agent", b"nvidia-guardian")
+        request.setRawHeader(b"User-Agent", b"nv-guardian")
         request.setTransferTimeout(15_000)
         reply = self._nam.get(request)
         reply.finished.connect(lambda: self._done(version, reply))
@@ -303,8 +305,9 @@ class UpdatePage(QObject):
         if line:
             self.output_view.appendPlainText(line)
 
-    def finish(self, code: int) -> None:
-        """Show the end state for the helper's real exit code."""
+    def finish(self, code: int, left: list[str] = ()) -> None:
+        """Show the end state for the helper's real exit code. ``left``: what a
+        failed install couldn't put back."""
         self.running = False
         if code in SUCCESS_EXITS:
             self.end_state = END_REBOOT if code == EXIT_REBOOT_REQUIRED else END_DONE
@@ -314,9 +317,9 @@ class UpdatePage(QObject):
             self._progress_box.setVisible(False)
         else:
             self.end_state = END_FAILED
-            self._progress_box.finish(False)
+            self._progress_box.finish(False, undone=code == EXIT_UNDONE)
             self.set_details_visible(code not in NOTHING_CHANGED_TEXT)
-        self.result_label.setText(NOTHING_CHANGED_TEXT.get(code) or END_TEXT[self.end_state])
+        self.result_label.setText(update_failed_text(code, list(left)) or END_TEXT[self.end_state])
         self.append_output(f"(finished with exit code {code})")  # details only
         self.result_label.setVisible(True)
         if self.end_state == END_REBOOT:

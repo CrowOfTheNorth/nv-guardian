@@ -5,10 +5,11 @@
 
 from pathlib import Path
 
-# User-visible name (CrowOfTheNorth, Phase 3 kickoff). Package, folder and icon file
-# names keep "nvidia-guardian" until the public-release rename.
 APP_NAME = "NV Guardian"
-APP_ID = "nvidia-guardian"
+# Launcher, desktop file, icon and folder names. The launcher must never start
+# with "nvidia": SELinux would run it as the X server (see selinux.py).
+APP_ID = "nv-guardian"
+OLD_APP_ID = "nvidia-guardian"  # up to release 6; only to take over the user's files
 
 # The only driver source (see docs/REBUILD_PLAN.md).
 DRIVER_SOURCE = "ublue-akmods-nvidia-open"
@@ -20,9 +21,9 @@ AVAILABLE_JSON = Path("/var/lib/signed-nvidia/available.json")
 # then a "make install" copy. Keep in step with the helper's list.
 SIGNED_NVIDIA_PATHS = (Path("/usr/bin/signed-nvidia"), Path("/usr/sbin/signed-nvidia"),
                        Path("/usr/local/sbin/signed-nvidia"))
-HELPER_PATH = Path("/usr/libexec/nvidia-guardian/helper")
+HELPER_PATH = Path("/usr/libexec/nv-guardian/helper")
 # Only looks for updates; needs no password (its own polkit action).
-CHECK_HELPER_PATH = Path("/usr/libexec/nvidia-guardian/check-helper")
+CHECK_HELPER_PATH = Path("/usr/libexec/nv-guardian/check-helper")
 
 # signed-nvidia exit codes.
 EXIT_OK = 0
@@ -34,7 +35,15 @@ EXIT_SETUP_INCOMPLETE = 30
 EXIT_UNAVAILABLE = 40   # no driver for this Fedora version, or its kernel can't be had
 EXIT_UNVERIFIED = 41    # a signature is missing or wrong, or couldn't be checked
 EXIT_NOT_FETCHED = 42   # something couldn't be downloaded
+EXIT_UPDATES_FIRST = 45 # Fedora's own updates have to be installed first
+EXIT_SERVER = 46        # Fedora's download server failed; the internet connection is fine
+EXIT_WRONG_CONTEXT = 4  # the helper refused: started with the wrong permissions
+# "update" failed part way:
+EXIT_UNDONE = 43        # a first install, and everything is back as it was
+EXIT_LEFTOVERS = 44     # something couldn't be put back; its LEFT_MARK lines say what
+LEFT_MARK = "@@LEFT "
 EXIT_BUSY = 50          # another check or update was still running after waiting for it
+# Plain words for every result where the user has nothing to repair.
 NOTHING_CHANGED_TEXT = {
     EXIT_UNAVAILABLE: "Universal Blue's driver for your Fedora version isn't available right "
                       f"now, so nothing was changed. {APP_NAME} will check again and let you "
@@ -43,9 +52,31 @@ NOTHING_CHANGED_TEXT = {
                      "install it. Nothing was changed. Please try again later.",
     EXIT_NOT_FETCHED: f"{APP_NAME} couldn't get everything it needs, so nothing was changed. "
                       "Check your internet connection and try again.",
+    EXIT_UPDATES_FIRST: "This computer is missing Fedora updates that the driver needs. Open "
+                        "Discover, install all updates and restart. Then come back here and "
+                        "try again. Nothing was changed.",
+    EXIT_SERVER: "Fedora's download server had a problem. This is usually temporary, and your "
+                 "internet connection is fine. Please try again in a few minutes. Nothing was "
+                 "changed, and what's already downloaded is kept.",
+    EXIT_WRONG_CONTEXT: f"{APP_NAME} was started with the wrong permissions, so nothing was "
+                        f"changed. Quit {APP_NAME} and open it again from the app menu.",
+    EXIT_UNDONE: "The install didn't work, so everything was put back the way it was before. "
+                 "Your computer will start as usual. You can try again.",
     EXIT_BUSY: f"{APP_NAME} is still busy with another check or update in the background, so "
                "nothing was changed. Please try again in a few minutes.",
 }
+LEFTOVERS_TEXT = ("The install didn't work, and {app} couldn't put everything back. This is "
+                  "still different from before:\n{left}\nTrying again first cleans up what's "
+                  "left. If that doesn't help, please copy the details for a bug report.")
+
+
+def update_failed_text(code: int, left: list[str]) -> str | None:
+    """Plain words for a failed ``update``, or None if there are none for it."""
+    if code == EXIT_LEFTOVERS and left:
+        return LEFTOVERS_TEXT.format(app=APP_NAME, left="\n".join(f"• {item}" for item in left))
+    return NOTHING_CHANGED_TEXT.get(code)
+
+
 CHECKING_TEXT = "Checking for updates…"
 DRIVER_READY_TEXT = f"The NVIDIA driver is available now. Open {APP_NAME} to install it."
 CHECK_BUSY_TEXT = (f"{APP_NAME} is already checking for updates or working on the driver in the "

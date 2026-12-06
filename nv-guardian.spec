@@ -7,13 +7,14 @@
 # nvidia_guardian.__version__ is 0.2.0.dev0; RPM spells a pre-release ~dev0.
 %global pyversion 0.2.0.dev0
 # signed-nvidia is its own source repo, built into this package.
-%global sn_version 0.4.5
-%global app_id nvidia-guardian
+%global sn_version 0.4.6
+# Never a name starting with "nvidia" in /usr/bin: SELinux would run it as the X server.
+%global app_id nv-guardian
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -28,6 +29,9 @@ BuildRequires:  desktop-file-utils
 BuildRequires:  appstream
 BuildRequires:  make
 BuildRequires:  systemd-rpm-macros
+# tools/check_labels.sh: the SELinux label every installed file will get.
+BuildRequires:  libselinux-utils
+BuildRequires:  selinux-policy-targeted
 %if %{with tests}
 BuildRequires:  python3-pytest
 BuildRequires:  python3-pyside6
@@ -125,10 +129,10 @@ install -Dpm0644 signed-nvidia-%{sn_version}/packaging/80-signed-nvidia.preset \
 cp -p signed-nvidia-%{sn_version}/README.md README.signed-nvidia.md
 
 # The root helpers and their polkit policy (the policy names these exact paths).
-install -Dpm0755 helper/nvidia-guardian-helper %{buildroot}%{_libexecdir}/%{app_id}/helper
-install -Dpm0755 helper/nvidia-guardian-check-helper %{buildroot}%{_libexecdir}/%{app_id}/check-helper
-install -Dpm0644 helper/org.katahdin.nvidia-guardian.policy \
-  %{buildroot}%{_datadir}/polkit-1/actions/org.katahdin.nvidia-guardian.policy
+install -Dpm0755 helper/nv-guardian-helper %{buildroot}%{_libexecdir}/%{app_id}/helper
+install -Dpm0755 helper/nv-guardian-check-helper %{buildroot}%{_libexecdir}/%{app_id}/check-helper
+install -Dpm0644 helper/org.katahdin.nv-guardian.policy \
+  %{buildroot}%{_datadir}/polkit-1/actions/org.katahdin.nv-guardian.policy
 
 # App menu entries: "NV Guardian" and "Uninstall NV Guardian". Discover's
 # Launch button opens the first .desktop file in the package, so the
@@ -149,6 +153,8 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
 desktop-file-validate %{buildroot}%{_datadir}/applications/uninstall-%{app_id}.desktop
 appstreamcli validate --no-net %{buildroot}%{_metainfodir}/%{metainfo_id}.metainfo.xml
 %pyproject_check_import
+# Every installed file must get a plain SELinux label.
+bash tools/check_labels.sh %{buildroot}
 %if %{with tests}
 export QT_QPA_PLATFORM=offscreen
 %pytest -q tests
@@ -186,7 +192,7 @@ fi
 %doc README.md README.signed-nvidia.md
 %{_bindir}/%{app_id}
 %{_libexecdir}/%{app_id}/
-%{_datadir}/polkit-1/actions/org.katahdin.nvidia-guardian.policy
+%{_datadir}/polkit-1/actions/org.katahdin.nv-guardian.policy
 %{_datadir}/applications/%{app_id}.desktop
 %{_datadir}/applications/uninstall-%{app_id}.desktop
 %{_metainfodir}/%{metainfo_id}.metainfo.xml
@@ -198,6 +204,19 @@ fi
 %{_presetdir}/80-signed-nvidia.preset
 
 %changelog
+* Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-7
+- The command is now nv-guardian, and all installed files use that name.
+  SELinux ran /usr/bin/nvidia-guardian as the X server, so no package script
+  could run and installing the driver failed. Settings and autostart move along.
+- The app and its root helpers refuse to run in an unexpected SELinux context,
+  and the build checks the label of every file.
+- A failed first install is undone: packages, startup files, kernel arguments
+  and module settings go back to how they were.
+- Ask for Fedora's updates first instead of updating system packages along with
+  the driver, and leave out recommended packages.
+- Kernel downloads are retried and resumed, and finished ones are kept.
+- Failed package scripts count as a failed install.
+
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-6
 - Remove negativo17's signing key (only if it wasn't there before) and our repo
   cache after each install or update, and on uninstall.

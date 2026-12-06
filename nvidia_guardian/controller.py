@@ -35,6 +35,7 @@ from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
 from nvidia_guardian.backend import CHECK_ACTION
 from nvidia_guardian.constants import (
+    APP_ID,
     APP_NAME,
     DRIVER_READY_TEXT,
     DRIVER_RECHECK_MS,
@@ -43,11 +44,11 @@ from nvidia_guardian.constants import (
     EXIT_UNAVAILABLE,
     EXIT_UNVERIFIED,
     EXIT_UPDATE_AVAILABLE,
-    NOTHING_CHANGED_TEXT,
     PKEXEC_CANCELLED_EXITS,
     REFRESH_INTERVAL_MS,
     SUCCESS_EXITS,
     TOPIC_SNAPSHOT_CHANGED,
+    update_failed_text,
 )
 from nvidia_guardian.diagnostics import build_diagnostics, current_log_path
 from nvidia_guardian.events import LocalEventBus, event_bus
@@ -751,7 +752,7 @@ class AppController(QObject):
 
         settings_file = self._settings_file or settings_path()
         log_file = current_log_path() or (None if self.backend.fake else default_log_path())
-        cache = None if self.backend.fake else un.cache_home() / "nvidia-guardian"
+        cache = None if self.backend.fake else un.cache_home() / APP_ID
         targets = un.user_file_targets(settings_file, self._autostart_file or autostart_path(),
                                        log_file, cache)
         folders = [] if self.backend.fake else [settings_file.parent] + (
@@ -919,15 +920,15 @@ class AppController(QObject):
             self.settings_page.set_old_flatpak_status(
                 TAKE_OVER_DONE if code == 0 else CANCELLED if cancelled else TAKE_OVER_FAILED)
         elif action == "update":
-            self.update_window.finish(code)
+            self.update_window.finish(code, self.runner.left)
             if not self.update_window.is_visible():
                 if code in SUCCESS_EXITS:
                     self.message.emit("NVIDIA driver updated",
                                       "Reboot to use the new driver." if code == 20 else "Done.")
                 elif not cancelled:
                     self.message.emit("NVIDIA driver update didn't finish",
-                                      NOTHING_CHANGED_TEXT.get(
-                                          code, "Open the update window for details."))
+                                      update_failed_text(code, self.runner.left)
+                                      or "Open the update window for details.")
         elif action == CHECK_ACTION:
             self._manual_check = "done"
             if cancelled:

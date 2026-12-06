@@ -68,8 +68,8 @@ def test_bad_snooze_values():
 
 def test_xdg_paths(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert settings_path() == tmp_path / "nvidia-guardian" / "settings.json"
-    assert autostart_path() == tmp_path / "autostart" / "nvidia-guardian.desktop"
+    assert settings_path() == tmp_path / "nv-guardian" / "settings.json"
+    assert autostart_path() == tmp_path / "autostart" / "nv-guardian.desktop"
     monkeypatch.setenv("XDG_CONFIG_HOME", "relative/ignored")
     assert settings_path().is_absolute()
 
@@ -94,11 +94,11 @@ def test_corrupt_settings_fall_back(tmp_path):
 
 
 def test_autostart_toggle(tmp_path):
-    path = tmp_path / "autostart" / "nvidia-guardian.desktop"
+    path = tmp_path / "autostart" / "nv-guardian.desktop"
     assert not autostart_enabled(path)
-    set_autostart(True, path, exec_line="nvidia-guardian")
+    set_autostart(True, path, exec_line="nv-guardian")
     text = path.read_text()
-    assert "[Desktop Entry]" in text and "Exec=nvidia-guardian\n" in text and "Type=Application" in text
+    assert "[Desktop Entry]" in text and "Exec=nv-guardian\n" in text and "Type=Application" in text
     assert autostart_enabled(path)
     set_autostart(False, path)
     assert not autostart_enabled(path)

@@ -1,7 +1,7 @@
 # NV Guardian (v2)
 
-The app's user-visible name is **NV Guardian**. The package, folders and icon
-files keep `nvidia-guardian` / `nvidia_guardian` until the public-release rename.
+The app's user-visible name is **NV Guardian**. Everything it installs is called
+`nv-guardian`; only the Python module is `nvidia_guardian`.
 
 A KDE Plasma tray app for Fedora that will manage the **Universal Blue signed
 NVIDIA driver** (`ghcr.io/ublue-os/akmods-nvidia-open:main-<fedora>`), so Easy
@@ -68,18 +68,18 @@ What works now:
   details"), Check again, Open setup assistant.
 - **Settings page**, applied as soon as something changes (no Save button):
   popup on/off, "Remind me later" default, start at login
-  (`~/.config/autostart/nvidia-guardian.desktop`), forget skipped version,
+  (`~/.config/autostart/nv-guardian.desktop`), forget skipped version,
   **Check for driver updates every day** (turns the check timer on or off
   through the password prompt; the box always shows what the system reports),
   **Copy diagnostics**, and **Go back to the RPM Fusion driver** (warning,
   "I understand" box, one-time password for the blue screen, then Restart
   now and the blue-screen steps if a key was queued). After NV Guardian took
   over from fortnite-on-linux it also offers **Remove fortnite-on-linux**.
-  Stored in `~/.config/nvidia-guardian/settings.json` (honours `XDG_CONFIG_HOME`).
+  Stored in `~/.config/nv-guardian/settings.json` (honours `XDG_CONFIG_HOME`).
 - **Starting:** on a first run (setup not confirmed yet) the window opens at
   the Setup page. Once setup is confirmed, NV Guardian starts in the tray
   only; the window opens from a tray click, the tray menu or a popup button.
-- **Log:** `~/.local/state/nvidia-guardian/guardian.log` (honours
+- **Log:** `~/.local/state/nv-guardian/guardian.log` (honours
   `XDG_STATE_HOME`), rotated at 512 KiB with 3 old files. It holds what ran
   and the helper's output; passwords go to the helper's stdin and are never
   logged. **Copy diagnostics** puts versions, `status`/`check --json`,
@@ -182,8 +182,8 @@ From this folder (no `PYTHONPATH` needed):
 /usr/bin/python3 -m nvidia_guardian --uninstall  # open the Uninstall page
 ```
 
-`data/nvidia-guardian.desktop` ("NV Guardian", `--show`) and
-`data/uninstall-nvidia-guardian.desktop` ("Uninstall NV Guardian",
+`data/nv-guardian.desktop` ("NV Guardian", `--show`) and
+`data/uninstall-nv-guardian.desktop` ("Uninstall NV Guardian",
 `--uninstall`) are the two app menu entries; the RPM installs them (see
 "Packaging").
 
@@ -268,8 +268,8 @@ from the world-readable `available.json` written by the daily
 `signed-nvidia-check.timer`.
 
 Privileged actions only go through
-`pkexec /usr/libexec/nvidia-guardian/helper <action>`. The helper
-(`helper/nvidia-guardian-helper`) takes exactly one action from a fixed list
+`pkexec /usr/libexec/nv-guardian/helper <action>`. The helper
+(`helper/nv-guardian-helper`) takes exactly one action from a fixed list
 (`update`, `setup`, `mok-cleanup`, `kargs`, `adopt`,
 `adopt-no-timer`, `timer-on`, `timer-off`, `restore` (password on stdin),
 `restore-nouveau`, `remove-key`, `purge`, `purge-put-back`, `remove-packages`,
@@ -280,8 +280,8 @@ root-owned, non-writable `signed-nvidia` in `/usr/bin`, `/usr/sbin` or
 `/usr/local/sbin`, in that order.
 
 **Check for updates** has a helper of its own,
-`pkexec /usr/libexec/nvidia-guardian/check-helper`
-(`helper/nvidia-guardian-check-helper`), and its own polkit action: no password
+`pkexec /usr/libexec/nv-guardian/check-helper`
+(`helper/nv-guardian-check-helper`), and its own polkit action: no password
 for the user at the computer (`allow_active=yes`), a password for everyone
 else. It ignores arguments, environment and stdin, and can only run
 `signed-nvidia check-update --json`, which never installs anything. pkexec
@@ -324,14 +324,28 @@ Both test suites run in `%check`. The RPM is unsigned until Phase 4B part 2b.
 
 | From | Installs |
 |---|---|
-| this repo | The Python package; `/usr/bin/nvidia-guardian`; the root helpers `helper` and `check-helper` in `/usr/libexec/nvidia-guardian/` and their polkit policy; the two app menu entries (**NV Guardian**, **Uninstall NV Guardian**); the icon in `/usr/share/icons/hicolor/<size>/apps/nvidia-guardian.png`; AppStream metadata (`io.github.CrowOfTheNorth.NVGuardian`) |
+| this repo | The Python package; `/usr/bin/nv-guardian`; the root helpers `helper` and `check-helper` in `/usr/libexec/nv-guardian/` and their polkit policy; the two app menu entries (**NV Guardian**, **Uninstall NV Guardian**); the icon in `/usr/share/icons/hicolor/<size>/apps/nv-guardian.png`; AppStream metadata (`io.github.CrowOfTheNorth.NVGuardian`) |
 | `../signed-nvidia` | `/usr/bin/signed-nvidia`, the daily check timer (off until setup turns it on), `signed-nvidia-flatpak.service` (enabled; only does work after an update) |
 
 The autostart entry (Settings) is written per user when the setting is on; in
-an installed copy it runs `/usr/bin/nvidia-guardian` with the theme
-icon, never a path into a checkout. The package is called `nv-guardian`; the
-command, module and icon names stay `nvidia-guardian`. `docs/VM_TEST.md` walks
-through testing the RPM in a virtual machine.
+an installed copy it runs `/usr/bin/nv-guardian` with the theme
+icon, never a path into a checkout. `docs/VM_TEST.md` walks through testing the
+RPM in a virtual machine.
+
+**Names and SELinux:** nothing in `/usr/bin` may start with `nvidia`. Fedora's
+policy labels `/usr/bin/nvidia.*` as the X server's program (`xserver_exec_t`).
+Up to release 6 the launcher was `/usr/bin/nvidia-guardian`, so the app, its
+helper and dnf all ran as the X server, which may not start package scripts, and
+the driver install failed. Since release 7:
+
+- the build fails if any installed file would get a special label
+  (`tools/check_labels.sh`, with the policy's own rules);
+- the app shows an error and stops if it isn't running as `unconfined_t`
+  (`nvidia_guardian/selinux.py`), and both root helpers refuse to work (exit 4);
+- on its first start, the app moves settings, log and cache from the old
+  `nvidia-guardian` folders and replaces the old autostart entry. An old
+  entry runs a command that's gone, so open NV Guardian once from the app menu
+  after upgrading.
 
 **What Discover shows:** for a downloaded `.rpm`, Discover takes the title from
 the file name up to the first dot ("nv-guardian-0") and always uses a generic
@@ -342,7 +356,7 @@ needs its `<pkgname>`). The icon stays generic because of a Discover bug that KD
 has already fixed for a later version (Discover commit `995b5a98`, needs
 KIconThemes 6.33). The **Launch**
 button opens the first `.desktop` file in the package, which is why the
-uninstall entry is called `uninstall-nvidia-guardian.desktop`.
+uninstall entry is called `uninstall-nv-guardian.desktop`.
 
 ## Tests
 
@@ -548,9 +562,8 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 
 ## Decisions made in Phase 4B part 2a
 
-- **Names:** the RPM is `nv-guardian` (matching the repo); the command, Python
-  module, desktop files and icon stay `nvidia-guardian`, so settings and
-  autostart entries from earlier runs keep working.
+- **Names:** everything installed is `nv-guardian` since release 7 (see "Names and
+  SELinux"). The Python module stays `nvidia_guardian`; its files get a plain label.
 - **One RPM.** The first test build had signed-nvidia as a package of its own;
   it's now built into `nv-guardian`, which obsoletes the old one.
 - **Scriptlets** only handle signed-nvidia's systemd units, with a preset (timer

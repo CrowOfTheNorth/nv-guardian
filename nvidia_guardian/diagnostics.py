@@ -3,7 +3,7 @@
 
 """The rotating log file and the "Copy diagnostics" text. No Qt here.
 
-Log: ``~/.local/state/nvidia-guardian/guardian.log`` (``$XDG_STATE_HOME``),
+Log: ``~/.local/state/nv-guardian/guardian.log`` (``$XDG_STATE_HOME``),
 rotated at 512 KiB, 3 old files kept. With ``--fake-backend`` the log goes
 into the fake machine's private working copy instead, like its settings.
 

@@ -79,7 +79,7 @@ def app_env(qapp, scenario, tmp_path):
         window = main.update_page
         ctl = AppController(FakeBackend(d), tray, notes, main, bus=LocalEventBus(),
                             settings_file=tmp_path / "settings.json",
-                            autostart_file=tmp_path / "autostart" / "nvidia-guardian.desktop", **kw)
+                            autostart_file=tmp_path / "autostart" / "nv-guardian.desktop", **kw)
         messages = []
         ctl.message.connect(lambda t, b: messages.append(b))
         ctl.start()
@@ -318,7 +318,7 @@ def test_settings_page_applies(qapp, app_env, tmp_path):
     assert saved().default_snooze_days == 7
     page.clear_skip.click()
     assert saved().skipped_driver is None and not page.clear_skip.isEnabled()
-    autostart = tmp_path / "autostart" / "nvidia-guardian.desktop"
+    autostart = tmp_path / "autostart" / "nv-guardian.desktop"
     page.autostart.click()
     assert autostart.is_file()
     page.autostart.click()
@@ -445,6 +445,29 @@ def test_update_waits_for_the_daily_check(qapp, app_env):
     assert page.result_label.text() == NOTHING_CHANGED_TEXT[EXIT_BUSY]
     assert not page.details_visible() and page.update_button.text() == "Try again"
     assert not any(w in NOTHING_CHANGED_TEXT[EXIT_BUSY].lower() for w in FORBIDDEN)
+
+
+def test_failed_install_undone_or_not(qapp, app_env):
+    """The failed step is never shown as finished, and leftovers are listed."""
+    from nvidia_guardian.constants import EXIT_LEFTOVERS, EXIT_UNDONE, NOTHING_CHANGED_TEXT
+
+    ctl, _, _, page, *_, d = app_env("update-available")
+    ctl.open_update_window()
+    installing, undoing = "Installing the new kernel and driver", "Putting everything back the way it was"
+    out = f"@@PROGRESS 5 10 {installing}\n@@PROGRESS-UNDO 5 10 {undoing}\n"
+    (d / "update.out").write_text(out)
+    (d / "update.exit").write_text(f"{EXIT_UNDONE}\n")
+    assert ctl.start_update() and wait_until(qapp, lambda: not ctl.busy())
+    assert page.end_state == END_FAILED and page.result_label.text() == NOTHING_CHANGED_TEXT[EXIT_UNDONE]
+    assert page.step_statuses() == {installing: STEP_FAILED, undoing: STEP_COMPLETED}
+    left = "The package nvidia-kmod-common-3:620.85.02-1.fc45.noarch is still installed."
+    (d / "update.out").write_text(out + f"@@LEFT {left}\n@@LEFT Second thing.\n")
+    (d / "update.exit").write_text(f"{EXIT_LEFTOVERS}\n")
+    assert ctl.start_update() and wait_until(qapp, lambda: not ctl.busy())
+    assert f"• {left}\n• Second thing." in page.result_label.text()
+    assert "@@" not in page.result_label.text() + page.output_text()
+    assert page.step_statuses() == {installing: STEP_FAILED, undoing: STEP_FAILED}
+    assert page.details_visible() and page.update_button.text() == "Try again"
 
 
 def test_check_while_another_is_running(qapp, app_env):

@@ -59,9 +59,9 @@ def test_parse_progress_rejects(line):
 # ---- backend objects ------------------------------------------------------------
 
 def test_real_backend_commands(tmp_path):
-    b = RealBackend(Path("/usr/local/sbin/signed-nvidia"), Path("/usr/libexec/nvidia-guardian/helper"))
+    b = RealBackend(Path("/usr/local/sbin/signed-nvidia"), Path("/usr/libexec/nv-guardian/helper"))
     assert b.read_command("status") == Command("/usr/local/sbin/signed-nvidia", ("status", "--json"))
-    assert b.action_command("update") == Command("pkexec", ("/usr/libexec/nvidia-guardian/helper", "update"))
+    assert b.action_command("update") == Command("pkexec", ("/usr/libexec/nv-guardian/helper", "update"))
     with pytest.raises(ValueError):
         b.action_command("rm -rf /")
     with pytest.raises(ValueError):
@@ -160,7 +160,7 @@ def test_helper_dev_fallback_warns(tmp_path, capsys):
     h = load_helper()
     repo = tmp_path / "nvidia-guardian-v2"
     (repo / "helper").mkdir(parents=True)
-    helper = repo / "helper" / "nvidia-guardian-helper"
+    helper = repo / "helper" / "nv-guardian-helper"
     helper.write_text("")
     dev = tmp_path / "signed-nvidia" / "signed-nvidia"
     dev.parent.mkdir()
@@ -191,14 +191,14 @@ def test_metainfo_names_the_package():
 
     root = ET.parse(ROOT / "data" / "io.github.CrowOfTheNorth.NVGuardian.metainfo.xml").getroot()
     assert [p.text for p in root.findall("pkgname")] == ["nv-guardian"]
-    assert [(i.get("type"), i.text) for i in root.findall("icon")] == [("stock", "nvidia-guardian")]
+    assert [(i.get("type"), i.text) for i in root.findall("icon")] == [("stock", "nv-guardian")]
 
 
 def test_polkit_policy():
     """Only the check helper's path gets the action without a password."""
     import xml.etree.ElementTree as ET
 
-    root = ET.parse(ROOT / "helper" / "org.katahdin.nvidia-guardian.policy").getroot()
+    root = ET.parse(ROOT / "helper" / "org.katahdin.nv-guardian.policy").getroot()
     rules = {}
     for action in root.findall("action"):
         (annotate,) = action.findall("annotate")
@@ -207,8 +207,8 @@ def test_polkit_policy():
         rules[annotate.text] = tuple(d.findtext(k) for k in
                                      ("allow_any", "allow_inactive", "allow_active"))
     assert rules == {
-        "/usr/libexec/nvidia-guardian/helper": ("auth_admin", "auth_admin", "auth_admin_keep"),
-        "/usr/libexec/nvidia-guardian/check-helper": ("auth_admin", "auth_admin", "yes"),
+        "/usr/libexec/nv-guardian/helper": ("auth_admin", "auth_admin", "auth_admin_keep"),
+        "/usr/libexec/nv-guardian/check-helper": ("auth_admin", "auth_admin", "yes"),
     }
 
 

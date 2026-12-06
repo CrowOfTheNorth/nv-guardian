@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """NV Guardian's update check, as root and without a password.
 
-Installed as /usr/libexec/nvidia-guardian/check-helper, with a polkit action of
+Installed as /usr/libexec/nv-guardian/check-helper, with a polkit action of
 its own that lets the user at the computer run it without a password. So it
 does exactly one thing: ``signed-nvidia check-update --json``, which looks for
 a newer driver and never installs one. Nothing from the caller is used: no
@@ -16,7 +16,8 @@ signed-nvidia must be root-owned and not writable by anyone else. Unlike the
 main helper, this one never runs a development checkout.
 
 Exit codes: signed-nvidia's own (0, 1, 10, 50), or 2 when not run as root, or
-3 when signed-nvidia can't be found or isn't safe to run as root.
+3 when signed-nvidia can't be found or isn't safe to run as root, or 4 when
+SELinux runs this helper as anything but a normal program.
 """
 
 import os
@@ -32,6 +33,8 @@ CLEAN_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin", "HOME"
 
 EX_USAGE = 2
 EX_BACKEND = 3
+EX_CONTEXT = 4
+EXPECTED_TYPE = "unconfined_t"
 
 
 def is_safe_root_file(path):
@@ -45,15 +48,39 @@ def is_safe_root_file(path):
             and dst.st_uid == 0 and not dst.st_mode & 0o022 and os.access(path, os.X_OK))
 
 
+def selinux_context():
+    try:
+        with open("/proc/self/attr/current", encoding="ascii", errors="replace") as fh:
+            return fh.read().strip("\0\n") or "none"
+    except OSError:
+        return "none"
+
+
+def wrong_context(fs="/sys/fs/selinux/enforce", context=None):
+    """The SELinux type we run as if it isn't the expected one, else None.
+    From any other, package scripts may not be allowed to run (the X server's
+    xserver_t, for one), so nothing is started at all."""
+    if not os.path.exists(fs):
+        return None  # SELinux is off
+    parts = (selinux_context() if context is None else context).split(":")
+    kind = parts[2] if len(parts) > 2 else "unknown"
+    return None if kind == EXPECTED_TYPE else kind
+
+
 def main():
     if os.geteuid() != 0:
-        print("nvidia-guardian-check-helper: must run as root (via pkexec)", file=sys.stderr)
+        print("nv-guardian-check-helper: must run as root (via pkexec)", file=sys.stderr)
         return EX_USAGE
+    wrong = wrong_context()
+    if wrong:
+        print(f"nv-guardian-check-helper: refusing to run as SELinux type {wrong} "
+              f"(expected {EXPECTED_TYPE})", file=sys.stderr)
+        return EX_CONTEXT
     for path in SIGNED_NVIDIA_PATHS:
         if is_safe_root_file(path):
             break
     else:
-        print("nvidia-guardian-check-helper: signed-nvidia not found as a root-owned file",
+        print("nv-guardian-check-helper: signed-nvidia not found as a root-owned file",
               file=sys.stderr)
         return EX_BACKEND
     os.chdir("/")

@@ -21,12 +21,13 @@ REVIEWED = {
     "constants.py": {  # used only through backend's names, which conftest patches
         '"/var/lib/signed-nvidia/available.json"', '"/usr/bin/signed-nvidia"',
         '"/usr/sbin/signed-nvidia"', '"/usr/local/sbin/signed-nvidia"',
-        '"/usr/libexec/nvidia-guardian/helper"', '"/usr/libexec/nvidia-guardian/check-helper"',
+        '"/usr/libexec/nv-guardian/helper"', '"/usr/libexec/nv-guardian/check-helper"',
     },
     "backend.py": {'"/usr/bin/python3"'},  # only when sys.executable is empty
     "diagnostics.py": {'"/etc/os-release"'},
     "driver_info.py": {'"/sys/module/nvidia/version"'},
     "icons.py": {'"/usr/share/icons/hicolor/256x256/apps"'},
+    "selinux.py": {'"/sys/fs/selinux/enforce"', '"/proc/self/attr/current"'},
     "probe.py": {'"/run/ostree-booted"'},
 }
 

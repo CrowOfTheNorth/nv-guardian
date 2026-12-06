@@ -4,9 +4,9 @@
 # installs these itself), plus the RPM build targets. Run `sudo make
 # install-helper` yourself; nothing here runs as part of the tests.
 PREFIX      ?= /usr
-LIBEXECDIR  ?= $(PREFIX)/libexec/nvidia-guardian
+LIBEXECDIR  ?= $(PREFIX)/libexec/nv-guardian
 POLKITDIR   ?= $(PREFIX)/share/polkit-1/actions
-POLICY      := org.katahdin.nvidia-guardian.policy
+POLICY      := org.katahdin.nv-guardian.policy
 PYTHON      ?= /usr/bin/python3
 
 .PHONY: test install-helper uninstall-helper tarball srpm rpm rpm-local clean
@@ -18,8 +18,8 @@ test:
 # so only the installed copies get the Guardian message, a "remembered" password
 # (auth_admin_keep) and update checks without a password.
 install-helper:
-	install -D -m 0755 helper/nvidia-guardian-helper $(DESTDIR)$(LIBEXECDIR)/helper
-	install -D -m 0755 helper/nvidia-guardian-check-helper $(DESTDIR)$(LIBEXECDIR)/check-helper
+	install -D -m 0755 helper/nv-guardian-helper $(DESTDIR)$(LIBEXECDIR)/helper
+	install -D -m 0755 helper/nv-guardian-check-helper $(DESTDIR)$(LIBEXECDIR)/check-helper
 	install -D -m 0644 helper/$(POLICY) $(DESTDIR)$(POLKITDIR)/$(POLICY)
 
 uninstall-helper:

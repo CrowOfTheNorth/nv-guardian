@@ -4,29 +4,29 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>Katahdin Linux</vendor>
-  <action id="org.katahdin.nvidia-guardian.helper">
+  <action id="org.katahdin.nv-guardian.helper">
     <description>Manage the signed NVIDIA driver</description>
     <message>NV Guardian needs your password to install or set up your NVIDIA driver.</message>
-    <icon_name>nvidia-guardian</icon_name>
+    <icon_name>nv-guardian</icon_name>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/nvidia-guardian/helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/nv-guardian/helper</annotate>
   </action>
   <!-- Looking for a newer driver (never installs): no password for the user at
        the computer. pkexec picks the action by program path, so this has to be
        an executable of its own, and it takes no arguments. -->
-  <action id="org.katahdin.nvidia-guardian.check">
+  <action id="org.katahdin.nv-guardian.check">
     <description>Check for NVIDIA driver updates</description>
     <message>NV Guardian needs your password to check for driver updates.</message>
-    <icon_name>nvidia-guardian</icon_name>
+    <icon_name>nv-guardian</icon_name>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>yes</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/nvidia-guardian/check-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/nv-guardian/check-helper</annotate>
   </action>
 </policyconfig>

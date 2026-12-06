@@ -69,17 +69,18 @@ class ProgressPanel(QWidget):
     def on_progress(self, p: Progress) -> None:
         for name, status in self._steps.items():
             if status == STEP_IN_PROGRESS:
-                self._steps[name] = STEP_COMPLETED
+                self._steps[name] = STEP_FAILED if p.undo else STEP_COMPLETED
         self._steps[p.message] = STEP_IN_PROGRESS
         self._refresh()
         self.bar.setValue(p.percent_before)
-        self.step_label.setText(f"Step {p.step} of {p.total}: {p.message}")
+        self.step_label.setText(p.message if p.undo else f"Step {p.step} of {p.total}: {p.message}")
 
-    def finish(self, success: bool) -> None:
-        """Mark the running step; only call with the helper's real result."""
+    def finish(self, success: bool, undone: bool = False) -> None:
+        """Mark the running step; only call with the helper's real result.
+        ``undone``: the install failed, but putting everything back worked."""
         for name, s in self._steps.items():
             if s == STEP_IN_PROGRESS:
-                self._steps[name] = STEP_COMPLETED if success else STEP_FAILED
+                self._steps[name] = STEP_COMPLETED if success or undone else STEP_FAILED
         self._refresh()
         if success:
             self.bar.setValue(100)

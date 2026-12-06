@@ -29,8 +29,8 @@ def icon_file(size: int) -> str:
     return asset_path(f"{ICON_NAME}-{size}.png")
 
 
-# The RPM installs the icon into the hicolor theme under the app's id.
-THEME_ICON_NAME = "nvidia-guardian"
+# The RPM installs the icon into the hicolor theme under the app's id (APP_ID).
+THEME_ICON_NAME = "nv-guardian"
 THEME_ICON_CHECK = Path("/usr/share/icons/hicolor/256x256/apps") / f"{THEME_ICON_NAME}.png"
 
 

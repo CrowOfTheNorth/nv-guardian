@@ -40,7 +40,7 @@ log = logging.getLogger(__name__)
 
 # Run by the check helper, never by the main one.
 CHECK_ACTION = "check-update"
-# Keep in step with ACTIONS in helper/nvidia-guardian-helper.
+# Keep in step with ACTIONS in helper/nv-guardian-helper.
 HELPER_ACTIONS = ("update", "setup", "mok-cleanup", "kargs", "adopt",
                   "adopt-no-timer", "timer-on", "timer-off", "restore", "remove-old-tool",
                   "remove-old-flatpak-sync", "flatpak-sync", "restore-nouveau", "remove-key",
@@ -51,11 +51,11 @@ PACKAGE_NAMES = ("nv-guardian",)
 READ_COMMANDS = ("status", "check", "kargs", "can-install")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEV_HELPER = REPO_ROOT / "helper" / "nvidia-guardian-helper"
-DEV_CHECK_HELPER = REPO_ROOT / "helper" / "nvidia-guardian-check-helper"
+DEV_HELPER = REPO_ROOT / "helper" / "nv-guardian-helper"
+DEV_CHECK_HELPER = REPO_ROOT / "helper" / "nv-guardian-check-helper"
 DEV_SIGNED_NVIDIA = REPO_ROOT.parent / "signed-nvidia" / "signed-nvidia"
 
-_PROGRESS_RE = re.compile(r"^@@PROGRESS (\d+) (\d+) (.*)$")
+_PROGRESS_RE = re.compile(r"^@@PROGRESS(-UNDO)? (\d+) (\d+) (.*)$")
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,7 @@ class Progress:
     step: int
     total: int
     message: str
+    undo: bool = False  # the step before this one failed; this puts things back
 
     @property
     def percent_before(self) -> int:
@@ -74,10 +75,10 @@ def parse_progress(line: str) -> Progress | None:
     m = _PROGRESS_RE.match(line.rstrip("\r\n"))
     if not m:
         return None
-    step, total = int(m.group(1)), int(m.group(2))
+    step, total = int(m.group(2)), int(m.group(3))
     if total <= 0 or not 1 <= step <= total:
         return None
-    return Progress(step, total, m.group(3).strip())
+    return Progress(step, total, m.group(4).strip(), undo=bool(m.group(1)))
 
 
 @dataclass(frozen=True)

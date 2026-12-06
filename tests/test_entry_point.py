@@ -25,7 +25,7 @@ def test_version():
 
     result = _run("--version")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == f"nvidia-guardian {__version__}"
+    assert result.stdout.strip() == f"nv-guardian {__version__}"
 
 
 def test_detect_prints_json(fake_machine, capsys):

@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "nvidia-guardian"
+name = "nv-guardian"
 dynamic = ["version"]
 description = "KDE tray app for the Universal Blue signed NVIDIA driver on Fedora"
 readme = "README.md"
@@ -15,7 +15,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.gui-scripts]
-nvidia-guardian = "nvidia_guardian.app:main"
+nv-guardian = "nvidia_guardian.app:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "nvidia_guardian.__version__" }

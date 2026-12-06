@@ -247,7 +247,7 @@ def setup_env(qapp, scenario, tmp_path):
         ctl = AppController(FakeBackend(d), TrayIcon(label="FAKE BACKEND"), FakeNotifications(),
                             main, bus=LocalEventBus(),
                             settings_file=tmp_path / "settings.json",
-                            autostart_file=tmp_path / "autostart" / "nvidia-guardian.desktop")
+                            autostart_file=tmp_path / "autostart" / "nv-guardian.desktop")
         messages = []
         ctl.message.connect(lambda t, b: messages.append(b))
         ctl.start()
@@ -290,7 +290,7 @@ def test_full_walkthrough_from_rpmfusion(qapp, setup_env, tmp_path):
     assert load_settings(tmp_path / "settings.json").switched_here
     click(qapp, a, "apply", STAGE_KARGS_REBOOT)
     click(qapp, a, "reboot")
-    assert autostart_enabled(tmp_path / "autostart" / "nvidia-guardian.desktop")
+    assert autostart_enabled(tmp_path / "autostart" / "nv-guardian.desktop")
     assert wait_until(qapp, lambda: not ctl.busy())
     a.recheck()                                    # "after the restart"
     assert wait_until(qapp, lambda: a.page_name == STAGE_ENROLL)
@@ -331,7 +331,7 @@ def test_full_walkthrough_from_rpmfusion(qapp, setup_env, tmp_path):
     assert ctl.main.current_page() == "home"
     s = load_settings(tmp_path / "settings.json")
     assert s.setup_complete
-    assert not autostart_enabled(tmp_path / "autostart" / "nvidia-guardian.desktop")
+    assert not autostart_enabled(tmp_path / "autostart" / "nv-guardian.desktop")
     assert any("system tray" in m for m in messages)
     assert json.loads((d / ".fake-runs.json").read_text())["adopt"] == 1
 
@@ -351,7 +351,7 @@ def test_already_set_up_screen_runs_adopt(qapp, setup_env, tmp_path):
     runs = json.loads((d / ".fake-runs.json").read_text())
     assert runs == {"adopt-no-timer": 1}
     assert ctl.settings.setup_complete
-    assert autostart_enabled(tmp_path / "autostart" / "nvidia-guardian.desktop")
+    assert autostart_enabled(tmp_path / "autostart" / "nv-guardian.desktop")
     click(qapp, a, "keep")
     assert not a.is_visible()
     assert json.loads((d / ".fake-runs.json").read_text()) == {"adopt-no-timer": 1}
@@ -462,7 +462,8 @@ def at_install(qapp, setup_env):
 
 
 @pytest.mark.parametrize("code,words", [
-    (40, "isn't available right now"), (41, "genuine"), (42, "internet connection")])
+    (40, "isn't available right now"), (41, "genuine"), (42, "internet connection"),
+    (43, "put back the way it was"), (45, "install all updates"), (46, "download server had a problem")])
 def test_install_that_changed_nothing_uses_plain_words(qapp, setup_env, code, words):
     ctl, _, d, a = at_install(qapp, setup_env)
     (d / "update.out").write_text("No match for argument: kernel-7.3.6-300.fc45\n")
@@ -481,7 +482,7 @@ def test_unavailable_driver_is_looked_for_again(qapp, setup_env, tmp_path):
     click(qapp, a, "install")
     assert wait_until(qapp, lambda: not ctl.busy() and ctl.settings.waiting_for_driver)
     assert load_settings(tmp_path / "settings.json").waiting_for_driver   # survives a restart
-    assert autostart_enabled(tmp_path / "autostart" / "nvidia-guardian.desktop")
+    assert autostart_enabled(tmp_path / "autostart" / "nv-guardian.desktop")
     assert ctl._ready_timer.isActive()
     for answer in ('{"can_install": false}', '{"can_install": null}', "garbage"):
         (d / "can-install.json").write_text(answer)

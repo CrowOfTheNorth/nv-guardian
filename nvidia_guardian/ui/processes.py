@@ -17,6 +17,7 @@ import logging
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
 from nvidia_guardian.backend import Command, parse_progress
+from nvidia_guardian.constants import LEFT_MARK
 from nvidia_guardian.models import (
     CheckResult,
     KargsInfo,
@@ -57,6 +58,7 @@ class ActionRunner(QObject):
         super().__init__(parent)
         self._proc: QProcess | None = None
         self._action = ""
+        self.left: list[str] = []  # what a failed install couldn't put back
         self._buffers = {"out": b"", "err": b""}
         self._stdin: bytes | None = None
         self._last_proc: QProcess | None = None
@@ -69,6 +71,7 @@ class ActionRunner(QObject):
         if self._proc is not None:
             return False
         self._action = action
+        self.left = []
         if cmd is None:
             self.output.emit("The backend or helper was not found, so this can't run.")
             self.finished.emit(action, EXIT_NOT_STARTED)
@@ -112,8 +115,10 @@ class ActionRunner(QObject):
         if prog is not None:
             self.progress.emit(prog)
             self.output.emit(f"[{prog.step}/{prog.total}] {prog.message}")
-        elif line:
+        elif line and not line.startswith(LEFT_MARK):
             self.output.emit(line)
+        elif line:
+            self.left.append(line.removeprefix(LEFT_MARK))
 
     def _flush(self) -> None:
         for which in ("out", "err"):

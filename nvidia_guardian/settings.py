@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""User settings (``~/.config/nvidia-guardian/settings.json``) and autostart.
+"""User settings (``~/.config/nv-guardian/settings.json``) and autostart.
 
 Skip / snooze rules (see the plan, Phase 2):
 
@@ -27,7 +27,7 @@ from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from nvidia_guardian.constants import APP_ID, APP_NAME, SNOOZE_CHOICES_DAYS
+from nvidia_guardian.constants import APP_ID, APP_NAME, OLD_APP_ID, SNOOZE_CHOICES_DAYS
 
 log = logging.getLogger(__name__)
 
@@ -196,3 +196,35 @@ def set_autostart(enabled: bool, path: Path | None = None, exec_line: str | None
         from nvidia_guardian.icons import desktop_icon
         icon = desktop_icon()
     path.write_text(autostart_desktop_entry(exec_line or launch_command(), icon), encoding="utf-8")
+
+
+# ---- the old name ------------------------------------------------------------
+
+
+def take_over_old_files() -> list[str]:
+    """Up to release 6 the user's files were under "nvidia-guardian". Move the
+    settings, log and cache folders to the new name (never over existing ones)
+    and replace the old autostart entry. Returns what was done, for the log."""
+    from nvidia_guardian.diagnostics import state_home
+    from nvidia_guardian.uninstall import cache_home
+
+    done = []
+    for base in (config_home(), state_home(), cache_home()):
+        old, new = base / OLD_APP_ID, base / APP_ID
+        if old.is_symlink() or not old.is_dir() or new.exists():
+            continue
+        try:
+            old.rename(new)
+            done.append(f"moved {old} to {new}")
+        except OSError as exc:
+            done.append(f"couldn't move {old}: {exc}")
+    old_entry = config_home() / "autostart" / f"{OLD_APP_ID}.desktop"
+    if old_entry.is_file() or old_entry.is_symlink():
+        try:
+            if not autostart_enabled():
+                set_autostart(True)
+            old_entry.unlink()
+            done.append(f"replaced {old_entry} with {autostart_path()}")
+        except OSError as exc:
+            done.append(f"couldn't replace {old_entry}: {exc}")
+    return done

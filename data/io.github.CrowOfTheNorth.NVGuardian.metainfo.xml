@@ -25,13 +25,13 @@
       center can't remove it.
     </p>
   </description>
-  <icon type="stock">nvidia-guardian</icon>
+  <icon type="stock">nv-guardian</icon>
   <categories>
     <category>Settings</category>
     <category>HardwareSettings</category>
   </categories>
   <pkgname>nv-guardian</pkgname>
-  <launchable type="desktop-id">nvidia-guardian.desktop</launchable>
+  <launchable type="desktop-id">nv-guardian.desktop</launchable>
   <url type="homepage">https://github.com/CrowOfTheNorth/nv-guardian</url>
   <url type="bugtracker">https://github.com/CrowOfTheNorth/nv-guardian/issues</url>
   <url type="donation">https://github.com/sponsors/CrowOfTheNorth</url>

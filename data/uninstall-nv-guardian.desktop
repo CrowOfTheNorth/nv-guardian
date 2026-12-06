@@ -2,8 +2,8 @@
 Type=Application
 Name=Uninstall NV Guardian
 Comment=Put a driver back and remove NV Guardian
-Exec=nvidia-guardian --uninstall
-Icon=nvidia-guardian
+Exec=nv-guardian --uninstall
+Icon=nv-guardian
 Terminal=false
 Categories=Settings;HardwareSettings;
 NoDisplay=false

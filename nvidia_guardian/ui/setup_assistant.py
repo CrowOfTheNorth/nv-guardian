@@ -47,9 +47,11 @@ from PySide6.QtWidgets import (
 from nvidia_guardian.constants import (
     APP_NAME,
     EXIT_UNAVAILABLE,
+    EXIT_UNDONE,
     NOTHING_CHANGED_TEXT,
     PKEXEC_CANCELLED_EXITS,
     SUCCESS_EXITS,
+    update_failed_text,
 )
 from nvidia_guardian.icons import asset_path
 from nvidia_guardian.setup_stage import (
@@ -745,13 +747,14 @@ class SetupAssistant(QObject):
         self._log(f"(finished with exit code {code})")
         ok = code in SUCCESS_EXITS
         if self.progress is not None and action == "update" and code not in PKEXEC_CANCELLED_EXITS:
-            self.progress.finish(ok)
+            self.progress.finish(ok, undone=code == EXIT_UNDONE)
         if code in PKEXEC_CANCELLED_EXITS:
             self._set_status(CANCELLED_TEXT)
         elif not ok:
             # Stopped before changing anything: plain words, details stay folded.
             calm = NOTHING_CHANGED_TEXT.get(code) if action == "update" else None
-            self._set_status(calm or FAILED_TEXT)
+            text = update_failed_text(code, self._controller.runner.left) if action == "update" else None
+            self._set_status(text or FAILED_TEXT)
             self.set_details_visible(calm is None)
             if calm and code == EXIT_UNAVAILABLE:
                 # "…and let you know" only works if NV Guardian is running.

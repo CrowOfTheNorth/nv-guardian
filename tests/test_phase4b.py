@@ -20,7 +20,7 @@ from nvidia_guardian.models import AvailableInfo, StatusInfo
 from test_controller import FORBIDDEN, visible_page_texts  # noqa: F401
 from test_phase4 import PW, runs, settle, started  # noqa: F401 (started is a fixture)
 
-HELPER = Path(__file__).resolve().parent.parent / "helper" / "nvidia-guardian-helper"
+HELPER = Path(__file__).resolve().parent.parent / "helper" / "nv-guardian-helper"
 
 
 def load_helper():
@@ -210,18 +210,18 @@ def test_changed_lines_only_real_ones():
 
 
 def test_remove_user_files(tmp_path):
-    cfg = tmp_path / "config" / "nvidia-guardian"
+    cfg = tmp_path / "config" / "nv-guardian"
     cfg.mkdir(parents=True)
     (cfg / "settings.json").write_text("{}")
     (cfg / "other.txt").write_text("keep")
-    auto = tmp_path / "autostart" / "nvidia-guardian.desktop"
+    auto = tmp_path / "autostart" / "nv-guardian.desktop"
     auto.parent.mkdir()
     auto.write_text("[Desktop Entry]")
-    logs = tmp_path / "state" / "nvidia-guardian"
+    logs = tmp_path / "state" / "nv-guardian"
     logs.mkdir(parents=True)
     for n in ("guardian.log", "guardian.log.1"):
         (logs / n).write_text("x")
-    cache = tmp_path / "cache" / "nvidia-guardian"
+    cache = tmp_path / "cache" / "nv-guardian"
     (cache / "sub").mkdir(parents=True)
     wrong = tmp_path / "cache" / "something-else"
     wrong.mkdir()
@@ -643,11 +643,11 @@ def test_cli_flags():
 
 def test_desktop_entries():
     data = Path(__file__).resolve().parent.parent / "data"
-    main = (data / "nvidia-guardian.desktop").read_text()
-    remove = (data / "uninstall-nvidia-guardian.desktop").read_text()
-    assert "Name=NV Guardian\n" in main and "Exec=nvidia-guardian --show\n" in main
+    main = (data / "nv-guardian.desktop").read_text()
+    remove = (data / "uninstall-nv-guardian.desktop").read_text()
+    assert "Name=NV Guardian\n" in main and "Exec=nv-guardian --show\n" in main
     assert "Name=Uninstall NV Guardian\n" in remove
-    assert "Exec=nvidia-guardian --uninstall\n" in remove
+    assert "Exec=nv-guardian --uninstall\n" in remove
 
 
 
@@ -656,7 +656,7 @@ def test_desktop_entries():
 def test_every_source_file_has_the_gpl_header():
     root = Path(__file__).resolve().parent.parent
     files = [*root.glob("nvidia_guardian/**/*.py"), *root.glob("tests/*.py"),
-             *root.glob("tools/*.py"), root / "helper" / "nvidia-guardian-helper", root / "Makefile"]
+             *root.glob("tools/*.py"), root / "helper" / "nv-guardian-helper", root / "Makefile"]
     for path in files:
         head = path.read_text(encoding="utf-8").splitlines()[:4]
         assert "# SPDX-License-Identifier: GPL-3.0-or-later" in head, path
@@ -699,12 +699,12 @@ def test_test_mode_tag_shows(qapp, started):
 def test_autostart_uses_installed_command_and_theme_icon(tmp_path, monkeypatch):
     from nvidia_guardian import icons, settings
 
-    theme = tmp_path / "nvidia-guardian.png"
+    theme = tmp_path / "nv-guardian.png"
     assert icons.desktop_icon(theme).endswith("nv-guardian-256.png")  # a checkout
     theme.write_bytes(b"png")
-    assert icons.desktop_icon(theme) == "nvidia-guardian"              # the RPM's theme icon
-    monkeypatch.setattr(settings.shutil, "which", lambda name: "/usr/bin/nvidia-guardian")
-    assert settings.launch_command() == "/usr/bin/nvidia-guardian"
+    assert icons.desktop_icon(theme) == "nv-guardian"              # the RPM's theme icon
+    monkeypatch.setattr(settings.shutil, "which", lambda name: "/usr/bin/nv-guardian")
+    assert settings.launch_command() == "/usr/bin/nv-guardian"
 
 
 def test_rpm_copy_of_signed_nvidia_comes_first():
@@ -718,7 +718,7 @@ def test_rpm_copy_of_signed_nvidia_comes_first():
 def test_spec_matches_the_desktop_files():
     """Discover's Launch button opens the first .desktop file in the package."""
     root = Path(__file__).resolve().parents[1]
-    assert sorted(p.name for p in (root / "data").glob("*.desktop"))[0] == "nvidia-guardian.desktop"
+    assert sorted(p.name for p in (root / "data").glob("*.desktop"))[0] == "nv-guardian.desktop"
 
 
 # ---- setup: queued keys and the driver's name ---------------------------------------------------

@@ -372,7 +372,7 @@ def test_default_log_path_follows_xdg(monkeypatch, tmp_path):
     from nvidia_guardian.diagnostics import default_log_path
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    assert default_log_path() == tmp_path / "nvidia-guardian" / "guardian.log"
+    assert default_log_path() == tmp_path / "nv-guardian" / "guardian.log"
 
 
 # ---- Game compatibility wording -------------------------------------------------------
