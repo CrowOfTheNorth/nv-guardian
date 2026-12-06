@@ -282,6 +282,42 @@ sn "$T/kargs-root.sh" kargs --json
 expect "entries ok but running kernel missing: exit 20 (reboot)" test "$RC:$(jqv .reboot_required)" = "20:true"
 
 # ---------------------------------------------------------------------------
+echo "# competing GPU drivers (gpu_blacklist)"
+cat > "$T/bl.sh" <<'EOF'
+modprobe_config() { cat "$SN_T/modprobe_c"; }
+module_loaded() { grep -qx "$1" "$SN_T/loaded" 2>/dev/null; }
+EOF
+gpu_check() { jq -r '.checks[] | select(.id=="gpu_blacklist") | .status' <<<"$OUT"; }
+printf 'blacklist nouveau\nblacklist nova_core\noptions nvidia NVreg_EnableS0ixPowerManagement=1\n' > "$T/modprobe_c"; : > "$T/loaded"
+sn "$T/bl.sh" check --json
+expect "both blacklisted, none loaded: pass" test "$(gpu_check)" = pass
+printf 'blacklist nouveau\n' > "$T/modprobe_c"
+sn "$T/bl.sh" check --json
+expect "nova_core not blacklisted: warn" test "$(gpu_check)" = warn
+echo nouveau > "$T/loaded"
+sn "$T/bl.sh" check --json
+expect "nouveau loaded: fail" test "$(gpu_check)" = fail
+expect "nouveau loaded: check exits 30" test "$RC" = 30
+
+# ---------------------------------------------------------------------------
+echo "# --json stdout stays clean even if something prints stray output"
+cat > "$T/noisy.sh" <<'EOF'
+source "$SN_T/cu.sh"
+installed_kmod_info() { echo; echo "stray tool output"; INST_DRIVER=620.85.02 INST_KERNEL=7.3.6-300.fc45.x86_64 INST_SIGNER="ublue kernel"; }
+EOF
+rm -f "$T/state/available.state"; set_remote "$DIG_A"; set_image 7.3.6-300.fc45.x86_64 620.85.02
+sn "$T/noisy.sh" check-update --json
+expect "check-update --json: stdout starts with '{'" test "${OUT:0:1}" = "{"
+expect "check-update --json: stdout is exactly one JSON object" test "$(jq -s length <<<"$OUT")" = 1
+expect "check-update --json: stray output went to stderr" grep -q 'stray tool output' <<<"$ERR"
+cat > "$T/noisy-status.sh" <<'EOF'
+source "$SN_T/common.sh"
+installed_kmod_info() { echo; echo "stray"; INST_DRIVER="" INST_KERNEL="" INST_SIGNER=""; }
+EOF
+sn "$T/noisy-status.sh" status --json
+expect "status --json: stdout starts with '{'" test "${OUT:0:1}" = "{"
+
+# ---------------------------------------------------------------------------
 echo "# read-only commands on this machine (no stubs)"
 sn - status --json
 expect "status --json is valid JSON" json_ok
@@ -290,7 +326,7 @@ expect "status --json has the planned fields" jq -e 'has("ublue_key_enrolled") a
 sn - check --json
 expect "check --json is valid JSON" json_ok
 expect "check --json exit 0 or 30" test "$RC" = 0 -o "$RC" = 30
-expect "check --json has the stable ids" test "$(jqv '[.checks[].id]|join(",")')" = "secure_boot,tpm,iommu,lockdown,kexec,bpf_lsm,unsigned_modules,module_signer,foreign_mok,akmod_installed,kargs"
+expect "check --json has the stable ids" test "$(jqv '[.checks[].id]|join(",")')" = "secure_boot,tpm,iommu,lockdown,kexec,bpf_lsm,unsigned_modules,module_signer,foreign_mok,akmod_installed,gpu_blacklist,kargs"
 sn - kargs --json
 expect "kargs --json is valid JSON" json_ok
 

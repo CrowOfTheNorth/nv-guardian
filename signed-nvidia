@@ -458,6 +458,15 @@ installed_kmod_info() {
 installed_is_ublue() { [[ -n $INST_SIGNER && ${INST_SIGNER,,} == *"${UBLUE_SIGNER_MATCH,,}"* ]]; }
 
 # ---------------------------------------------------------------------------
+# Competing GPU drivers. negativo17's nvidia-kmod-common (installed from the
+# Universal Blue image) ships /usr/lib/modprobe.d/nvidia.conf blacklisting
+# nouveau and nova-core; `check` confirms that is in effect.
+# ---------------------------------------------------------------------------
+readonly COMPETING_GPU_MODULES=(nouveau nova_core)
+modprobe_config() { modprobe -c 2>/dev/null || true; }
+module_loaded() { [[ -d /sys/module/$1 ]]; }
+
+# ---------------------------------------------------------------------------
 # Kernel arguments
 # ---------------------------------------------------------------------------
 read_cmdline() { cat /proc/cmdline 2>/dev/null || true; }
@@ -699,7 +708,7 @@ cmd_check_update() {
   fi
 
   if (( JSON )); then
-    available_json
+    available_json >&3
   else
     log "Checked $(image_ref)"
     info "installed: ${CU_CUR_DRIVER:+NVIDIA $CU_CUR_DRIVER on kernel $CU_CUR_KERNEL}${CU_CUR_DRIVER:-no Universal Blue-signed driver}"
@@ -969,6 +978,7 @@ cmd_mok_cleanup() {
 
   if (( JSON )); then
     local i first
+    {
     printf '{"delete":['
     first=1
     for i in "${!del_subj[@]}"; do
@@ -982,6 +992,7 @@ cmd_mok_cleanup() {
       printf '{"subject":%s,"sha1":%s}' "$(json_str "${keep_subj[i]}")" "$(json_opt "${keep_fp[i]}")"
     done
     printf '],"delete_pending":%s}\n' "$(json_bool "$del_pending")"
+    } >&3
     if (( ${#del_files[@]} )); then return "$EX_SETUP_INCOMPLETE"; fi
     return 0
   fi
@@ -1057,6 +1068,7 @@ cmd_kargs() {
 
   if (( JSON )); then
     local i first=1
+    {
     printf '{"required":%s,' "$(json_str_array "${EAC_ARGS[@]}")"
     printf '"running_missing":%s,' "$(json_str_array "${running_missing[@]}")"
     if (( entries_known )); then
@@ -1072,6 +1084,7 @@ cmd_kargs() {
       printf '"kernels":null,"boot_entries_ok":null,'
     fi
     printf '"reboot_required":%s,"applied":%s}\n' "$(json_bool "$reboot")" "$(json_bool "$applied")"
+    } >&3
   else
     log "EAC kernel arguments: ${EAC_ARGS[*]}"
     if (( ${#running_missing[@]} )); then
@@ -1248,6 +1261,24 @@ run_checks() {
     record akmod_installed pass "akmod-nvidia (RPM Fusion) not installed"
   fi
 
+  local cfg mod loaded=() unlisted=()
+  cfg=$(modprobe_config)
+  for mod in "${COMPETING_GPU_MODULES[@]}"; do
+    if module_loaded "$mod"; then loaded+=("$mod"); fi
+    if ! grep -qx "blacklist $mod" <<<"$cfg"; then unlisted+=("$mod"); fi
+  done
+  if (( ${#loaded[@]} )); then
+    record gpu_blacklist fail "competing GPU driver loaded: ${loaded[*]} (it can claim the GPU before nvidia)" \
+      "Make sure nvidia-kmod-common is installed (it blacklists nouveau and nova-core): sudo $PROG update, then reboot"
+  elif ! command -v modprobe >/dev/null; then
+    record gpu_blacklist warn "cannot read the modprobe configuration (modprobe not available)"
+  elif (( ${#unlisted[@]} )); then
+    record gpu_blacklist warn "not blacklisted: ${unlisted[*]}; it could claim the GPU before nvidia on a future boot" \
+      "Reinstall nvidia-kmod-common (sudo $PROG update), which ships /usr/lib/modprobe.d/nvidia.conf"
+  else
+    record gpu_blacklist pass "nouveau and nova_core are blacklisted and not loaded"
+  fi
+
   local miss=()
   mapfile -t miss < <(missing_args "$(read_cmdline)")
   if (( ${#miss[@]} )); then
@@ -1265,6 +1296,7 @@ cmd_check() {
 
   if (( JSON )); then
     local i first=1
+    {
     printf '{"version":%s,"kernel":%s,"overall":%s,"fails":%d,"warns":%d,"checks":[' \
       "$(json_str "$PROG_VERSION")" "$(json_str "$(uname -r)")" "$(json_str "$overall")" "$CHECK_FAILS" "$CHECK_WARNS"
     for i in "${!CHECK_IDS[@]}"; do
@@ -1274,6 +1306,7 @@ cmd_check() {
         "$(json_str "${CHECK_MSG[i]}")" "$(json_opt "${CHECK_FIX[i]}")"
     done
     printf ']}\n'
+    } >&3
   else
     printf '%s\n' "${C_B}EAC Linux v2 readiness$C_0  ($(uname -r))"
     local i
@@ -1330,6 +1363,7 @@ cmd_status() {
   if [[ -n $UB_ENROLLED ]]; then akmods_mok=$(( ${#FOREIGN_MOKS[@]} > 0 )); fi
 
   if (( JSON )); then
+    {
     printf '{'
     printf '"version":%s,' "$(json_str "$PROG_VERSION")"
     printf '"root":%s,' "$(json_bool "$(is_root && echo 1 || echo 0)")"
@@ -1359,6 +1393,7 @@ cmd_status() {
     printf '"akmod_installed":%s,' "$(json_bool "$akmod")"
     printf '"fortnite_on_linux":%s' "$(json_bool "$fol")"
     printf '}\n'
+    } >&3
   else
     yesno() { case ${1:-} in 1) echo yes ;; 0) echo no ;; *) echo unknown ;; esac; }
     printf '%-24s %s\n' "$PROG" "$PROG_VERSION"
@@ -1488,6 +1523,9 @@ main() {
   if [[ $cmd == mok-cleanup ]] && (( PASSWORD_STDIN && ! ASSUME_YES && ! JSON )); then
     usage_die "mok-cleanup --password-stdin also needs --yes (stdin is used for the password)"
   fi
+  # With --json, stdout must carry exactly one JSON object: keep the real
+  # stdout on fd 3 for that, and send everything else (ours or any tool's) to stderr.
+  if (( JSON )); then exec 3>&1 1>&2; fi
 
   case $cmd in
     check)        cmd_check ;;
