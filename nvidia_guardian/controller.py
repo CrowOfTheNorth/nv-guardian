@@ -37,6 +37,8 @@ from nvidia_guardian.constants import (
     APP_NAME,
     DRIVER_READY_TEXT,
     DRIVER_RECHECK_MS,
+    CHECK_BUSY_TEXT,
+    EXIT_BUSY,
     EXIT_UNAVAILABLE,
     EXIT_UPDATE_AVAILABLE,
     NOTHING_CHANGED_TEXT,
@@ -914,6 +916,9 @@ class AppController(QObject):
             if cancelled:
                 self._manual_check = ""
                 self.message.emit(APP_NAME, "Update check cancelled.")
+            elif code == EXIT_BUSY:
+                self._manual_check = ""
+                self.message.emit(APP_NAME, CHECK_BUSY_TEXT)
             elif code not in CHECK_OK_EXITS:
                 self._manual_check = ""
                 log.warning("check-update exited %s", code)

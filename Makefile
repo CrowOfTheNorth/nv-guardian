@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Development install of the root helper and its polkit policy (the RPM
+# Development install of the two root helpers and their polkit policy (the RPM
 # installs these itself), plus the RPM build targets. Run `sudo make
 # install-helper` yourself; nothing here runs as part of the tests.
 PREFIX      ?= /usr
@@ -14,15 +14,16 @@ PYTHON      ?= /usr/bin/python3
 test:
 	$(PYTHON) -m pytest
 
-# The policy's exec.path annotation names $(LIBEXECDIR)/helper, so pkexec shows
-# the Guardian message and "remembers" the password (auth_admin_keep) only for
-# the installed copy.
+# The policy's exec.path annotations name $(LIBEXECDIR)/helper and check-helper,
+# so only the installed copies get the Guardian message, a "remembered" password
+# (auth_admin_keep) and update checks without a password.
 install-helper:
 	install -D -m 0755 helper/nvidia-guardian-helper $(DESTDIR)$(LIBEXECDIR)/helper
+	install -D -m 0755 helper/nvidia-guardian-check-helper $(DESTDIR)$(LIBEXECDIR)/check-helper
 	install -D -m 0644 helper/$(POLICY) $(DESTDIR)$(POLKITDIR)/$(POLICY)
 
 uninstall-helper:
-	rm -f $(DESTDIR)$(LIBEXECDIR)/helper $(DESTDIR)$(POLKITDIR)/$(POLICY)
+	rm -f $(DESTDIR)$(LIBEXECDIR)/helper $(DESTDIR)$(LIBEXECDIR)/check-helper $(DESTDIR)$(POLKITDIR)/$(POLICY)
 	-rmdir $(DESTDIR)$(LIBEXECDIR)
 
 # ---- RPM (Fedora 45, x86_64) ---------------------------------------------------

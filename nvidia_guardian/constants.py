@@ -21,6 +21,8 @@ AVAILABLE_JSON = Path("/var/lib/signed-nvidia/available.json")
 SIGNED_NVIDIA_PATHS = (Path("/usr/bin/signed-nvidia"), Path("/usr/sbin/signed-nvidia"),
                        Path("/usr/local/sbin/signed-nvidia"))
 HELPER_PATH = Path("/usr/libexec/nvidia-guardian/helper")
+# Only looks for updates; needs no password (its own polkit action).
+CHECK_HELPER_PATH = Path("/usr/libexec/nvidia-guardian/check-helper")
 
 # signed-nvidia exit codes.
 EXIT_OK = 0
@@ -42,6 +44,9 @@ NOTHING_CHANGED_TEXT = {
                       "Check your internet connection and try again.",
 }
 DRIVER_READY_TEXT = f"The NVIDIA driver is available now. Open {APP_NAME} to install it."
+EXIT_BUSY = 50           # check-update: another check or an update is still running
+CHECK_BUSY_TEXT = (f"{APP_NAME} is already checking for updates or working on the driver in the "
+                   "background. Please try again in a few minutes.")
 # The GUI treats 0 and 20 as success (20 = installed, reboot required).
 SUCCESS_EXITS = frozenset({EXIT_OK, EXIT_REBOOT_REQUIRED})
 # pkexec: 126 = authorization dismissed/denied, 127 = could not authenticate.

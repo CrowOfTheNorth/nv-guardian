@@ -16,6 +16,8 @@ import pytest
 
 from conftest import FIXTURES, wait_until
 from nvidia_guardian.backend import (
+    CHECK_ACTION,
+    DEV_CHECK_HELPER,
     DEV_HELPER,
     HELPER_ACTIONS,
     Command,
@@ -29,8 +31,8 @@ from nvidia_guardian.backend import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load_helper():
-    loader = importlib.machinery.SourceFileLoader("ng_helper", str(DEV_HELPER))
+def load_helper(path=DEV_HELPER):
+    loader = importlib.machinery.SourceFileLoader("ng_helper", str(path))
     spec = importlib.util.spec_from_loader("ng_helper", loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
@@ -102,7 +104,6 @@ def test_helper_maps_actions_to_fixed_argv():
     h = load_helper()
     find = lambda: "/usr/local/sbin/signed-nvidia"  # noqa: E731
     assert h.build_argv(["update"], find) == (None, ["/usr/local/sbin/signed-nvidia", "update", "--yes", "--progress"])
-    assert h.build_argv(["check-update"], find)[1][1:] == ["check-update"]
     assert h.build_argv(["setup"], find)[1][1:] == ["setup", "--password-stdin"]
     assert h.build_argv(["mok-cleanup"], find)[1][1:] == ["mok-cleanup", "--password-stdin", "--yes"]
     assert h.build_argv(["kargs"], find)[1][1:] == ["kargs", "--apply"]
@@ -116,7 +117,7 @@ def test_helper_maps_actions_to_fixed_argv():
 @pytest.mark.parametrize("argv", [
     [], ["update", "--allow-downgrade"], ["restore", "--dry-run"], ["update; reboot"], ["../x"],
     ["--help"], ["UPDATE"], ["self-update"], ["timer"], ["timer", "on"],
-    ["remove-fortnite-on-linux"],
+    ["remove-fortnite-on-linux"], ["check-update"],
 ])
 def test_helper_refuses(argv):
     h = load_helper()
@@ -181,12 +182,116 @@ def test_helper_cli_refuses_non_root_and_bad_args():
 
 def test_helper_is_executable():
     assert os.stat(DEV_HELPER).st_mode & stat.S_IXUSR
+    assert os.stat(DEV_CHECK_HELPER).st_mode & stat.S_IXUSR
 
 
 def test_polkit_policy():
-    text = (ROOT / "helper" / "org.katahdin.nvidia-guardian.policy").read_text()
-    assert "<allow_active>auth_admin_keep</allow_active>" in text
-    assert ">/usr/libexec/nvidia-guardian/helper</annotate>" in text
+    """Only the check helper's path gets the action without a password."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(ROOT / "helper" / "org.katahdin.nvidia-guardian.policy").getroot()
+    rules = {}
+    for action in root.findall("action"):
+        (annotate,) = action.findall("annotate")
+        assert annotate.get("key") == "org.freedesktop.policykit.exec.path"
+        d = action.find("defaults")
+        rules[annotate.text] = tuple(d.findtext(k) for k in
+                                     ("allow_any", "allow_inactive", "allow_active"))
+    assert rules == {
+        "/usr/libexec/nvidia-guardian/helper": ("auth_admin", "auth_admin", "auth_admin_keep"),
+        "/usr/libexec/nvidia-guardian/check-helper": ("auth_admin", "auth_admin", "yes"),
+    }
+
+
+# ---- check helper (no password) -----------------------------------------------------
+
+# Runs the real check helper file as if it were root and signed-nvidia were
+# installed, with a stand-in that records how it was started.
+RUN_CHECK_HELPER = """
+import os, runpy, sys
+helper, stub = sys.argv[1:3]
+sys.argv = [helper, *sys.argv[3:]]
+real_stat, real_execve = os.stat, os.execve
+def as_root(path, **kw):
+    st = list(real_stat(stub if path == "/usr/bin/signed-nvidia" else path, **kw))
+    st[0] &= ~0o022; st[4] = 0
+    return os.stat_result(st)
+def execve(path, argv, env):
+    assert path == argv[0] == "/usr/bin/signed-nvidia", (path, argv)
+    real_execve(stub, argv, env)
+os.geteuid = lambda: 0
+os.stat, os.access, os.execve = as_root, lambda *a: True, execve
+runpy.run_path(helper, run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("args", [
+    [], ["update"], ["check-update"], ["update", "--yes", "--progress"], ["--help"],
+    ["purge", "--yes"], ["reboot"], ["; reboot"], ["--json", "--dry-run"], ["/bin/sh", "-c", "id"],
+    ["-c", "import os"], [""],
+])
+def test_check_helper_ignores_arguments(tmp_path, args):
+    stub = tmp_path / "stub"
+    stub.write_text('#!/bin/sh\nprintf "arg:%s\\n" "$@"\necho "cwd:$(pwd)"\necho "umask:$(umask)"\n'
+                    'echo "path:$PATH"\necho "evil:$EVIL$CONF_FILE$BASH_ENV"\n'
+                    'if read -r x; then echo "stdin:$x"; fi\nexit 10\n')
+    stub.chmod(0o755)
+    r = subprocess.run([sys.executable, "-c", RUN_CHECK_HELPER, str(DEV_CHECK_HELPER), str(stub), *args],
+                       input="from the caller\n", capture_output=True, text=True, timeout=30,
+                       cwd=tmp_path, umask=0, env={**os.environ, "EVIL": "1", "CONF_FILE": "/tmp/x",
+                                                   "BASH_ENV": "/tmp/x"})
+    assert r.returncode == 10, r.stderr
+    assert r.stdout.splitlines() == [
+        "arg:check-update", "arg:--json", "cwd:/", "umask:0022",
+        "path:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin", "evil:"]
+
+
+def test_check_helper_can_only_check():
+    """One command in the whole file, and no way to start another."""
+    import ast
+
+    text = DEV_CHECK_HELPER.read_text()
+    assert text.startswith("#!/usr/bin/python3 -IS\n")  # no PYTHONPATH, no site-packages
+    tree = ast.parse(text)
+    imports = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert imports == {"os", "stat", "sys"}
+    assert not any(isinstance(n, ast.ImportFrom) for n in ast.walk(tree))
+    used = {f"{n.value.id}.{n.attr}" for n in ast.walk(tree)
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
+    assert not used & {"sys.argv", "sys.orig_argv", "sys.stdin", "os.environ", "os.getenv"}
+    starts = [n for n in used if n.startswith(("os.exec", "os.spawn", "os.posix_spawn", "os.system",
+                                               "os.popen", "os.fork"))]
+    assert starts == ["os.execve"]
+    h = load_helper(DEV_CHECK_HELPER)
+    assert h.COMMAND == ("check-update", "--json")
+    main = load_helper()
+    assert h.SIGNED_NVIDIA_PATHS == main.SIGNED_NVIDIA_PATHS and h.CLEAN_ENV == main.CLEAN_ENV
+
+
+def test_check_helper_needs_root_and_a_root_owned_backend(tmp_path, monkeypatch, capsys):
+    h = load_helper(DEV_CHECK_HELPER)
+    started = []
+    monkeypatch.setattr(h.os, "execve", lambda *a: started.append(a))
+    monkeypatch.setattr(h.os, "geteuid", lambda: 1000)
+    assert h.main() == h.EX_USAGE
+    mine = tmp_path / "signed-nvidia"
+    mine.write_text("#!/bin/sh\n")
+    mine.chmod(0o777)  # not safe, whoever owns it
+    monkeypatch.setattr(h.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(h, "SIGNED_NVIDIA_PATHS", (str(mine), str(tmp_path / "missing")))
+    assert h.main() == h.EX_BACKEND
+    assert not started and "not found as a root-owned file" in capsys.readouterr().err
+
+
+def test_check_goes_to_the_check_helper_and_nothing_else():
+    b = RealBackend(None, Path("/x/helper"), check_helper=Path("/x/check-helper"))
+    assert b.action_command(CHECK_ACTION) == Command("pkexec", ("/x/check-helper",))
+    assert CHECK_ACTION not in HELPER_ACTIONS
+    for action in HELPER_ACTIONS:
+        assert b.action_command(action) == Command("pkexec", ("/x/helper", action))
+    # Never falls back to the helper that asks for a password.
+    assert RealBackend(None, Path("/x/helper")).action_command(CHECK_ACTION) is None
+    assert make_backend(None).check_helper == DEV_CHECK_HELPER
 
 
 # ---- QProcess runners ---------------------------------------------------------------

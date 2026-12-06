@@ -360,6 +360,19 @@ def test_tray_menu_check_runs_helper(qapp, app_env):
     assert tray.check_action.isEnabled()
 
 
+def test_check_while_another_is_running(qapp, app_env):
+    from nvidia_guardian.constants import CHECK_BUSY_TEXT
+
+    ctl, *_, d = app_env("update-available")
+    (d / "check-update.exit").write_text("50\n")
+    said = []
+    ctl.message.connect(lambda title, text: said.append(text))
+    assert ctl.check_now()
+    assert wait_until(qapp, lambda: not ctl.busy())
+    assert said == [CHECK_BUSY_TEXT]  # not "couldn't check"
+    assert not any(word in CHECK_BUSY_TEXT.lower() for word in FORBIDDEN)
+
+
 # The plan's wording rule: no internal names on normal screens.
 FORBIDDEN = ("check-update", "signed-nvidia", "mok", "kargs", "polkit", "pkexec", "exit code",
              "initramfs", "skopeo", "akmod", "adopt", ".json", "@@progress",

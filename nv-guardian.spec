@@ -7,13 +7,13 @@
 # nvidia_guardian.__version__ is 0.2.0.dev0; RPM spells a pre-release ~dev0.
 %global pyversion 0.2.0.dev0
 # signed-nvidia is its own source repo, built into this package.
-%global sn_version 0.4.2
+%global sn_version 0.4.3
 %global app_id nvidia-guardian
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -124,8 +124,9 @@ install -Dpm0644 signed-nvidia-%{sn_version}/packaging/80-signed-nvidia.preset \
   %{buildroot}%{_presetdir}/80-signed-nvidia.preset
 cp -p signed-nvidia-%{sn_version}/README.md README.signed-nvidia.md
 
-# Root helper and its polkit policy (the policy names this exact path).
+# The root helpers and their polkit policy (the policy names these exact paths).
 install -Dpm0755 helper/nvidia-guardian-helper %{buildroot}%{_libexecdir}/%{app_id}/helper
+install -Dpm0755 helper/nvidia-guardian-check-helper %{buildroot}%{_libexecdir}/%{app_id}/check-helper
 install -Dpm0644 helper/org.katahdin.nvidia-guardian.policy \
   %{buildroot}%{_datadir}/polkit-1/actions/org.katahdin.nvidia-guardian.policy
 
@@ -197,6 +198,11 @@ fi
 %{_presetdir}/80-signed-nvidia.preset
 
 %changelog
+* Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-4
+- "Check for updates" no longer asks for a password (a separate helper that can
+  only check). Everything that changes the driver still does.
+- Checks that overlap wait for each other.
+
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-3
 - Get the driver's exact kernel from Fedora's updates archive or Koji when the
   repos no longer have it; only packages signed by Fedora are used.

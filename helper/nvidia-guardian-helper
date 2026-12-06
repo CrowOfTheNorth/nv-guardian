@@ -12,6 +12,9 @@ used: no extra arguments, no environment, no paths. Passwords (setup,
 mok-cleanup, restore, remove-key) arrive on stdin and go straight to
 signed-nvidia's stdin.
 
+Looking for updates isn't in the list: that's the separate check-helper, which
+needs no password.
+
 "remove-packages" (the last step of uninstalling) doesn't go through
 signed-nvidia: it removes the nv-guardian RPM with dnf, then checks with rpm
 that it's gone.
@@ -37,7 +40,6 @@ SIGNED_NVIDIA_PATHS = ("/usr/bin/signed-nvidia", "/usr/sbin/signed-nvidia",
 # action -> argv after "signed-nvidia". Keep HELPER_ACTIONS in
 # nvidia_guardian/backend.py in step with this.
 ACTIONS = {
-    "check-update": ("check-update",),
     "update": ("update", "--yes", "--progress"),
     "setup": ("setup", "--password-stdin"),
     "mok-cleanup": ("mok-cleanup", "--password-stdin", "--yes"),

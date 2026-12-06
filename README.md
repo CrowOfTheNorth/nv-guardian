@@ -16,7 +16,7 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 | Phase | State |
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
-| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.2) |
+| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.3) |
 | 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup assistant | **Done** |
 | 4A. Settings applied at once, daily check, restore, logs, diagnostics, tray-only starts | **Done** |
@@ -269,7 +269,7 @@ from the world-readable `available.json` written by the daily
 Privileged actions only go through
 `pkexec /usr/libexec/nvidia-guardian/helper <action>`. The helper
 (`helper/nvidia-guardian-helper`) takes exactly one action from a fixed list
-(`check-update`, `update`, `setup`, `mok-cleanup`, `kargs`, `adopt`,
+(`update`, `setup`, `mok-cleanup`, `kargs`, `adopt`,
 `adopt-no-timer`, `timer-on`, `timer-off`, `restore` (password on stdin),
 `restore-nouveau`, `remove-key`, `purge`, `purge-put-back`, `remove-packages`,
 `remove-old-tool`, `reboot`;
@@ -278,19 +278,30 @@ Privileged actions only go through
 root-owned, non-writable `signed-nvidia` in `/usr/bin`, `/usr/sbin` or
 `/usr/local/sbin`, in that order.
 
-To use the real helper:
+**Check for updates** has a helper of its own,
+`pkexec /usr/libexec/nvidia-guardian/check-helper`
+(`helper/nvidia-guardian-check-helper`), and its own polkit action: no password
+for the user at the computer (`allow_active=yes`), a password for everyone
+else. It ignores arguments, environment and stdin, and can only run
+`signed-nvidia check-update --json`, which never installs anything. pkexec
+picks the polkit action by program path, so it can't be an action of the main
+helper. If the daily check is running, the button's check waits up to a minute
+for it; after that NV Guardian says one is already underway.
+
+To use the real helpers:
 
 ```bash
 cd ../signed-nvidia && sudo make install          # signed-nvidia → /usr/local/sbin, check timer
-cd ../nvidia-guardian-v2 && sudo make install-helper   # helper + polkit policy (auth_admin_keep)
+cd ../nvidia-guardian-v2 && sudo make install-helper   # both helpers + polkit policy
 ```
 
 Without `make install-helper`, the app falls back to this checkout's helper
-(it logs a warning, and pkexec asks for the password every time). If
-signed-nvidia isn't installed either, that dev helper runs the sibling checkout
+(it logs a warning, and pkexec asks for the password every time, also for update
+checks). If signed-nvidia isn't installed either, that dev helper runs the sibling
+checkout (the check helper never does, so checking fails then)
 as root with a warning. That's fine for testing on your own machine, but it
 means a user-writable file runs as root. `sudo make uninstall-helper`
-removes the helper and policy.
+removes the helpers and policy.
 
 ## Packaging
 
@@ -311,7 +322,7 @@ Both test suites run in `%check`. The RPM is unsigned until Phase 4B part 2b.
 
 | From | Installs |
 |---|---|
-| this repo | The Python package; `/usr/bin/nvidia-guardian`; the root helper at `/usr/libexec/nvidia-guardian/helper` and its polkit policy; the two app menu entries (**NV Guardian**, **Uninstall NV Guardian**); the icon in `/usr/share/icons/hicolor/<size>/apps/nvidia-guardian.png`; AppStream metadata (`io.github.CrowOfTheNorth.NVGuardian`) |
+| this repo | The Python package; `/usr/bin/nvidia-guardian`; the root helpers `helper` and `check-helper` in `/usr/libexec/nvidia-guardian/` and their polkit policy; the two app menu entries (**NV Guardian**, **Uninstall NV Guardian**); the icon in `/usr/share/icons/hicolor/<size>/apps/nvidia-guardian.png`; AppStream metadata (`io.github.CrowOfTheNorth.NVGuardian`) |
 | `../signed-nvidia` | `/usr/bin/signed-nvidia`, the daily check timer (off until setup turns it on), `signed-nvidia-flatpak.service` (enabled; only does work after an update) |
 
 The autostart entry (Settings) is written per user when the setting is on; in
@@ -322,8 +333,8 @@ through testing the RPM in a virtual machine.
 
 **What Discover shows:** for a downloaded `.rpm`, Discover takes the title from
 the file name up to the first dot ("nv-guardian-0") and always uses a generic
-icon. Nothing in the package can change that page. The real name, icon and
-developer come from the AppStream metadata once it's installed. Its **Launch**
+icon. Nothing in the package can change that page. After installing, Discover doesn't
+use our AppStream metadata yet, because it has no `<pkgname>`. The **Launch**
 button opens the first `.desktop` file in the package, which is why the
 uninstall entry is called `uninstall-nvidia-guardian.desktop`.
 
@@ -381,7 +392,7 @@ suite runs in the RPM's `%check` under mock.
 | `nv-guardian.spec`, `Makefile` (`rpm`, `rpm-local`) | RPM packaging | replaces the old packaging skeleton |
 | `docs/VM_TEST.md` | Testing the RPMs in a virt-manager VM | new |
 | `nvidia_guardian/icons.py`, `assets/nv-guardian-<size>.png` | CrowOfTheNorth's icon in 16–512 px, used for tray, windows, notifications and the autostart entry. `nv-guardian-source.png` is the 1254 px master: kept in the repo, never loaded, not packaged | new (the archive's NVIDIA-logo `tray-icon.png` was removed) |
-| `helper/` | Root helper + polkit policy (`make install-helper`) | rewrite of the skeleton policy |
+| `helper/` | Root helper, password-free check helper, polkit policy (`make install-helper`) | rewrite of the skeleton policy |
 | `tests/` | pytest suite | new |
 
 Not carried over (see the reuse table in the plan): `upstream_resolver.py`,

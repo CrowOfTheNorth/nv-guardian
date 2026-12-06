@@ -7,7 +7,8 @@ Two kinds:
 
 - ``RealBackend``: ``signed-nvidia status/check --json`` without root, the
   world-readable ``available.json``, and privileged actions through
-  ``pkexec <helper> <action>``.
+  ``pkexec <helper> <action>``. Looking for updates has its own helper,
+  ``pkexec <check-helper>``, which needs no password.
 - ``FakeBackend`` (``--fake-backend DIR``): reads ``status.json``,
   ``check.json`` and ``available.json`` from DIR, and "runs" actions by
   replaying ``DIR/<action>.out`` and ``DIR/<action>.exit`` through
@@ -27,13 +28,20 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from nvidia_guardian.constants import AVAILABLE_JSON, HELPER_PATH, SIGNED_NVIDIA_PATHS
+from nvidia_guardian.constants import (
+    AVAILABLE_JSON,
+    CHECK_HELPER_PATH,
+    HELPER_PATH,
+    SIGNED_NVIDIA_PATHS,
+)
 from nvidia_guardian.probe import is_atomic
 
 log = logging.getLogger(__name__)
 
-# Keep in step with HELPER_ACTIONS in helper/nvidia-guardian-helper.
-HELPER_ACTIONS = ("check-update", "update", "setup", "mok-cleanup", "kargs", "adopt",
+# Run by the check helper, never by the main one.
+CHECK_ACTION = "check-update"
+# Keep in step with ACTIONS in helper/nvidia-guardian-helper.
+HELPER_ACTIONS = ("update", "setup", "mok-cleanup", "kargs", "adopt",
                   "adopt-no-timer", "timer-on", "timer-off", "restore", "remove-old-tool",
                   "remove-old-flatpak-sync", "flatpak-sync", "restore-nouveau", "remove-key",
                   "purge", "purge-put-back", "remove-packages", "reboot")
@@ -44,6 +52,7 @@ READ_COMMANDS = ("status", "check", "kargs", "can-install")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEV_HELPER = REPO_ROOT / "helper" / "nvidia-guardian-helper"
+DEV_CHECK_HELPER = REPO_ROOT / "helper" / "nvidia-guardian-check-helper"
 DEV_SIGNED_NVIDIA = REPO_ROOT.parent / "signed-nvidia" / "signed-nvidia"
 
 _PROGRESS_RE = re.compile(r"^@@PROGRESS (\d+) (\d+) (.*)$")
@@ -105,13 +114,21 @@ def find_helper(explicit: str | None = None) -> Path | None:
     return None
 
 
+def find_check_helper() -> Path | None:
+    for c in (CHECK_HELPER_PATH, DEV_CHECK_HELPER):
+        if c.is_file() and os.access(c, os.X_OK):
+            return c
+    return None
+
+
 class RealBackend:
     fake = False
 
     def __init__(self, signed_nvidia: Path | None, helper: Path | None,
-                 available_path: Path | None = None) -> None:
+                 available_path: Path | None = None, check_helper: Path | None = None) -> None:
         self.signed_nvidia = signed_nvidia
         self.helper = helper
+        self.check_helper = check_helper
         self.available_path = available_path or AVAILABLE_JSON
 
     def describe(self) -> str:
@@ -138,6 +155,8 @@ class RealBackend:
         return is_atomic()
 
     def action_command(self, action: str) -> Command | None:
+        if action == CHECK_ACTION:
+            return Command("pkexec", (str(self.check_helper),)) if self.check_helper else None
         if action not in HELPER_ACTIONS:
             raise ValueError(f"not an allowed helper action: {action!r}")
         if self.helper is None:
@@ -223,7 +242,7 @@ class FakeBackend:
         return self.action_command("reboot")
 
     def action_command(self, action: str) -> Command | None:
-        if action not in HELPER_ACTIONS:
+        if action != CHECK_ACTION and action not in HELPER_ACTIONS:
             raise ValueError(f"not an allowed helper action: {action!r}")
         return Command(
             sys.executable or "/usr/bin/python3",
@@ -241,4 +260,5 @@ def make_backend(fake_dir: str | None, signed_nvidia: str | None = None,
         shutil.copytree(Path(fake_dir).resolve(), work, dirs_exist_ok=True)
         log.info("fake backend: working copy of %s in %s", fake_dir, work)
         return FakeBackend(work)
-    return RealBackend(find_signed_nvidia(signed_nvidia), find_helper(helper))
+    return RealBackend(find_signed_nvidia(signed_nvidia), find_helper(helper),
+                       check_helper=find_check_helper())

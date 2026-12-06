@@ -1,0 +1,67 @@
+#!/usr/bin/python3 -IS
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""NV Guardian's update check, as root and without a password.
+
+Installed as /usr/libexec/nvidia-guardian/check-helper, with a polkit action of
+its own that lets the user at the computer run it without a password. So it
+does exactly one thing: ``signed-nvidia check-update --json``, which looks for
+a newer driver and never installs one. Nothing from the caller is used: no
+arguments, no environment, no stdin, no working folder, no umask.
+
+Everything that changes the driver is in the main helper, which asks for a
+password. Never add an action here.
+
+signed-nvidia must be root-owned and not writable by anyone else. Unlike the
+main helper, this one never runs a development checkout.
+
+Exit codes: signed-nvidia's own (0, 1, 10, 50), or 2 when not run as root, or
+3 when signed-nvidia can't be found or isn't safe to run as root.
+"""
+
+import os
+import stat
+import sys
+
+# Keep in step with the main helper.
+SIGNED_NVIDIA_PATHS = ("/usr/bin/signed-nvidia", "/usr/sbin/signed-nvidia",
+                       "/usr/local/sbin/signed-nvidia")
+COMMAND = ("check-update", "--json")
+CLEAN_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin", "HOME": "/root",
+             "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+
+EX_USAGE = 2
+EX_BACKEND = 3
+
+
+def is_safe_root_file(path):
+    """Root-owned regular file, not group/world writable, in a directory like that."""
+    try:
+        st = os.stat(path)
+        dst = os.stat(os.path.dirname(path))
+    except OSError:
+        return False
+    return (stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022
+            and dst.st_uid == 0 and not dst.st_mode & 0o022 and os.access(path, os.X_OK))
+
+
+def main():
+    if os.geteuid() != 0:
+        print("nvidia-guardian-check-helper: must run as root (via pkexec)", file=sys.stderr)
+        return EX_USAGE
+    for path in SIGNED_NVIDIA_PATHS:
+        if is_safe_root_file(path):
+            break
+    else:
+        print("nvidia-guardian-check-helper: signed-nvidia not found as a root-owned file",
+              file=sys.stderr)
+        return EX_BACKEND
+    os.chdir("/")
+    os.umask(0o022)
+    null = os.open("/dev/null", os.O_RDONLY)
+    os.dup2(null, 0)
+    os.execve(path, [path, *COMMAND], CLEAN_ENV)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

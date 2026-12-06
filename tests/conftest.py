@@ -63,6 +63,7 @@ def fake_machine(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(backend, "SIGNED_NVIDIA_PATHS", (machine / "usr-bin-signed-nvidia",))
     monkeypatch.setattr(backend, "DEV_SIGNED_NVIDIA", machine / "checkout-signed-nvidia")  # ../signed-nvidia
     monkeypatch.setattr(backend, "HELPER_PATH", machine / "libexec-helper")
+    monkeypatch.setattr(backend, "CHECK_HELPER_PATH", machine / "libexec-check-helper")
     monkeypatch.setattr(backend, "AVAILABLE_JSON", machine / "available.json")
     monkeypatch.setattr(diagnostics, "OS_RELEASE", machine / "os-release")
     monkeypatch.setattr(platform, "release", lambda: FAKE_KERNEL)
