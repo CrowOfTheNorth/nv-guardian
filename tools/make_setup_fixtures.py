@@ -223,7 +223,54 @@ def main() -> None:
     write_state(d, status("boot-1"), check(), kargs(False))
     (d / "system.json").write_text('{"atomic": true}\n', encoding="utf-8")
 
+    common_actions()
     print(f"wrote setup fixtures in {OUT}")
+
+
+def write_patch(d: Path, name: str, patch: dict) -> None:
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{name}.patch.json").write_text(json.dumps(patch, indent=2) + "\n", encoding="utf-8")
+
+
+def common_actions() -> None:
+    """Settings-page actions for every fixture (Phase 4A): the daily-check
+    timer, going back to RPM Fusion, removing fortnite-on-linux. Their
+    effects only patch status.json, so they work from any state. Fixtures
+    that aren't setup-* are machines that finished setup earlier."""
+    for d in sorted(p for p in OUT.iterdir() if p.is_dir()):
+        write_action(d, "timer-on", [
+            "Created symlink '/etc/systemd/system/timers.target.wants/signed-nvidia-check.timer'.",
+            "NEXT                        LEFT  LAST PASSED UNIT                     ACTIVATES",
+            "Sun 2026-12-07 06:12:00 EST 9h    -    -      signed-nvidia-check.timer signed-nvidia-check.service"])
+        write_patch(d / "after-timer-on", "status", {"check_timer": "enabled"})
+        write_action(d, "timer-off", [
+            "Removed '/etc/systemd/system/timers.target.wants/signed-nvidia-check.timer'."])
+        write_patch(d / "after-timer-off", "status", {"check_timer": "disabled"})
+        write_action(d, "restore", [
+            "==> This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again.",
+            "==> Releasing kernel and NVIDIA packages back to normal updates",
+            "dnf remove -y --noautoremove kmod-nvidia-" + KERNEL,
+            "dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda kernel-devel-" + KERNEL,
+            "==> Queuing the akmods key; enroll it on the blue screen at next boot",
+            "akmods --force",
+            "==> Restored. Reboot. Normal kernel and driver updates are back on."])
+        write_patch(d / "after-restore", "status", {
+            "installed_kmod": {}, "managed_kernel": None, "managed_driver": None,
+            "image_digest": None, "check_timer": "disabled", "akmod_installed": True,
+            "reboot_required": False})
+        write_action(d, "remove-old-tool", [
+            "==> Removing the old fortnite-on-linux tool",
+            "    /etc/systemd/system/fortnite-on-linux-update.service",
+            "    /etc/systemd/system/fortnite-on-linux-update.timer",
+            "    /usr/local/sbin/fortnite-on-linux",
+            "    Kept the backup of its dnf override: /var/lib/signed-nvidia/80-fortnite-on-linux.repo.bak",
+            "==> fortnite-on-linux removed"])
+        write_patch(d / "after-remove-old-tool", "status", {"fortnite_on_linux": False})
+        settings = d / "settings.json"
+        if d.name.startswith("setup-"):
+            settings.unlink(missing_ok=True)  # a first run
+        else:
+            settings.write_text('{\n  "setup_complete": true\n}\n', encoding="utf-8")
 
 
 if __name__ == "__main__":

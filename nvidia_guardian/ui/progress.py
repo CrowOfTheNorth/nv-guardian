@@ -10,17 +10,27 @@ from __future__ import annotations
 from PySide6.QtWidgets import QLabel, QProgressBar, QVBoxLayout, QWidget
 
 from nvidia_guardian.backend import Progress
+from nvidia_guardian.ui.resources import status_colour
 
 STEP_PENDING = "pending"
 STEP_IN_PROGRESS = "in_progress"
 STEP_COMPLETED = "completed"
 STEP_FAILED = "failed"
-DOT_COLOUR = {
-    STEP_PENDING: "gray",
-    STEP_IN_PROGRESS: "#e0a000",
-    STEP_COMPLETED: "#2e9d44",
-    STEP_FAILED: "#d62d20",
+# Dot colour per step (theme-aware, see resources.status_colour); pending steps
+# use the theme's dimmed text colour.
+DOT_STATUS = {
+    STEP_IN_PROGRESS: "warn",
+    STEP_COMPLETED: "pass",
+    STEP_FAILED: "fail",
 }
+
+
+def dot_colour(status: str) -> str:
+    if status in DOT_STATUS:
+        return status_colour(DOT_STATUS[status])
+    from PySide6.QtGui import QGuiApplication, QPalette
+
+    return QGuiApplication.palette().color(QPalette.ColorRole.PlaceholderText).name()
 
 
 class ProgressPanel(QWidget):
@@ -80,5 +90,5 @@ class ProgressPanel(QWidget):
             if item.widget() is not None:
                 item.widget().setParent(None)
         for name, status in self._steps.items():
-            row = QLabel(f'<span style="color:{DOT_COLOUR[status]}">●</span>&nbsp; {name}')
+            row = QLabel(f'<span style="color:{dot_colour(status)}">●</span>&nbsp; {name}')
             self._steps_box.addWidget(row)

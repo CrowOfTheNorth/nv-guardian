@@ -31,7 +31,8 @@ log = logging.getLogger(__name__)
 
 # Keep in step with HELPER_ACTIONS in helper/nvidia-guardian-helper.
 HELPER_ACTIONS = ("check-update", "update", "setup", "mok-cleanup", "kargs", "adopt",
-                  "adopt-no-timer", "reboot")
+                  "adopt-no-timer", "timer-on", "timer-off", "restore", "remove-old-tool",
+                  "reboot")
 READ_COMMANDS = ("status", "check", "kargs")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

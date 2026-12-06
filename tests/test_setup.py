@@ -32,6 +32,7 @@ from nvidia_guardian.setup_stage import (
     SetupFacts,
     derive_stage,
 )
+from nvidia_guardian.ui.setup_assistant import PAGE_OLD_TOOL
 
 RTX_5080 = ("01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GB203 "
             "[GeForce RTX 5080] [10de:2c02] (rev a1)")
@@ -338,10 +339,38 @@ def test_already_set_up_screen_runs_adopt(qapp, setup_env, tmp_path):
     assert "620.85.02" in a.page.text_label.text()
     a.timer_box.setChecked(False)
     click(qapp, a, "continue")
-    assert wait_until(qapp, lambda: not a.is_visible())
+    # Taken over from fortnite-on-linux: removing it is offered, never done unasked.
+    assert wait_until(qapp, lambda: a.page_name == PAGE_OLD_TOOL)
+    assert a.page.title_label.text() == "Remove the old fortnite-on-linux tool?"
+    assert "already backed up" in a.page.text_label.text()
     runs = json.loads((d / ".fake-runs.json").read_text())
     assert runs == {"adopt-no-timer": 1}
+    assert ctl.settings.setup_complete
     assert autostart_enabled(tmp_path / "autostart" / "nvidia-guardian.desktop")
+    click(qapp, a, "keep")
+    assert not a.is_visible()
+    assert json.loads((d / ".fake-runs.json").read_text()) == {"adopt-no-timer": 1}
+
+
+def test_old_tool_removed_only_on_click(qapp, setup_env):
+    ctl, messages, d = setup_env("setup-already-fortnite")
+    a = open_at(qapp, ctl, STAGE_FINISH)
+    click(qapp, a, "continue")
+    assert wait_until(qapp, lambda: a.page_name == PAGE_OLD_TOOL)
+    click(qapp, a, "remove")
+    assert wait_until(qapp, lambda: not a.is_visible())
+    runs = json.loads((d / ".fake-runs.json").read_text())
+    assert runs == {"adopt": 1, "remove-old-tool": 1}
+    assert json.loads((d / "status.json").read_text())["fortnite_on_linux"] is False
+    assert "fortnite-on-linux was removed." in messages
+
+
+def test_no_old_tool_offer_without_fortnite_on_linux(qapp, setup_env):
+    ctl, _, d = setup_env("setup-already-signed-nvidia")
+    a = open_at(qapp, ctl, STAGE_FINISH)
+    click(qapp, a, "continue")
+    assert wait_until(qapp, lambda: not a.is_visible())
+    assert a.page_name != PAGE_OLD_TOOL
 
 
 def test_startup_opens_only_when_needed(qapp, setup_env):

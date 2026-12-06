@@ -7,17 +7,21 @@ Flow:
     popup / tray menu / sidebar / in-page buttons
       → the one main window, at the right page (``navigate``)
       → ActionRunner (pkexec helper <action>) → refresh
-    Setup page (opened on startup until setup is confirmed)
+    Setup page (opened on startup only until setup is confirmed; after that
+    a start is tray-only and the window opens from the tray or a popup)
       → run_action() on the same runner; the assistant shows the results
+    Settings page: applied at once; the daily check, going back to RPM
+    Fusion and removing fortnite-on-linux run helper actions like the rest
 
 One helper action runs at a time. The popup is shown once per update per
 session unless the user snoozes it (then it returns after the snooze) or
-runs "Check for updates now" (shows it again, still honouring skip/snooze).
+runs "Check for updates" (shows it again, still honouring skip/snooze).
 """
 
 from __future__ import annotations
 
 import logging
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
@@ -31,7 +35,9 @@ from nvidia_guardian.constants import (
     SUCCESS_EXITS,
     TOPIC_SNAPSHOT_CHANGED,
 )
+from nvidia_guardian.diagnostics import build_diagnostics, current_log_path
 from nvidia_guardian.events import LocalEventBus, event_bus
+from nvidia_guardian.setup_stage import driver_is_ublue
 from nvidia_guardian.settings import (
     Settings,
     autostart_enabled,
@@ -68,6 +74,12 @@ from nvidia_guardian.ui.processes import ActionRunner, SnapshotLoader
 log = logging.getLogger(__name__)
 
 CHECK_OK_EXITS = frozenset({0, EXIT_UPDATE_AVAILABLE})
+# Helper actions started from the Settings page (their output goes there).
+SETTINGS_ACTIONS = ("timer-on", "timer-off", "restore", "remove-old-tool")
+OUTPUT_KEEP_LINES = 2000
+TIMER_FAILED = "Couldn't change the daily check. Copy diagnostics for the details."
+OLD_TOOL_FAILED = ("fortnite-on-linux couldn't be removed; nothing was deleted. "
+                   "Copy diagnostics for the details.")
 
 
 class AppController(QObject):
@@ -126,6 +138,9 @@ class AppController(QObject):
         self._timer.setInterval(REFRESH_INTERVAL_MS)
         self._timer.timeout.connect(self.refresh)
         self._started = False
+        # Output of the latest run of each helper action (for diagnostics).
+        self._outputs: dict[str, deque[str]] = {}
+        self._current_action = ""
 
     # ---- lifecycle ------------------------------------------------------------
 
@@ -151,13 +166,17 @@ class AppController(QObject):
         self.update_window.check_requested.connect(self.check_now)
         self.update_window.home_requested.connect(self.open_home)
         self.home.check_requested.connect(self.check_now)
-        self.home.refresh_requested.connect(self.refresh)
         self.home.readiness_requested.connect(self.open_readiness)
         self.home.update_requested.connect(self.open_update_window)
         self.home.detected.connect(self._on_detected)
         self.compat.setup_requested.connect(self.open_setup)
         self.compat.recheck_requested.connect(self.refresh)
-        self.settings_page.saved.connect(self.apply_settings_page)
+        self.settings_page.changed.connect(self.apply_settings_page)
+        self.settings_page.timer_requested.connect(self.set_daily_check)
+        self.settings_page.restore_requested.connect(self.restore_driver)
+        self.settings_page.remove_old_tool_requested.connect(self.remove_old_tool)
+        self.settings_page.diagnostics_requested.connect(self.copy_diagnostics)
+        self.settings_page.reboot_requested.connect(self.reboot)
         self.main.restore_geometry_hex(self.settings.window_geometry)
         self.setup_assistant()
         self._watch()
@@ -245,7 +264,9 @@ class AppController(QObject):
         self.main.set_nav_enabled(not self.busy())
         self.home.set_busy(self.busy())
         if self.snapshot is not None:
-            self.home.show_snapshot(self.snapshot, state)
+            self.home.show_snapshot(self.snapshot, state,
+                                    skipped=self.settings.is_skipped(self._update_key()))
+        self._show_settings_status()
 
     def maybe_prompt(self, manual: bool = False) -> bool:
         key = self._update_key()
@@ -393,6 +414,11 @@ class AppController(QObject):
         self.setup_assistant().open()
 
     def check_setup_on_startup(self) -> None:
+        """First run (setup not confirmed yet): open the Setup page if anything
+        still needs doing. Once setup is confirmed, starts are tray-only."""
+        if self.settings.setup_complete:
+            log.info("setup already confirmed: starting in the tray only")
+            return
         self.setup_assistant().check_on_startup()
 
     def _on_setup_completed(self) -> None:
@@ -414,20 +440,83 @@ class AppController(QObject):
 
     def open_settings(self) -> None:
         self.settings_page.load(self.settings, self.autostart_on())
+        self.settings_page.show_error("")
+        if not self.busy():
+            self.settings_page.set_timer_result("")
+            self.settings_page.set_diagnostics_status("")
+        self._show_settings_status()
         self.main.show_page(PAGE_SETTINGS)
+        self.refresh()
 
     def apply_settings_page(self) -> None:
+        """A setting changed on the page: apply and save it now."""
         autostart = self.settings_page.apply_to(self.settings)
-        ok = True
+        error = ""
         try:
             save_settings(self.settings, self._settings_file)
-            set_autostart(autostart, self._autostart_file)
+            if autostart != self.autostart_on():
+                set_autostart(autostart, self._autostart_file)
         except OSError as exc:
             log.error("could not save settings: %s", exc)
-            ok = False
+            error = f"Couldn't save the settings: {exc.strerror or exc}"
         self.settings_page.load(self.settings, self.autostart_on())
-        self.settings_page.show_saved(ok)
+        self.settings_page.show_error(error)
         self.update_tray()
+
+    def offers_old_tool_removal(self) -> bool:
+        """fortnite-on-linux is still installed, but NV Guardian took over from it."""
+        st = self.snapshot.status if self.snapshot else None
+        return bool(st is not None and st.fortnite_on_linux and st.managed_driver)
+
+    def can_restore(self) -> bool:
+        st = self.snapshot.status if self.snapshot else None
+        return bool(st is not None and (st.managed_driver or driver_is_ublue(st)))
+
+    def _show_settings_status(self) -> None:
+        self.settings_page.show_status(
+            self.snapshot.status if self.snapshot else None, busy=self.busy(),
+            offer_old_tool=self.offers_old_tool_removal(), can_restore=self.can_restore())
+
+    def set_daily_check(self, on: bool) -> bool:
+        self.settings_page.set_timer_waiting()
+        if not self._run("timer-on" if on else "timer-off"):
+            self._show_settings_status()
+            return False
+        return True
+
+    def restore_driver(self, stdin: bytes) -> bool:
+        """Back to RPM Fusion (the page showed the warning and took the password)."""
+        if not self._run("restore", stdin):
+            self.settings_page.restore_finished("failed")
+            return False
+        return True
+
+    def remove_old_tool(self) -> bool:
+        self.settings_page.set_old_tool_status("Waiting for your password…")
+        if not self._run("remove-old-tool"):
+            self.settings_page.set_old_tool_status(OLD_TOOL_FAILED)
+            return False
+        return True
+
+    def diagnostics_text(self) -> str:
+        return build_diagnostics(
+            backend=self.backend.describe(),
+            raw=self.snapshot.raw if self.snapshot else None,
+            update_output=self._outputs.get("update", ()),
+            log_path=current_log_path(),
+            setup_complete=self.settings.setup_complete)
+
+    def copy_diagnostics(self) -> str:
+        from PySide6.QtGui import QGuiApplication
+
+        text = self.diagnostics_text()
+        QGuiApplication.clipboard().setText(text)
+        log.info("diagnostics copied to the clipboard (%d lines)", text.count("\n"))
+        self.settings_page.set_diagnostics_status("Copied to the clipboard.")
+        return text
+
+    def action_output(self, action: str) -> list[str]:
+        return list(self._outputs.get(action, ()))
 
     # ---- helper actions -----------------------------------------------------------
 
@@ -449,6 +538,7 @@ class AppController(QObject):
         except ValueError:
             log.error("refusing unknown helper action %r", action)
             return False
+        self._on_action_started(action)
         self.runner.run(action, cmd, stdin)
         self.update_tray()
         return True
@@ -469,13 +559,21 @@ class AppController(QObject):
     def reboot(self) -> bool:
         return self._run("reboot")
 
+    def _on_action_started(self, action: str) -> None:
+        self._current_action = action
+        self._outputs[action] = deque(maxlen=OUTPUT_KEEP_LINES)
+
     def _on_output(self, line: str) -> None:
+        # Every helper line goes to the log file (passwords go to stdin, never here).
+        log.info("helper: %s", line)
+        if self._current_action in self._outputs:
+            self._outputs[self._current_action].append(line)
         if self._external_action:
             return  # shown in the setup assistant's details
         if self.update_window.running:
             self.update_window.append_output(line)
-        else:
-            log.info("helper: %s", line)
+        elif self._current_action == "restore":
+            self.settings_page.restore_output_line(line)
 
     def _on_progress(self, p) -> None:
         if self.update_window.running:
@@ -507,5 +605,34 @@ class AppController(QObject):
         elif action == "reboot" and not cancelled and code != 0:
             log.warning("reboot exited %s", code)
             self.message.emit(APP_NAME, "Couldn't restart the computer. Please restart it yourself.")
+        elif action in SETTINGS_ACTIONS:
+            self._settings_action_finished(action, code, cancelled)
+        self._current_action = ""
         self.update_tray()
         self.refresh()
+
+    def _settings_action_finished(self, action: str, code: int, cancelled: bool) -> None:
+        ok = code == 0
+        if not ok:
+            log.warning("%s exited %s", action, code)
+        page = self.settings_page
+        if action in ("timer-on", "timer-off"):
+            # The checkbox follows the system once the status reloads.
+            from nvidia_guardian.ui.pages import CANCELLED
+            page.set_timer_result("" if ok else CANCELLED if cancelled else TIMER_FAILED)
+        elif action == "remove-old-tool":
+            from nvidia_guardian.ui.pages import CANCELLED, OLD_TOOL_DONE
+            page.set_old_tool_status(OLD_TOOL_DONE if ok else CANCELLED if cancelled
+                                     else OLD_TOOL_FAILED)
+        elif action == "restore":
+            out = self.action_output("restore")
+            if ok:
+                result = "ok"
+            elif cancelled:
+                result = "cancelled"
+            elif any("enable RPM Fusion nonfree first" in line for line in out):
+                result = "no-rpmfusion"
+            else:
+                result = "failed"
+            page.restore_finished(result, key_queued=any("Queuing the akmods key" in line
+                                                         for line in out))

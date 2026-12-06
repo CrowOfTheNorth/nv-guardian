@@ -436,7 +436,7 @@ class UpdatePage(QObject):
         for days in SNOOZE_CHOICES_DAYS:
             self.snooze_combo.addItem(snooze_label(days), days)
         self.snooze_button = QPushButton("Remind me later")
-        self.check_button = QPushButton("Check for updates now")
+        self.check_button = QPushButton("Check for updates")
         self.later_button = QPushButton("Later")
         self.reboot_button = QPushButton("Reboot now")
         self.update_button = QPushButton("Update now")

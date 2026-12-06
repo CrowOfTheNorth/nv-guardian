@@ -1,8 +1,14 @@
 """Game compatibility and Settings pages of the main window.
 
 Game compatibility shows ``signed-nvidia check --json`` in plain words; the
-backend's own messages and the commands that fix each item are only under
-"Show details". "Open setup assistant" goes to the Setup page.
+technical names, the backend's own messages and the commands that fix each
+item are only under "Show details". "Open setup assistant" goes to the
+Setup page.
+
+Settings apply as soon as they change, like other KDE apps: there is no Save
+button. Choices that need root (the daily update check, going back to the
+RPM Fusion driver, removing fortnite-on-linux) ask for the password through
+the controller, and the page shows the real state again afterwards.
 """
 
 from __future__ import annotations
@@ -14,6 +20,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QToolButton,
@@ -22,14 +29,35 @@ from PySide6.QtWidgets import (
 )
 
 from nvidia_guardian.constants import APP_NAME, SNOOZE_CHOICES_DAYS
-from nvidia_guardian.models import CheckResult
+from nvidia_guardian.models import CheckResult, StatusInfo
 from nvidia_guardian.settings import Settings
-from nvidia_guardian.snapshot import CHECK_NAMES, CHECK_PROBLEMS, NO_CHECK
+from nvidia_guardian.snapshot import CHECK_NAMES, CHECK_PROBLEMS, CHECK_TECHNICAL, NO_CHECK
 from nvidia_guardian.ui.main_window import bold_font, card, page_title
 from nvidia_guardian.ui.notifications import snooze_label
+from nvidia_guardian.ui.resources import status_colour
 
 _MARK = {"pass": "✔", "warn": "⚠", "fail": "✘"}
-_MARK_COLOUR = {"pass": "#2e9d44", "warn": "#e0a000", "fail": "#d62d20"}
+
+
+def _details_toggle(target: QWidget) -> QToolButton:
+    """A "Show details" / "Hide details" button for ``target`` (hidden at first)."""
+    button = QToolButton()
+    button.setCheckable(True)
+    button.setAutoRaise(True)
+
+    def apply(visible: bool) -> None:
+        target.setVisible(visible)
+        button.setText("Hide details" if visible else "Show details")
+
+    button.toggled.connect(apply)
+    apply(False)
+    return button
+
+
+def _note(text: str = "") -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    return label
 
 
 class CompatibilityPage(QWidget):
@@ -67,21 +95,12 @@ class CompatibilityPage(QWidget):
         buttons.addStretch()
         layout.addLayout(buttons)
 
-        self.details_button = QToolButton()
-        self.details_button.setCheckable(True)
-        self.details_button.setAutoRaise(True)
-        self.details_button.toggled.connect(self._set_details_visible)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
-        self.details.setFixedHeight(200)
+        self.details.setFixedHeight(220)
+        self.details_button = _details_toggle(self.details)
         layout.addWidget(self.details_button, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.details)
-        self._set_details_visible(False)
-
-    def _set_details_visible(self, visible: bool) -> None:
-        self.details.setVisible(visible)
-        self.details_button.setChecked(visible)
-        self.details_button.setText("Hide details" if visible else "Show details")
 
     def _clear_rows(self) -> None:
         while self._list_layout.count():
@@ -104,23 +123,72 @@ class CompatibilityPage(QWidget):
             name = CHECK_NAMES.get(item.id, item.id)
             if item.status == "fail":
                 name = CHECK_PROBLEMS.get(item.id, name)
-            row = QLabel(f'<span style="color:{_MARK_COLOUR[item.status]}">{_MARK[item.status]}</span>'
-                         f"&nbsp;&nbsp;{name}")
+            mark = _MARK.get(item.status, "?")
+            colour = status_colour(item.status) if item.status in _MARK else None
+            shown = f'<span style="color:{colour}">{mark}</span>' if colour else mark
+            row = QLabel(f"{shown}&nbsp;&nbsp;{name}")
             row.setWordWrap(True)
             self._list_layout.addWidget(row)
             self._rows.append((item.status, name))
-            self.details.appendPlainText(f"[{item.status}] {item.id}: {item.message}")
+            technical = CHECK_TECHNICAL.get(item.id, item.id)
+            self.details.appendPlainText(f"{mark} {technical} [{item.id}]: {item.message}")
             if item.fix_hint:
                 self.details.appendPlainText(f"    fix: {item.fix_hint}")
 
     def lines(self) -> list[str]:
-        return [f"{_MARK[status]}  {name}" for status, name in self._rows]
+        return [f"{_MARK.get(status, '?')}  {name}" for status, name in self._rows]
+
+
+# ---- Settings ------------------------------------------------------------------------
+
+TIMER_LABEL = "Check for driver updates every day"
+TIMER_NOTE = "Runs in the background once a day and only checks; it never installs anything."
+TIMER_MISSING = ("The daily check isn't installed on this computer, so it can't be "
+                 "turned on here.")
+TIMER_UNKNOWN = "Couldn't read whether the daily check is on."
+WAITING = "Waiting for your password…"
+CANCELLED = "The password prompt was cancelled, so nothing was changed."
+
+OLD_TOOL_TITLE = "Remove the old fortnite-on-linux tool?"
+OLD_TOOL_TEXT = ("NV Guardian has taken over from fortnite-on-linux, and its settings are "
+                 "already backed up. Its program and background timer are still installed, "
+                 "switched off. Removing them deletes only those files.")
+OLD_TOOL_BUTTON = "Remove fortnite-on-linux"
+OLD_TOOL_DONE = "fortnite-on-linux was removed."
+
+DIAG_TEXT = ("Copies the driver status, the game compatibility check, the last update "
+             "check and recent NV Guardian log lines, to paste into a bug report.")
+DIAG_DONE = "Copied to the clipboard."
+
+RESTORE_TITLE = "Go back to the RPM Fusion driver"
+RESTORE_TEXT = ("Puts back the RPM Fusion NVIDIA driver that NV Guardian replaced, and lets "
+                "kernel and driver updates come through normal system updates again.")
+RESTORE_WARNING = ("Anti-cheat games such as Fortnite will stop working: they refuse to run "
+                   "with the RPM Fusion driver.")
+RESTORE_CONFIRM = "I understand that anti-cheat games will stop working"
+RESTORE_PASSWORD_TEXT = (
+    "Your computer may have to trust RPM Fusion's driver again. If it does, a blue screen "
+    "appears when it restarts and asks for a one-time password. Choose one now.")
+RESTORE_BUTTON = "Restore RPM Fusion driver"
+RESTORE_WORKING = "Restoring the RPM Fusion driver… This can take several minutes."
+RESTORE_DONE = "The RPM Fusion driver is back. Restart your computer to start using it."
+RESTORE_DONE_KEY = ("When your computer restarts, a blue screen appears before Fedora. "
+                    "Follow these steps there:")
+RESTORE_FAILED = "The RPM Fusion driver couldn't be restored. The details below show what happened."
+RESTORE_NO_RPMFUSION = ("RPM Fusion's non-free software source isn't turned on, so its driver "
+                        "can't be installed. Turn it on (see rpmfusion.org/Configuration), "
+                        "then try again. Nothing was changed.")
 
 
 class SettingsPage(QWidget):
-    """Choices are applied with Save; ``load`` refills the page from settings."""
+    """``load`` refills the page from settings; every change is reported at once."""
 
-    saved = Signal()
+    changed = Signal()                       # notifications / snooze / autostart / skip
+    timer_requested = Signal(bool)           # turn the daily check on (True) or off
+    restore_requested = Signal(bytes)        # the one-time password line, for stdin
+    remove_old_tool_requested = Signal()
+    diagnostics_requested = Signal()
+    reboot_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -128,7 +196,11 @@ class SettingsPage(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
         layout.addWidget(page_title("Settings"))
+        self.error_label = _note()
+        self.error_label.setVisible(False)
+        layout.addWidget(self.error_label)
 
+        # Notifications and start-up.
         box, bl = card()
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -142,27 +214,123 @@ class SettingsPage(QWidget):
         form.addRow(self.autostart)
         bl.addLayout(form)
         layout.addWidget(box)
+        # clicked / activated fire only for the user's own changes, not for load().
+        self.notifications.clicked.connect(lambda _on: self.changed.emit())
+        self.autostart.clicked.connect(lambda _on: self.changed.emit())
+        self.snooze.activated.connect(lambda _index: self.changed.emit())
 
-        skip_box, sl = card()
+        # Driver updates.
+        box, ul = card()
+        self.timer = QCheckBox(TIMER_LABEL)
+        self.timer.clicked.connect(lambda on: self.timer_requested.emit(bool(on)))
+        self.timer_note = _note(TIMER_NOTE)
+        self._timer_message = ""
+        ul.addWidget(self.timer)
+        ul.addWidget(self.timer_note)
         row = QHBoxLayout()
-        self.skipped_label = QLabel()
-        self.skipped_label.setWordWrap(True)
+        self.skipped_label = _note()
         self.clear_skip = QPushButton("Forget skipped version")
         self.clear_skip.clicked.connect(self._on_clear_skip)
         row.addWidget(self.skipped_label, 1)
         row.addWidget(self.clear_skip)
-        sl.addLayout(row)
-        layout.addWidget(skip_box)
-
-        buttons = QHBoxLayout()
-        self.save_button = QPushButton("Save")
-        self.save_button.clicked.connect(self.saved.emit)
-        self.status_label = QLabel()
-        buttons.addWidget(self.save_button)
-        buttons.addWidget(self.status_label)
-        buttons.addStretch()
-        layout.addLayout(buttons)
+        ul.addLayout(row)
+        layout.addWidget(box)
         self._clear_skip_requested = False
+
+        # fortnite-on-linux leftovers (only after NV Guardian took over).
+        self.old_tool_card, ol = card()
+        title = _note(OLD_TOOL_TITLE)
+        title.setFont(bold_font(title))
+        ol.addWidget(title)
+        ol.addWidget(_note(OLD_TOOL_TEXT))
+        self.old_tool_button = QPushButton(OLD_TOOL_BUTTON)
+        self.old_tool_button.clicked.connect(lambda: self.remove_old_tool_requested.emit())
+        ol.addWidget(self.old_tool_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.old_tool_status = _note()
+        self.old_tool_status.setVisible(False)
+        ol.addWidget(self.old_tool_status)
+        self.old_tool_card.setVisible(False)
+        layout.addWidget(self.old_tool_card)
+
+        # Troubleshooting.
+        box, dl = card()
+        dl.addWidget(_note(DIAG_TEXT))
+        row = QHBoxLayout()
+        self.diag_button = QPushButton("Copy diagnostics")
+        self.diag_button.clicked.connect(lambda: self.diagnostics_requested.emit())
+        self.diag_status = QLabel()
+        row.addWidget(self.diag_button)
+        row.addWidget(self.diag_status, 1)
+        dl.addLayout(row)
+        layout.addWidget(box)
+
+        # Going back to RPM Fusion.
+        self.restore_card, rl = card()
+        title = _note(RESTORE_TITLE)
+        title.setFont(bold_font(title))
+        rl.addWidget(title)
+        rl.addWidget(_note(RESTORE_TEXT))
+        self.restore_open_button = QPushButton(RESTORE_BUTTON + "…")
+        self.restore_open_button.clicked.connect(lambda: self.show_restore_panel(True))
+        rl.addWidget(self.restore_open_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.restore_panel = self._build_restore_panel()
+        rl.addWidget(self.restore_panel)
+        self.restore_card.setVisible(False)
+        layout.addWidget(self.restore_card)
+        self.show_restore_panel(False)
+
+    def _build_restore_panel(self) -> QWidget:
+        from nvidia_guardian.ui.setup_assistant import PASSWORD_MAX, PASSWORD_WARNING
+
+        panel = QWidget()
+        pl = QVBoxLayout(panel)
+        pl.setContentsMargins(0, 4, 0, 0)
+        pl.setSpacing(8)
+        self.restore_warning = _note(f"⚠ {RESTORE_WARNING}")
+        self.restore_warning.setFont(bold_font(self.restore_warning))
+        pl.addWidget(self.restore_warning)
+        self.restore_confirm = QCheckBox(RESTORE_CONFIRM)
+        self.restore_confirm.toggled.connect(self._update_restore_button)
+        pl.addWidget(self.restore_confirm)
+        pl.addWidget(_note(RESTORE_PASSWORD_TEXT))
+        self.restore_fields = (QLineEdit(), QLineEdit())
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        for label, f in zip(("One-time password:", "Type it again:"), self.restore_fields):
+            f.setEchoMode(QLineEdit.EchoMode.Password)
+            f.setMaxLength(PASSWORD_MAX + 1)
+            form.addRow(label, f)
+        pl.addLayout(form)
+        pl.addWidget(_note(PASSWORD_WARNING))
+        buttons = QHBoxLayout()
+        self.restore_cancel = QPushButton("Cancel")
+        self.restore_cancel.clicked.connect(lambda: self.show_restore_panel(False))
+        self.restore_button = QPushButton(RESTORE_BUTTON)
+        self.restore_button.clicked.connect(self._on_restore)
+        self.reboot_button = QPushButton("Restart now")
+        self.reboot_button.clicked.connect(lambda: self.reboot_requested.emit())
+        self.reboot_button.setVisible(False)
+        buttons.addWidget(self.restore_cancel)
+        buttons.addWidget(self.restore_button)
+        buttons.addWidget(self.reboot_button)
+        buttons.addStretch()
+        pl.addLayout(buttons)
+        self.restore_status = _note()
+        self.restore_status.setFont(bold_font(self.restore_status))
+        self.restore_status.setVisible(False)
+        pl.addWidget(self.restore_status)
+        self.restore_steps = _note()
+        self.restore_steps.setVisible(False)
+        pl.addWidget(self.restore_steps)
+        self.restore_output = QPlainTextEdit()
+        self.restore_output.setReadOnly(True)
+        self.restore_output.setFixedHeight(180)
+        self.restore_details_button = _details_toggle(self.restore_output)
+        pl.addWidget(self.restore_details_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        pl.addWidget(self.restore_output)
+        return panel
+
+    # ---- filling the page ------------------------------------------------------------
 
     def load(self, settings: Settings, autostart: bool) -> None:
         self.notifications.setChecked(settings.notifications_enabled)
@@ -173,12 +341,51 @@ class SettingsPage(QWidget):
             else "No skipped version.")
         self.clear_skip.setEnabled(settings.skipped_driver is not None)
         self._clear_skip_requested = False
-        self.status_label.setText("")
+
+    def show_status(self, status: StatusInfo | None, *, busy: bool = False,
+                    offer_old_tool: bool = False, can_restore: bool = False) -> None:
+        """The parts that come from the system: daily check, fortnite-on-linux, restore."""
+        state = status.check_timer if status is not None else None
+        self.timer.setChecked(state == "enabled")
+        self.timer.setEnabled(not busy and state in ("enabled", "disabled"))
+        default = {"enabled": TIMER_NOTE, "disabled": TIMER_NOTE,
+                   "not installed": TIMER_MISSING}.get(state or "", TIMER_UNKNOWN)
+        self.timer_note.setText(self._timer_message or default)
+        self.old_tool_card.setVisible(offer_old_tool or not self.old_tool_status.isHidden())
+        self.old_tool_button.setEnabled(not busy and offer_old_tool)
+        self.restore_card.setVisible(can_restore or not self.restore_panel.isHidden())
+        self.restore_open_button.setEnabled(not busy)
+        self._busy = busy
+        self._update_restore_button()
+
+    def show_error(self, text: str) -> None:
+        self.error_label.setText(text)
+        self.error_label.setVisible(bool(text))
+
+    def set_timer_waiting(self) -> None:
+        self.timer.setEnabled(False)
+        self._timer_message = WAITING
+        self.timer_note.setText(WAITING)
+
+    def set_timer_result(self, text: str) -> None:
+        """After the action: a note if it didn't work ("" = none). The checkbox
+        itself always follows the system (``show_status``)."""
+        self._timer_message = text
+        if text:
+            self.timer_note.setText(text)
+
+    def set_old_tool_status(self, text: str) -> None:
+        self.old_tool_status.setText(text)
+        self.old_tool_status.setVisible(bool(text))
+
+    def set_diagnostics_status(self, text: str) -> None:
+        self.diag_status.setText(text)
 
     def _on_clear_skip(self) -> None:
         self._clear_skip_requested = True
-        self.skipped_label.setText("The skipped version will be forgotten when you save.")
+        self.skipped_label.setText("No skipped version.")
         self.clear_skip.setEnabled(False)
+        self.changed.emit()
 
     def apply_to(self, settings: Settings) -> bool:
         """Copy the choices into ``settings``; returns the autostart choice."""
@@ -189,5 +396,76 @@ class SettingsPage(QWidget):
             self._clear_skip_requested = False
         return self.autostart.isChecked()
 
-    def show_saved(self, ok: bool = True) -> None:
-        self.status_label.setText("Saved." if ok else "Couldn't save the settings.")
+    # ---- restore ------------------------------------------------------------------------
+
+    def show_restore_panel(self, visible: bool) -> None:
+        self.restore_panel.setVisible(visible)
+        self.restore_open_button.setVisible(not visible)
+        if visible:
+            self.restore_confirm.setChecked(False)
+            self.restore_status.setVisible(False)
+            self.restore_steps.setVisible(False)
+            self.reboot_button.setVisible(False)
+            self.restore_button.setVisible(True)
+            self.restore_button.setText(RESTORE_BUTTON)
+            self.restore_cancel.setText("Cancel")
+            self.restore_output.clear()
+            self.restore_details_button.setChecked(False)
+        for f in self.restore_fields:
+            f.clear()
+        self._update_restore_button()
+
+    def _update_restore_button(self, *_args) -> None:
+        busy = getattr(self, "_busy", False)
+        self.restore_button.setEnabled(self.restore_confirm.isChecked() and not busy)
+        for w in (self.restore_confirm, self.restore_cancel, *self.restore_fields):
+            w.setEnabled(not busy)
+
+    def _set_restore_status(self, text: str) -> None:
+        self.restore_status.setText(text)
+        self.restore_status.setVisible(bool(text))
+
+    def _on_restore(self) -> None:
+        from nvidia_guardian.ui.setup_assistant import password_problem
+
+        first, second = (f.text() for f in self.restore_fields)
+        problem = password_problem(first, second)
+        if problem:
+            self._set_restore_status(problem)
+            return
+        stdin = (first + "\n").encode("ascii")
+        for f in self.restore_fields:
+            f.clear()
+        self.restore_output.clear()
+        self.restore_steps.setVisible(False)
+        self._set_restore_status(WAITING)
+        self.restore_requested.emit(stdin)
+
+    def restore_output_line(self, line: str) -> None:
+        self.restore_output.appendPlainText(line)
+        if self.restore_status.text() == WAITING:
+            self._set_restore_status(RESTORE_WORKING)
+
+    def restore_finished(self, result: str, key_queued: bool = False) -> None:
+        """``result``: ok, cancelled, not-started, no-rpmfusion or failed."""
+        from nvidia_guardian.ui.setup_assistant import GUIDE_STEPS
+
+        if result == "ok":
+            self._set_restore_status(RESTORE_DONE)
+            if key_queued:
+                steps = "\n".join(f"{n}. {s}" for n, s in enumerate(GUIDE_STEPS["enroll"], 1))
+                self.restore_steps.setText(f"{RESTORE_DONE_KEY}\n{steps}")
+                self.restore_steps.setVisible(True)
+            self.restore_button.setVisible(False)
+            self.restore_cancel.setText("Close")
+            self.reboot_button.setVisible(True)
+            return
+        self.restore_cancel.setText("Cancel")
+        if result == "cancelled":
+            self._set_restore_status(CANCELLED)
+        elif result == "no-rpmfusion":
+            self._set_restore_status(RESTORE_NO_RPMFUSION)
+        else:
+            self._set_restore_status(RESTORE_FAILED)
+            self.restore_details_button.setChecked(True)
+            self.restore_button.setText("Try again")

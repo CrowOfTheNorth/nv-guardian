@@ -8,7 +8,7 @@ Set ``NG_FAKE_DELAY`` (seconds per line, default 0.3) to change the pause.
 After a successful run (exit 0, 10 or 20) it simulates the action's effect:
 the files in ``DIR/after-ACTION-N/`` (N = how many times ACTION has run,
 counted in ``DIR/.fake-runs.json``) or else ``DIR/after-ACTION/`` are
-copied over ``DIR``. A "reboot" can then move the fake machine to its next
+copied over ``DIR`` (``X.patch.json`` changes only its keys in ``X.json``). A "reboot" can then move the fake machine to its next
 state, so the setup assistant can be walked through end to end.
 """
 
@@ -21,7 +21,7 @@ import sys
 import time
 
 SUCCESS = (0, 10, 20)
-PASSWORD_ACTIONS = ("setup", "mok-cleanup")
+PASSWORD_ACTIONS = ("setup", "mok-cleanup", "restore")
 
 
 def apply_effects(directory: str, action: str) -> str | None:
@@ -39,12 +39,32 @@ def apply_effects(directory: str, action: str) -> str | None:
     for name in (f"after-{action}-{n}", f"after-{action}"):
         src = os.path.join(directory, name)
         if os.path.isdir(src):
-            for entry in os.listdir(src):
+            for entry in sorted(os.listdir(src)):
                 path = os.path.join(src, entry)
-                if os.path.isfile(path):
+                if not os.path.isfile(path):
+                    continue
+                if entry.endswith(".patch.json"):
+                    _patch_json(path, os.path.join(directory, entry[:-len(".patch.json")] + ".json"))
+                else:
                     shutil.copyfile(path, os.path.join(directory, entry))
             return name
     return None
+
+
+def _patch_json(patch_path: str, target: str) -> None:
+    """``X.patch.json``: change only these keys of ``X.json`` (e.g. one setting
+    of status.json), so the effect works whatever state the fake machine is in."""
+    with open(patch_path, encoding="utf-8") as fh:
+        patch = json.load(fh)
+    try:
+        with open(target, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    data.update(patch)
+    with open(target, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
 
 
 def main(argv: list[str]) -> int:

@@ -169,7 +169,7 @@ def test_tray_menu_and_states(qapp):
     from nvidia_guardian.ui.tray import TrayIcon
 
     tray = TrayIcon()
-    assert tray.menu_texts() == ["Check for updates now", "Open NV Guardian",
+    assert tray.menu_texts() == ["Check for updates", "Open NV Guardian",
                                  "Game compatibility check", "Settings", "Quit"]
     keys = set()
     for kind in TRAY_STATES:
@@ -200,7 +200,7 @@ def test_busy_disables_menu_actions(qapp):
 
     tray = TrayIcon()
     tray.set_state(TrayState("busy", "Working…"), update_ready=True)
-    assert "Check for updates now" not in tray.menu_texts()
+    assert "Check for updates" not in tray.menu_texts()
 
 
 def test_notify_send_args_and_output():
@@ -287,7 +287,6 @@ def test_home_page_detects_on_worker_thread(qapp):
     assert threads and threads[0] is not qapp.thread()
     assert window.gpu_label.text() == "Graphics card: NVIDIA GeForce RTX 5080"
     assert window.driver_label.text() == "Loaded driver: 620.85.02"
-    assert window.refresh_button.isEnabled()
 
 
 def test_home_page_shows_snapshot(qapp):

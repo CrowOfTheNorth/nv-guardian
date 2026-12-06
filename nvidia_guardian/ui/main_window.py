@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from nvidia_guardian.constants import APP_NAME
-from nvidia_guardian.ui.resources import app_icon
+from nvidia_guardian.ui.resources import app_icon, status_colour
 
 log = logging.getLogger(__name__)
 
@@ -139,7 +139,7 @@ class MainWindow(QMainWindow):
         if label:
             tag = QLabel(label)
             tag.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-            tag.setStyleSheet("color: #d62d20; font-weight: bold;")
+            tag.setStyleSheet(f"color: {status_colour('fail')}; font-weight: bold;")
             side.addWidget(tag)
         self.nav = QListWidget()
         self.nav.setFrameShape(QFrame.Shape.NoFrame)

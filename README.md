@@ -16,10 +16,11 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 | Phase | State |
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
-| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, v0.2.0) |
+| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.3.0) |
 | 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup assistant | **Done** |
-| 4. Settings, restore, logs, packaging | Not started |
+| 4A. Settings applied at once, daily check, restore, logs, diagnostics, tray-only starts | **Done** |
+| 4B. Packaging and self-update | Not started (waiting for CrowOfTheNorth's go) |
 
 What works now:
 
@@ -35,7 +36,7 @@ What works now:
   state with a small dot in the bottom-right corner: none = up to date, amber =
   update available, purple = reboot required, red = needs attention, blue =
   working. The tooltip says why.
-- **Tray menu:** Check for updates now · Install driver update… (when there is
+- **Tray menu:** Check for updates · Install driver update… (when there is
   one) · Open NV Guardian · Game compatibility check · Settings · Quit.
 - **Update popup** when `/var/lib/signed-nvidia/available.json` reports a new
   driver: "NVIDIA X is available. Includes a Linux system update." (no raw
@@ -54,15 +55,35 @@ What works now:
   by the helper's `@@PROGRESS` lines, with a collapsible log. The ending
   comes only from the exit code: 20 → Reboot now / Later, 0 → done, password
   prompt cancelled → nothing changed, anything else → didn't finish (log opens).
-  With no update, the page says so and offers "Check for updates now".
-- **Home page:** graphics card, loaded driver, an update card when there is
-  one, the last check, and the system facts under "Show details".
-- **Game compatibility page:** the pass/fail list in plain words (backend
-  details under "Show details"), Check again, Open setup assistant.
-- **Settings page:** popup on/off, "Remind me later" default, start at login
-  (`~/.config/autostart/nvidia-guardian.desktop`), forget skipped version.
+  With no update, the page says so and offers "Check for updates".
+- **Home page:** one summary line at the top ("✔ Ready for anti-cheat games ·
+  Driver is up to date", or what needs attention, with ⚠/✘), the graphics
+  card and loaded driver, an update card when there is one, the last check,
+  and the system facts under "Show details". One **Check for updates**
+  button runs a real check and looks at the graphics card and driver again.
+- **Game compatibility page:** the pass/fail list in plain words (the
+  technical names, backend messages and fix commands are under "Show
+  details"), Check again, Open setup assistant.
+- **Settings page**, applied as soon as something changes (no Save button):
+  popup on/off, "Remind me later" default, start at login
+  (`~/.config/autostart/nvidia-guardian.desktop`), forget skipped version,
+  **Check for driver updates every day** (turns the check timer on or off
+  through the password prompt; the box always shows what the system reports),
+  **Copy diagnostics**, and **Go back to the RPM Fusion driver** (warning,
+  "I understand" box, one-time password for the blue screen, then Restart
+  now and the blue-screen steps if a key was queued). After NV Guardian took
+  over from fortnite-on-linux it also offers **Remove fortnite-on-linux**.
   Stored in `~/.config/nvidia-guardian/settings.json` (honours `XDG_CONFIG_HOME`).
-- **Setup page** (Phase 3 setup assistant): opens on launch until setup is
+- **Starting:** on a first run (setup not confirmed yet) the window opens at
+  the Setup page. Once setup is confirmed, NV Guardian starts in the tray
+  only; the window opens from a tray click, the tray menu or a popup button.
+- **Log:** `~/.local/state/nvidia-guardian/guardian.log` (honours
+  `XDG_STATE_HOME`), rotated at 512 KiB with 3 old files. It holds what ran
+  and the helper's output; passwords go to the helper's stdin and are never
+  logged. **Copy diagnostics** puts versions, `status`/`check --json`,
+  `available.json`, the last driver update's output and the end of the log on
+  the clipboard.
+- **Setup page** (Phase 3 setup assistant): opens on a first launch until setup is
   confirmed, and from the sidebar or Game compatibility → "Open setup
   assistant". It always shows the
   first step this computer still needs, worked out from real state
@@ -85,7 +106,9 @@ What works now:
      change (like a fortnite-on-linux machine), "Your NVIDIA driver is
      already set up for anti-cheat games", with **Start NV Guardian when I
      sign in** and **Check for driver updates every day** → one password
-     prompt (helper `adopt`), then the tray.
+     prompt (helper `adopt`), then the tray. Coming from fortnite-on-linux,
+     it then asks "Remove the old fortnite-on-linux tool?" (Keep it /
+     Remove it); nothing is removed without that click.
 
   A restart that didn't do its job (the blue screen was missed, the settings
   didn't take) is detected from the boot in which signed-nvidia queued the
@@ -97,7 +120,7 @@ Normal screens never show internal names (check-update, MOK, kargs, polkit,
 exit codes); those go only in the collapsible log. A test enforces this for
 every fixture scenario.
 
-Not yet: restore, logs and packaging (Phase 4).
+Not yet: packaging and self-update (Phase 4B).
 
 ## Requirements (Fedora packages, no venv)
 
@@ -146,7 +169,7 @@ tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 | `update-available` | Badge + popup; Update now runs 8 steps and ends with Reboot now / Later |
 | `held-20-days` | Same, plus the security sentence |
 | `reboot-pending` | Reboot badge |
-| `offline` | Warning; "Check for updates now" fails politely |
+| `offline` | Warning; "Check for updates" fails politely |
 | `update-fails` | Update stops at step 4, log opens, Update now can retry |
 | `setup-incomplete` | Warning; Game compatibility shows two ✘ items; Setup opens at the startup settings |
 | `setup-fresh` | RPM Fusion driver: walk the whole switch, from "What will happen" to the final screen (see below) |
@@ -173,6 +196,18 @@ shows the next step, as it would after a real restart. Any password of 8+
 characters works. To start over, quit and run the command again (it makes a
 fresh copy).
 
+**First run or not:** `setup-*` scenarios have no `settings.json`, so they
+start like a first run (the window opens at Setup). The other scenarios ship
+`{"setup_complete": true}`, so they start in the tray only, like an
+installed machine: click the tray icon to open the window.
+
+**Settings actions** work in every scenario: the daily check toggle
+(`timer-on`/`timer-off`), Restore RPM Fusion driver (`restore`) and, in
+`setup-already-fortnite` after Continue, Remove fortnite-on-linux
+(`remove-old-tool`). Their effects only change the keys in
+`after-<action>/status.patch.json`. The log of a fake run goes into the
+working copy (`guardian.log`), not `~/.local/state`.
+
 ### Real backend
 
 The app finds `signed-nvidia` via `--backend`, `PATH`, `/usr/local/sbin`,
@@ -185,8 +220,9 @@ Privileged actions only go through
 `pkexec /usr/libexec/nvidia-guardian/helper <action>`. The helper
 (`helper/nvidia-guardian-helper`) takes exactly one action from a fixed list
 (`check-update`, `update`, `setup`, `mok-cleanup`, `kargs`, `adopt`,
-`adopt-no-timer`, `reboot`;
-`self-update` is reserved and refused until Phase 4) and runs one fixed
+`adopt-no-timer`, `timer-on`, `timer-off`, `restore` (password on stdin),
+`remove-old-tool`, `reboot`;
+`self-update` is reserved and refused until Phase 4B) and runs one fixed
 `signed-nvidia` command line with a clean environment. It only trusts a
 root-owned, non-writable `signed-nvidia` in `/usr/local/sbin` or `/usr/sbin`.
 
@@ -317,7 +353,48 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   and position are saved in the settings file (`window_geometry`).
 - Icon files are named `nv-guardian-<size>.png` and `nv-guardian-source.png`
   (renamed with `git mv`, history follows them).
-- For Phase 4 (approved, not built yet): the helper's `self-update` action
+- For Phase 4B (approved, not built yet): the helper's `self-update` action
   will be the one exception to "exactly one argument". It will accept only a
   path inside Guardian's own private download directory, and validate it.
 
+
+## Decisions made in Phase 4A
+
+- **Settings apply at once.** Checkboxes and the snooze list save on the
+  user's own change (`clicked`/`activated`, so refilling the page never
+  saves). Save errors appear at the top of the page.
+- **Daily check = `signed-nvidia timer on|off`** through two new helper
+  actions (`timer-on`, `timer-off`): fixed argv, one argument, like the rest.
+  The checkbox is never set by us; it follows `status --json`
+  (`check_timer`). If the daily check isn't installed, the box is disabled
+  and says so.
+- **Restore** runs `signed-nvidia restore --password-stdin --yes` (new in
+  signed-nvidia 0.3.0: the akmods key used to be queued with an interactive
+  `mokutil` prompt, which can't work under pkexec). The page asks for the
+  one-time password every time, because whether the key must be queued is
+  only known inside the run; the blue-screen steps are shown only when the
+  output says the key was queued. Shown only while the Universal Blue driver
+  is installed or managed. "RPM Fusion's non-free software source isn't
+  turned on" is recognised from the output; any other failure opens the log.
+- **fortnite-on-linux cleanup** = `signed-nvidia remove-fortnite-on-linux
+  --yes` (helper action `remove-old-tool`). It refuses unless signed-nvidia
+  manages the driver, the old override is gone and the old timer is off;
+  each of the three files (script, `.service`, `.timer`) must be recognisably
+  the old tool's; it's all or nothing (files put back with owner and mode if
+  `daemon-reload` fails). The override backup and `/var/lib/fortnite-on-linux`
+  stay. Offered after a successful adopt from fortnite-on-linux, and in
+  Settings while it's still installed.
+- **Tray-only starts** depend only on `setup_complete` in the settings, so a
+  confirmed install never pops the window up at login, even if something
+  later needs attention (the tray icon and popups say so instead).
+- **Colours:** nothing sets a background or text colour except the ✔/⚠/✘
+  marks, progress dots and the FAKE BACKEND tag, which pick a light-theme or
+  dark-theme shade from the window colour (`resources.status_colour`, tested
+  for 3:1 contrast on light and dark Breeze-like backgrounds). The only fixed
+  colours left are the tray badges, the drawn blue-screen pictures (they show
+  a real screen) and the QR code (black on white so phones can read it).
+- **Check names:** "Kernel lockdown", "Kernel replacement blocked" and "Linux
+  security features" became "Core system protected from tampering", "Running
+  system can't be swapped out" and "Security monitoring for anti-cheat"; the
+  technical names (kernel lockdown, kexec_load_disabled, BPF LSM, …) are in
+  the details, with the check id.

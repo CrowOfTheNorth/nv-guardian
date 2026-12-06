@@ -3,7 +3,7 @@
 Changes from the archive:
 - Logs via ``logging`` instead of writing into a debug-panel QTextEdit.
 - Exposes Qt signals; the controller decides what they do.
-- "Check for updates now" really checks (helper ``check-update``), replacing
+- "Check for updates" really checks (helper ``check-update``), replacing
   the archive's item that only replayed the last notification.
 - One icon per state (see ``resources.state_icon``).
 - Left-click opens the Driver update page when an update is pending (KDE may not
@@ -24,7 +24,7 @@ from nvidia_guardian.ui.resources import state_icon
 
 log = logging.getLogger(__name__)
 
-MENU_CHECK = "Check for updates now"
+MENU_CHECK = "Check for updates"
 MENU_OPEN = f"Open {APP_NAME}"
 MENU_UPDATE = "Install driver update…"
 MENU_READINESS = "Game compatibility check"

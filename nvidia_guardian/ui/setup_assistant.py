@@ -194,6 +194,16 @@ DONE_TITLE = "Setup is complete"
 DONE_TEXT = ("Your computer passes every check. NV Guardian is in your system tray and "
              "will let you know when a new driver is available.")
 
+# After taking over from fortnite-on-linux (optional; only on the user's click).
+PAGE_OLD_TOOL = "old-tool"
+OLD_TOOL_TITLE = "Remove the old fortnite-on-linux tool?"
+OLD_TOOL_TEXT = (
+    "You're all set. NV Guardian has taken over from fortnite-on-linux, and its settings "
+    "are already backed up. Its program and background timer are still installed, "
+    "switched off. You can remove them now, or keep them; you can also do this later "
+    "in Settings.")
+OLD_TOOL_REMOVED = "fortnite-on-linux was removed."
+
 CHECKBOX_AUTOSTART = f"Start {APP_NAME} when I sign in"
 CHECKBOX_TIMER = "Check for driver updates every day"
 
@@ -667,7 +677,7 @@ class SetupAssistant(QObject):
         if not ok:
             if self.page is not None:
                 self.page.set_enabled_buttons(True)
-                for key in ("apply", "install", "continue"):
+                for key in ("apply", "install", "continue", "remove"):
                     if key in self.page.buttons and code not in PKEXEC_CANCELLED_EXITS:
                         self.page.buttons[key].setText("Try again")
             return
@@ -680,6 +690,11 @@ class SetupAssistant(QObject):
         if action in ("adopt", "adopt-no-timer"):
             self._complete()
             return
+        if action == "remove-old-tool":
+            log.info("fortnite-on-linux removed")
+            self._close()
+            self._controller.message.emit(APP_NAME, OLD_TOOL_REMOVED)
+            return
         self.recheck()
 
     def _complete(self) -> None:
@@ -688,8 +703,19 @@ class SetupAssistant(QObject):
         self._controller.save()
         self._controller.set_autostart(getattr(self, "_autostart_choice", True))
         log.info("setup complete")
-        self._close()
+        st = self.facts.status if self.facts else None
+        if st is not None and st.fortnite_on_linux:
+            self._show(self._old_tool_page())
+        else:
+            self._close()
         self.completed.emit()
+
+    def _old_tool_page(self) -> Page:
+        p = Page(PAGE_OLD_TOOL, OLD_TOOL_TITLE, OLD_TOOL_TEXT)
+        p.add_button("keep", "Keep it", self._close)
+        p.add_button("remove", "Remove it", lambda: self._run("remove-old-tool"), default=True)
+        p.finish_layout()
+        return p
 
     # ---- phone -----------------------------------------------------------------------
 

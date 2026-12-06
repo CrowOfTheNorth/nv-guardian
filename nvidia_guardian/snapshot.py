@@ -29,6 +29,8 @@ class Snapshot:
     check: CheckResult | None = None
     available: AvailableInfo | None = None
     errors: list[str] = field(default_factory=list)
+    # The backend's own text (status/check JSON, available.json), for "Copy diagnostics".
+    raw: dict[str, str | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -51,7 +53,7 @@ CHECK_PROBLEMS = {
     "lockdown": "Startup settings needed by anti-cheat games are missing.",
     "kexec": "Startup settings needed by anti-cheat games are missing.",
     "kargs": "Startup settings needed by anti-cheat games are missing.",
-    "bpf_lsm": "A Linux security feature needed by anti-cheat games is off.",
+    "bpf_lsm": "Security monitoring that anti-cheat games rely on is turned off.",
     "unsigned_modules": "An unsigned driver is loaded.",
     "module_signer": "The NVIDIA driver in use isn't signed by Universal Blue.",
     "foreign_mok": "An old security key that anti-cheat games reject is still installed.",
@@ -62,21 +64,36 @@ CHECK_NAMES = {
     "secure_boot": "Secure Boot",
     "tpm": "TPM security chip",
     "iommu": "Memory protection (IOMMU)",
-    "lockdown": "Kernel lockdown",
-    "kexec": "Kernel replacement blocked",
+    "lockdown": "Core system protected from tampering",
+    "kexec": "Running system can't be swapped out",
     "kargs": "Startup settings for anti-cheat",
-    "bpf_lsm": "Linux security features",
+    "bpf_lsm": "Security monitoring for anti-cheat",
     "unsigned_modules": "Only signed drivers loaded",
     "module_signer": "NVIDIA driver signed by Universal Blue",
     "foreign_mok": "No rejected security keys installed",
     "akmod_installed": "Old RPM Fusion driver removed",
     "gpu_blacklist": "Other graphics drivers kept off the NVIDIA card",
 }
+# The technical names, shown only under "Show details".
+CHECK_TECHNICAL = {
+    "secure_boot": "Secure Boot",
+    "tpm": "TPM 2.0",
+    "iommu": "IOMMU",
+    "lockdown": "kernel lockdown (integrity mode)",
+    "kexec": "kexec disabled (kexec_load_disabled)",
+    "kargs": "EAC kernel arguments",
+    "bpf_lsm": "BPF LSM (Linux Security Module)",
+    "unsigned_modules": "no unsigned kernel modules (taint flag E)",
+    "module_signer": "out-of-tree module signer",
+    "foreign_mok": "enrolled MOKs",
+    "akmod_installed": "akmod-nvidia (RPM Fusion)",
+    "gpu_blacklist": "nouveau / nova_core blacklist",
+}
 UNKNOWN_PROBLEM = "A readiness check failed."
 NO_STATUS = "Couldn't read the driver status."
 NO_CHECK = "Couldn't run the readiness check."
 KEY_NOT_ENROLLED = "The Universal Blue security key isn't installed yet."
-CHECK_FAILED = "Couldn't check for driver updates. Guardian will try again later."
+CHECK_FAILED = "Couldn't check for driver updates. NV Guardian will try again later."
 
 
 def setup_problems(snap: Snapshot) -> list[str]:
@@ -115,8 +132,8 @@ def derive_tray_state(snap: Snapshot, *, busy: bool = False, skipped: bool = Fal
                          [SYSTEM_UPDATE_TEXT] if driver_changes(av) and includes_system_update(av) else [])
 
     if av is None:
-        return TrayState(TRAY_WARNING, "Guardian hasn't checked for driver updates yet.",
-                         ["Use “Check for updates now”."])
+        return TrayState(TRAY_WARNING, "NV Guardian hasn't checked for driver updates yet.",
+                         ["Use “Check for updates”."])
     if av.error:
         details = ([f"Last successful check: {friendly_time(av.last_success_at)}"]
                    if av.last_success_at else [])
@@ -176,3 +193,41 @@ def popup_text(av: AvailableInfo) -> str:
     if av.held_days is not None and av.held_days >= HELD_WARNING_DAYS:
         text += " " + HELD_SECURITY_TEXT
     return text
+
+
+# ---- the one-line summary at the top of Home -------------------------------------
+
+MARK_OK, MARK_WARN, MARK_FAIL = "✔", "⚠", "✘"
+
+
+def home_status_line(snap: Snapshot, *, skipped: bool = False) -> tuple[str, str]:
+    """(mark, text), e.g. ("✔", "Ready for anti-cheat games · Driver is up to date").
+
+    The mark is the worst of the two halves: ✘ when games won't work, ⚠ when
+    something wants attention (warnings, update, restart, failed check)."""
+    ck, st, av = snap.check, snap.status, snap.available
+    overall = ck.overall if ck is not None else None
+    games, mark = {
+        "pass": ("Ready for anti-cheat games", MARK_OK),
+        "warn": ("Ready for anti-cheat games, with warnings", MARK_WARN),
+        "fail": ("Not ready for anti-cheat games yet", MARK_FAIL),
+    }.get(overall or "", ("Game compatibility unknown", MARK_WARN))
+    if st is not None and st.ublue_key_enrolled is False and mark == MARK_OK:
+        games, mark = "Not ready for anti-cheat games yet", MARK_FAIL
+
+    attention = True
+    if st is not None and st.reboot_required:
+        driver = "Restart to finish the driver update"
+    elif av is not None and av.has_update and not skipped:
+        driver = "Driver update available"
+    elif av is None:
+        driver = "Not checked for updates yet"
+    elif av.error:
+        driver = "Couldn't check for updates"
+    elif av.has_update:
+        driver, attention = "Driver update skipped", False
+    else:
+        driver, attention = "Driver is up to date", False
+    if attention and mark == MARK_OK:
+        mark = MARK_WARN
+    return mark, f"{games} · {driver}"

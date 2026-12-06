@@ -7,7 +7,7 @@ Installed as /usr/libexec/nvidia-guardian/helper and run only through
 It takes exactly one argument, an action from a fixed allowlist, and maps it
 to one fixed ``signed-nvidia`` command line. Nothing else from the caller is
 used: no extra arguments, no environment, no paths. Passwords (setup,
-mok-cleanup) arrive on stdin and go straight to signed-nvidia's stdin.
+mok-cleanup, restore) arrive on stdin and go straight to signed-nvidia's stdin.
 
 signed-nvidia must be root-owned and not writable by anyone else
 (/usr/local/sbin or /usr/sbin). A development checkout is accepted only when
@@ -34,6 +34,10 @@ ACTIONS = {
     "kargs": ("kargs", "--apply"),
     "adopt": ("adopt",),
     "adopt-no-timer": ("adopt", "--no-timer"),
+    "timer-on": ("timer", "on"),
+    "timer-off": ("timer", "off"),
+    "restore": ("restore", "--password-stdin", "--yes"),
+    "remove-old-tool": ("remove-fortnite-on-linux", "--yes"),
 }
 # Actions that don't go through signed-nvidia.
 SYSTEM_ACTIONS = {

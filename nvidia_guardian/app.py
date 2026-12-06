@@ -55,6 +55,17 @@ def main(argv: list[str] | None = None) -> int:
     return run_gui(sys.argv[:1], args)
 
 
+def user_files(backend) -> dict:
+    """Fake runs keep their settings and autostart entry in the private working
+    copy, so a walkthrough never changes the real ones. A fixture's own
+    ``settings.json`` decides first run or not: setup-* scenarios have none
+    (a first run), the others say setup was confirmed earlier."""
+    if not backend.fake:
+        return {}
+    return {"settings_file": backend.directory / "settings.json",
+            "autostart_file": backend.directory / "autostart.desktop"}
+
+
 def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     # Qt is imported here so --version/--detect work without a display.
     from PySide6.QtWidgets import QApplication
@@ -67,9 +78,14 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     from nvidia_guardian.ui.resources import app_icon, clear_cache
     from nvidia_guardian.ui.tray import TrayIcon
 
+    from nvidia_guardian.diagnostics import setup_file_logging
+
     args = args or parse_args([])
     backend = make_backend(args.fake_backend, args.backend, args.helper)
     label = "FAKE BACKEND" if backend.fake else ""
+    # The rotating log (a fake run keeps it in its private working copy).
+    log_file = setup_file_logging(backend.directory / "guardian.log" if backend.fake else None)
+    log.info("%s %s starting; log file: %s", APP_NAME, __version__, log_file)
     log.info("backend: %s", backend.describe())
 
     # Let Ctrl+C in a terminal end the Qt event loop.
@@ -83,13 +99,7 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     main = MainWindow(label=label)  # the one window; every page lives in it
     tray = TrayIcon(label=label)
     notifications = NotificationManager(icon_name=best_icon_file(128))
-    files = {}
-    if backend.fake:
-        # Fake runs keep their settings and autostart entry in the private
-        # working copy, so a walkthrough never changes the real ones.
-        files = {"settings_file": backend.directory / "settings.json",
-                 "autostart_file": backend.directory / "autostart.desktop"}
-    controller = AppController(backend, tray, notifications, main, **files)
+    controller = AppController(backend, tray, notifications, main, **user_files(backend))
 
     def quit_app() -> None:
         if controller.can_quit():
@@ -102,7 +112,9 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
 
     controller.start()
     main.home.refresh()
-    controller.check_setup_on_startup()  # opens the Setup page unless setup is done
+    # First run: opens the Setup page while setup isn't done. Once it is
+    # confirmed, starts are tray-only (the tray, its menu and popups open the window).
+    controller.check_setup_on_startup()
 
     if TrayIcon.is_available():
         app.setQuitOnLastWindowClosed(False)

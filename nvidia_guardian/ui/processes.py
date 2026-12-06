@@ -227,8 +227,16 @@ class SnapshotLoader(_MultiLoader):
         return {n: (b.read_command(n), lambda n=n: b.read_fixture(n)) for n in ("status", "check")}
 
     def build(self, results):
-        return build_snapshot(results.get("status"), results.get("check"),
-                              read_available(self._backend.available_path))
+        path = self._backend.available_path
+        snap = build_snapshot(results.get("status"), results.get("check"), read_available(path))
+        try:
+            with open(path, encoding="utf-8") as fh:
+                available_text = fh.read()
+        except (OSError, ValueError):
+            available_text = None
+        snap.raw = {"status": results.get("status"), "check": results.get("check"),
+                    "available": available_text}
+        return snap
 
 
 class SetupLoader(_MultiLoader):

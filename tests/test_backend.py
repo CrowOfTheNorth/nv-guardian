@@ -104,11 +104,16 @@ def test_helper_maps_actions_to_fixed_argv():
     assert h.build_argv(["mok-cleanup"], find)[1][1:] == ["mok-cleanup", "--password-stdin", "--yes"]
     assert h.build_argv(["kargs"], find)[1][1:] == ["kargs", "--apply"]
     assert h.build_argv(["reboot"], find) == (None, ["/usr/bin/systemctl", "reboot"])
+    assert h.build_argv(["timer-on"], find)[1][1:] == ["timer", "on"]
+    assert h.build_argv(["timer-off"], find)[1][1:] == ["timer", "off"]
+    assert h.build_argv(["restore"], find)[1][1:] == ["restore", "--password-stdin", "--yes"]
+    assert h.build_argv(["remove-old-tool"], find)[1][1:] == ["remove-fortnite-on-linux", "--yes"]
 
 
 @pytest.mark.parametrize("argv", [
-    [], ["update", "--allow-downgrade"], ["restore"], ["update; reboot"], ["../x"],
-    ["--help"], ["UPDATE"], ["self-update"],
+    [], ["update", "--allow-downgrade"], ["restore", "--dry-run"], ["update; reboot"], ["../x"],
+    ["--help"], ["UPDATE"], ["self-update"], ["timer"], ["timer", "on"],
+    ["remove-fortnite-on-linux"],
 ])
 def test_helper_refuses(argv):
     h = load_helper()

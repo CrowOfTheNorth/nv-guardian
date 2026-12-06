@@ -231,7 +231,7 @@ def test_check_now_offline(qapp, app_env):
     assert "skopeo" not in tray.tooltip()  # backend error text stays out of the tray
     ctl.check_now()
     assert wait_until(qapp, lambda: messages)
-    assert messages[0] == "Couldn't check for driver updates. Guardian will try again later."
+    assert messages[0] == "Couldn't check for driver updates. NV Guardian will try again later."
 
 
 def test_reboot_pending(qapp, app_env):
@@ -260,6 +260,7 @@ def test_setup_incomplete_readiness(qapp, app_env):
 
 
 def test_settings_page_applies(qapp, app_env, tmp_path):
+    """Every change is saved at once, like other KDE apps: there's no Save button."""
     from nvidia_guardian.ui.main_window import PAGE_SETTINGS
 
     ctl, tray, notes, *_ = app_env("update-available")
@@ -267,19 +268,22 @@ def test_settings_page_applies(qapp, app_env, tmp_path):
     tray.settings_requested.emit()
     assert ctl.main.is_showing(PAGE_SETTINGS)
     page = ctl.settings_page
+    assert not hasattr(page, "save_button")
     assert page.skipped_label.text() == "Skipped: NVIDIA 625.12.04"
-    page.notifications.setChecked(False)
+    saved = lambda: load_settings(tmp_path / "settings.json")  # noqa: E731
+    page.notifications.click()
+    assert saved().notifications_enabled is False
     page.snooze.setCurrentIndex(page.snooze.findData(7))
-    page.autostart.setChecked(True)
+    page.snooze.activated.emit(page.snooze.currentIndex())
+    assert saved().default_snooze_days == 7
     page.clear_skip.click()
-    page.save_button.click()
-    saved = load_settings(tmp_path / "settings.json")
-    assert saved.notifications_enabled is False and saved.default_snooze_days == 7
-    assert saved.skipped_driver is None and page.status_label.text() == "Saved."
-    assert (tmp_path / "autostart" / "nvidia-guardian.desktop").is_file()
-    page.autostart.setChecked(False)
-    page.save_button.click()
-    assert not (tmp_path / "autostart" / "nvidia-guardian.desktop").exists()
+    assert saved().skipped_driver is None and not page.clear_skip.isEnabled()
+    autostart = tmp_path / "autostart" / "nvidia-guardian.desktop"
+    page.autostart.click()
+    assert autostart.is_file()
+    page.autostart.click()
+    assert not autostart.exists()
+    assert page.error_label.isHidden()
 
 
 def test_one_window_and_navigation(qapp, app_env):

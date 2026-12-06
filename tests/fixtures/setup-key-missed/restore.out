@@ -1,0 +1,7 @@
+==> This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again.
+==> Releasing kernel and NVIDIA packages back to normal updates
+dnf remove -y --noautoremove kmod-nvidia-7.3.6-300.fc45.x86_64
+dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda kernel-devel-7.3.6-300.fc45.x86_64
+==> Queuing the akmods key; enroll it on the blue screen at next boot
+akmods --force
+==> Restored. Reboot. Normal kernel and driver updates are back on.
