@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QToolButton,
     QVBoxLayout,
@@ -45,6 +46,7 @@ from PySide6.QtWidgets import (
 
 from nvidia_guardian.backend import Progress
 from nvidia_guardian.constants import (
+    CHECKING_TEXT,
     EXIT_REBOOT_REQUIRED,
     HELD_WARNING_DAYS,
     NOTHING_CHANGED_TEXT,
@@ -201,6 +203,7 @@ class UpdatePage(QObject):
         self.running = False
         self.end_state: str | None = None
         self.has_update = False
+        self.checking = False
         self._build()
         if host is not None:
             host.add_page(PAGE_UPDATE, self.widget)
@@ -245,6 +248,21 @@ class UpdatePage(QObject):
         self._set_buttons(check=True)
         if present:
             self.present()
+
+    def set_checking(self, checking: bool) -> None:
+        """A check is running: say so, and don't offer anything until it's done."""
+        if checking == self.checking:
+            return
+        self.checking = checking
+        self._show_checking()
+        if not self.running:
+            for b in self._check_locked:
+                b.setEnabled(not checking)
+
+    def _show_checking(self) -> None:
+        self._checking_box.setVisible(self.checking)
+        # "No driver update available" isn't known until the check is done.
+        self.header_label.setVisible(not self.checking or self.has_update)
 
     def notes_text(self) -> str:
         return self.notes_label.text()
@@ -325,6 +343,10 @@ class UpdatePage(QObject):
         self.reboot_button.setVisible(reboot)
         self.later_button.setVisible(reboot)
         self.check_button.setVisible(check)
+        if self.checking:  # the page was refilled during a check
+            self._show_checking()
+            for b in self._check_locked:
+                b.setEnabled(False)
 
     def _fill(self, av: AvailableInfo, st: StatusInfo | None, gpu: str, snooze_days: int) -> None:
         self.has_update = True
@@ -405,6 +427,18 @@ class UpdatePage(QObject):
         self.subtitle_label = QLabel()
         self.subtitle_label.setWordWrap(True)
 
+        self._checking_box = QWidget()
+        cl = QVBoxLayout(self._checking_box)
+        cl.setContentsMargins(0, 0, 0, 0)
+        self.checking_label = QLabel(CHECKING_TEXT)
+        self.checking_label.setFont(bold_font(self.checking_label))
+        self.checking_bar = QProgressBar()
+        self.checking_bar.setRange(0, 0)  # moving: how long it takes isn't known
+        self.checking_bar.setTextVisible(False)
+        cl.addWidget(self.checking_label)
+        cl.addWidget(self.checking_bar)
+        self._checking_box.setVisible(False)
+
         # What the update does (hidden when there's nothing to install).
         self._update_box = QWidget()
         ul = QVBoxLayout(self._update_box)
@@ -461,6 +495,8 @@ class UpdatePage(QObject):
         for b in (self.skip_button, self.snooze_combo, self.snooze_button, self.check_button,
                   self.later_button, self.reboot_button, self.update_button):
             buttons.addWidget(b)
+        self._check_locked = (self.skip_button, self.snooze_combo, self.snooze_button,
+                              self.check_button, self.reboot_button, self.update_button)
         self.skip_button.clicked.connect(self.skip_requested.emit)
         self.snooze_button.clicked.connect(lambda: self.snooze_requested.emit(self.snooze_days()))
         self.check_button.clicked.connect(self.check_requested.emit)
@@ -468,7 +504,7 @@ class UpdatePage(QObject):
         self.reboot_button.clicked.connect(self.reboot_requested.emit)
         self.update_button.clicked.connect(self._on_update_clicked)
 
-        for w in (kind_label, self.header_label, self.builds_label, self.subtitle_label,
+        for w in (kind_label, self.header_label, self._checking_box, self.builds_label, self.subtitle_label,
                   self._update_box, self._progress_box, self.result_label):
             layout.addWidget(w)
         layout.addLayout(buttons)

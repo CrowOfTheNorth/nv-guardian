@@ -34,6 +34,7 @@ EXIT_SETUP_INCOMPLETE = 30
 EXIT_UNAVAILABLE = 40   # no driver for this Fedora version, or its kernel can't be had
 EXIT_UNVERIFIED = 41    # a signature is missing or wrong, or couldn't be checked
 EXIT_NOT_FETCHED = 42   # something couldn't be downloaded
+EXIT_BUSY = 50          # another check or update was still running after waiting for it
 NOTHING_CHANGED_TEXT = {
     EXIT_UNAVAILABLE: "Universal Blue's driver for your Fedora version isn't available right "
                       f"now, so nothing was changed. {APP_NAME} will check again and let you "
@@ -42,9 +43,11 @@ NOTHING_CHANGED_TEXT = {
                      "install it. Nothing was changed. Please try again later.",
     EXIT_NOT_FETCHED: f"{APP_NAME} couldn't get everything it needs, so nothing was changed. "
                       "Check your internet connection and try again.",
+    EXIT_BUSY: f"{APP_NAME} is still busy with another check or update in the background, so "
+               "nothing was changed. Please try again in a few minutes.",
 }
+CHECKING_TEXT = "Checking for updates…"
 DRIVER_READY_TEXT = f"The NVIDIA driver is available now. Open {APP_NAME} to install it."
-EXIT_BUSY = 50           # check-update: another check or an update is still running
 CHECK_BUSY_TEXT = (f"{APP_NAME} is already checking for updates or working on the driver in the "
                    "background. Please try again in a few minutes.")
 # The GUI treats 0 and 20 as success (20 = installed, reboot required).

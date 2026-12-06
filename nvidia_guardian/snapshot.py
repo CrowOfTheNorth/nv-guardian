@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from nvidia_guardian.constants import HELD_WARNING_DAYS
+from nvidia_guardian.constants import CHECKING_TEXT, HELD_WARNING_DAYS
 from nvidia_guardian.models import AvailableInfo, CheckResult, StatusInfo
 
 TRAY_OK = "ok"
@@ -119,8 +119,11 @@ def setup_problems(snap: Snapshot) -> list[str]:
     return problems
 
 
-def derive_tray_state(snap: Snapshot, *, busy: bool = False, skipped: bool = False) -> TrayState:
-    """Priority: busy > reboot > setup problems > update > update-check error > ok."""
+def derive_tray_state(snap: Snapshot, *, busy: bool = False, checking: bool = False,
+                      skipped: bool = False) -> TrayState:
+    """Priority: checking > busy > reboot > setup problems > update > update-check error > ok."""
+    if checking:
+        return TrayState(TRAY_BUSY, CHECKING_TEXT)
     if busy:
         return TrayState(TRAY_BUSY, "Working…")
 

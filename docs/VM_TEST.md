@@ -26,7 +26,7 @@ make rpm                          # from the last commit of both repos
 ls dist/*.noarch.rpm
 ```
 
-You should get one file, `nv-guardian-0.2.0~dev0-4.fc45.noarch.rpm`; signed-nvidia
+You should get one file, `nv-guardian-0.2.0~dev0-5.fc45.noarch.rpm`; signed-nvidia
 is inside it. Without mock, `make rpm-local` builds the same file with this
 machine's rpmbuild.
 
@@ -102,7 +102,8 @@ What to note:
 - Before installing, Discover shows "nv-guardian-0" and a generic icon. It
   takes both from the file itself, and the package can't change them.
 - After installing, does **Launch** open NV Guardian (not the uninstall page)?
-  Discover's own page for the installed app isn't right yet (known).
+  Search Discover for "NV Guardian" (restart Discover first): it should show
+  "NV Guardian" and "CrowOfTheNorth". The icon is generic there (a Discover bug).
 - If Discover refuses the file, in Konsole:
   `sudo dnf install ~/Downloads/nv-guardian-*.rpm`
 
@@ -157,7 +158,8 @@ sudo dnf remove nv-guardian                                # expect: refused (pr
 ```
 
 Then, without typing a password since the last restart: right-click the tray
-icon → **Check for updates**. It must check without a password prompt.
+icon → **Check for updates**. It must check without a password prompt,
+and the tray and the Driver update page say "Checking for updates…" meanwhile.
 Anything that changes something, such as the daily-check box in Settings, must
 still ask.
 

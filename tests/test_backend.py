@@ -185,6 +185,15 @@ def test_helper_is_executable():
     assert os.stat(DEV_CHECK_HELPER).st_mode & stat.S_IXUSR
 
 
+def test_metainfo_names_the_package():
+    """Discover ignores an installed app whose AppStream data has no pkgname."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(ROOT / "data" / "io.github.CrowOfTheNorth.NVGuardian.metainfo.xml").getroot()
+    assert [p.text for p in root.findall("pkgname")] == ["nv-guardian"]
+    assert [(i.get("type"), i.text) for i in root.findall("icon")] == [("stock", "nvidia-guardian")]
+
+
 def test_polkit_policy():
     """Only the check helper's path gets the action without a password."""
     import xml.etree.ElementTree as ET

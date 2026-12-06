@@ -30,6 +30,7 @@
     <category>Settings</category>
     <category>HardwareSettings</category>
   </categories>
+  <pkgname>nv-guardian</pkgname>
   <launchable type="desktop-id">nvidia-guardian.desktop</launchable>
   <url type="homepage">https://github.com/CrowOfTheNorth/nv-guardian</url>
   <url type="bugtracker">https://github.com/CrowOfTheNorth/nv-guardian/issues</url>

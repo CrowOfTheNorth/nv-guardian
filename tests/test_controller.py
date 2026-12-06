@@ -360,6 +360,56 @@ def test_tray_menu_check_runs_helper(qapp, app_env):
     assert tray.check_action.isEnabled()
 
 
+@pytest.mark.parametrize("name", ["up-to-date", "update-available"])
+def test_checking_is_shown_while_a_check_runs(qapp, app_env, name):
+    from nvidia_guardian.constants import CHECKING_TEXT
+
+    ctl, tray, _, page, *_ = app_env(name)
+    ctl.open_update_window()
+    buttons = [b for b in (page.check_button, page.update_button, page.skip_button) if not b.isHidden()]
+    assert buttons and page._checking_box.isHidden()
+    assert ctl.check_now()
+    for _ in range(2):
+        assert not page._checking_box.isHidden() and page.checking_label.text() == CHECKING_TEXT
+        assert (page.checking_bar.minimum(), page.checking_bar.maximum()) == (0, 0)  # moving
+        assert page.header_label.isHidden() == (name == "up-to-date")  # no result claimed yet
+        assert not any(b.isEnabled() for b in buttons)
+        ctl.on_snapshot(ctl.snapshot)  # a refresh in the middle changes nothing
+    assert tray.state.kind == "busy" and tray.state.title == CHECKING_TEXT
+    assert CHECKING_TEXT in tray.tooltip()
+    assert wait_until(qapp, lambda: not ctl.busy())
+    assert page._checking_box.isHidden() and not page.header_label.isHidden()
+    assert all(b.isEnabled() for b in buttons)
+    assert tray.state.title != CHECKING_TEXT
+
+
+def test_other_actions_dont_say_checking(qapp, app_env):
+    ctl, tray, _, page, *_ = app_env("update-available")
+    ctl.open_update_window()
+    assert ctl.start_update()
+    assert page._checking_box.isHidden() and tray.state.title == "Working…"
+    assert wait_until(qapp, lambda: not ctl.busy())
+
+
+def test_update_waits_for_the_daily_check(qapp, app_env):
+    from nvidia_guardian.constants import EXIT_BUSY, NOTHING_CHANGED_TEXT
+
+    ctl, _, _, page, *_, d = app_env("update-available")
+    ctl.open_update_window()
+    waiting = "Waiting for another check or update to finish"
+    out = (d / "update.out").read_text()
+    (d / "update.out").write_text(f"@@PROGRESS 1 10 {waiting}\n" + out)
+    assert ctl.start_update() and wait_until(qapp, lambda: not ctl.busy())
+    assert page.end_state == END_REBOOT and page.step_statuses()[waiting] == STEP_COMPLETED
+    # It never ended: plain words, details stay folded, can try again.
+    (d / "update.out").write_text(f"@@PROGRESS 1 10 {waiting}\n")
+    (d / "update.exit").write_text(f"{EXIT_BUSY}\n")
+    assert ctl.start_update() and wait_until(qapp, lambda: not ctl.busy())
+    assert page.result_label.text() == NOTHING_CHANGED_TEXT[EXIT_BUSY]
+    assert not page.details_visible() and page.update_button.text() == "Try again"
+    assert not any(w in NOTHING_CHANGED_TEXT[EXIT_BUSY].lower() for w in FORBIDDEN)
+
+
 def test_check_while_another_is_running(qapp, app_env):
     from nvidia_guardian.constants import CHECK_BUSY_TEXT
 

@@ -33,6 +33,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
+from nvidia_guardian.backend import CHECK_ACTION
 from nvidia_guardian.constants import (
     APP_NAME,
     DRIVER_READY_TEXT,
@@ -249,6 +250,10 @@ class AppController(QObject):
     def busy(self) -> bool:
         return self.runner.is_running()
 
+    def checking(self) -> bool:
+        """Is an update check started here running? (Not the daily one.)"""
+        return self.busy() and self._current_action == CHECK_ACTION
+
     def can_quit(self) -> bool:
         if self.busy():
             self.message.emit(APP_NAME, "Please wait: a driver operation is still running.")
@@ -335,7 +340,7 @@ class AppController(QObject):
 
     def current_tray_state(self) -> TrayState:
         snap = self.snapshot or Snapshot()
-        return derive_tray_state(snap, busy=self.busy(),
+        return derive_tray_state(snap, busy=self.busy(), checking=self.checking(),
                                  skipped=self.settings.is_skipped(self._update_key()))
 
     def update_tray(self) -> None:
@@ -344,6 +349,7 @@ class AppController(QObject):
         self.state.set(state, self.snapshot)
         self.main.set_nav_enabled(not self.busy())
         self.home.set_busy(self.busy())
+        self.update_window.set_checking(self.checking())
         if self.snapshot is not None:
             self.home.show_snapshot(self.snapshot, state,
                                     skipped=self.settings.is_skipped(self._update_key()))
@@ -827,7 +833,7 @@ class AppController(QObject):
         return True
 
     def check_now(self) -> bool:
-        if not self._run("check-update"):
+        if not self._run(CHECK_ACTION):
             return False
         self._manual_check = "running"
         return True
@@ -911,7 +917,7 @@ class AppController(QObject):
                     self.message.emit("NVIDIA driver update didn't finish",
                                       NOTHING_CHANGED_TEXT.get(
                                           code, "Open the update window for details."))
-        elif action == "check-update":
+        elif action == CHECK_ACTION:
             self._manual_check = "done"
             if cancelled:
                 self._manual_check = ""

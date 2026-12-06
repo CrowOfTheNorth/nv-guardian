@@ -16,7 +16,7 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 | Phase | State |
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
-| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.3) |
+| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.4) |
 | 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup assistant | **Done** |
 | 4A. Settings applied at once, daily check, restore, logs, diagnostics, tray-only starts | **Done** |
@@ -286,7 +286,8 @@ else. It ignores arguments, environment and stdin, and can only run
 `signed-nvidia check-update --json`, which never installs anything. pkexec
 picks the polkit action by program path, so it can't be an action of the main
 helper. If the daily check is running, the button's check waits up to a minute
-for it; after that NV Guardian says one is already underway.
+for it; after that NV Guardian says one is already underway. Installing or updating
+waits too, for up to 30 minutes.
 
 To use the real helpers:
 
@@ -333,8 +334,12 @@ through testing the RPM in a virtual machine.
 
 **What Discover shows:** for a downloaded `.rpm`, Discover takes the title from
 the file name up to the first dot ("nv-guardian-0") and always uses a generic
-icon. Nothing in the package can change that page. After installing, Discover doesn't
-use our AppStream metadata yet, because it has no `<pkgname>`. The **Launch**
+icon. Nothing in the package can change that page. The release RPM is
+uploaded as `NV-Guardian.rpm`, so that page then says "NV-Guardian". After
+installing, the name and developer come from the AppStream metadata (Discover
+needs its `<pkgname>`). The icon stays generic because of a Discover bug that KDE
+has already fixed for a later version (Discover commit `995b5a98`, needs
+KIconThemes 6.33). The **Launch**
 button opens the first `.desktop` file in the package, which is why the
 uninstall entry is called `uninstall-nvidia-guardian.desktop`.
 
