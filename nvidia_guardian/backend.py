@@ -40,7 +40,7 @@ HELPER_ACTIONS = ("check-update", "update", "setup", "mok-cleanup", "kargs", "ad
 # The RPM NV Guardian ships in (signed-nvidia included); keep in step with the
 # helper's PACKAGE_NAMES.
 PACKAGE_NAMES = ("nv-guardian",)
-READ_COMMANDS = ("status", "check", "kargs")
+READ_COMMANDS = ("status", "check", "kargs", "can-install")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEV_HELPER = REPO_ROOT / "helper" / "nvidia-guardian-helper"
@@ -118,7 +118,7 @@ class RealBackend:
         return f"signed-nvidia: {self.signed_nvidia or 'not found'}; helper: {self.helper or 'not found'}"
 
     def read_command(self, name: str) -> Command | None:
-        """``status``, ``check`` or ``kargs`` as JSON, no root."""
+        """One of READ_COMMANDS as JSON, no root."""
         if name not in READ_COMMANDS:
             raise ValueError(name)
         if self.signed_nvidia is None:

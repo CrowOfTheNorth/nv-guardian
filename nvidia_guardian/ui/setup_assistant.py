@@ -24,6 +24,7 @@ collapsible details.
 
 from __future__ import annotations
 
+import html
 import logging
 from collections.abc import Callable
 
@@ -43,7 +44,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from nvidia_guardian.constants import APP_NAME, PKEXEC_CANCELLED_EXITS, SUCCESS_EXITS
+from nvidia_guardian.constants import (
+    APP_NAME,
+    EXIT_UNAVAILABLE,
+    NOTHING_CHANGED_TEXT,
+    PKEXEC_CANCELLED_EXITS,
+    SUCCESS_EXITS,
+)
 from nvidia_guardian.icons import asset_path
 from nvidia_guardian.setup_stage import (
     DRIVER_NOUVEAU,
@@ -71,15 +78,27 @@ from nvidia_guardian.setup_stage import (
 from nvidia_guardian.ui.main_window import PAGE_HOME, PAGE_SETUP, title_font
 from nvidia_guardian.ui.progress import ProgressPanel
 from nvidia_guardian.ui.qr import qr_pixmap
+from nvidia_guardian.ui.resources import status_colour
 
 log = logging.getLogger(__name__)
 
 PAGE_LOADING = "loading"
+PAGE_CHECKED = "checked"
 PAGE_INTRO = "intro"
 
 PASSWORD_MIN, PASSWORD_MAX = 8, 256
 
 # ---- texts -------------------------------------------------------------------
+
+CHECKED_TITLE = "System check"
+CHECKED_OK = "Everything looks good"
+CHECKED_TEXT = "Your computer has what the signed NVIDIA driver and anti-cheat games need."
+# Listed only if that check really passed.
+CHECKED_LINES = {
+    "secure_boot": "Secure Boot is turned on",
+    "tpm": "TPM security chip found",
+    "iommu": "Memory protection (IOMMU) is turned on",
+}
 
 INTRO_TITLE = "What will happen"
 # The driver being replaced, as it's called in INTRO_TEXT and INSTALL_TEXT.
@@ -336,6 +355,7 @@ class SetupAssistant(QObject):
         self.result: StageResult | None = None
         self._action: str | None = None
         self._startup = False
+        self._checked_ok = False
         self._intro_ok = False
         self._guide_step = 0
         self.status_label: QLabel | None = None
@@ -425,7 +445,7 @@ class SetupAssistant(QObject):
                 return
             self.present()
         if self.result.needs_intro and not self._intro_ok:
-            self._show(self._intro_page())
+            self._show(self._intro_page() if self._checked_ok else self._checked_page())
         else:
             self._show(self._page_for(self.result))
 
@@ -463,6 +483,23 @@ class SetupAssistant(QObject):
 
     def _driver_name(self) -> str:
         return DRIVER_NAMES[current_driver(self.facts.status if self.facts else None)]
+
+    def _checked_page(self) -> Page:
+        """The system check passed: stay here until the user continues."""
+        p = Page(PAGE_CHECKED, CHECKED_TITLE)
+        green = status_colour("pass")
+        p.add_text(f'<span style="color:{green}">✔ {CHECKED_OK}</span>', bold=True)
+        p.add_text(CHECKED_TEXT)
+        passed = {i.id for i in self.facts.check.items if i.status == "pass"}
+        lines = [f"NVIDIA graphics card found: {html.escape(g.name)}"
+                 for g in self.facts.system.nvidia_gpus if g.supported is not False]
+        lines += [text for check, text in CHECKED_LINES.items() if check in passed]
+        for line in lines:
+            p.add_text(f'<span style="color:{green}">✔</span> {line}')
+        p.add_button("later", "Not now", self._close)
+        p.add_button("continue", "Continue", self._checked_continue, default=True)
+        p.finish_layout()
+        return p
 
     def _intro_page(self) -> Page:
         p = Page(PAGE_INTRO, INTRO_TITLE, INTRO_TEXT.format(driver=self._driver_name()))
@@ -635,6 +672,10 @@ class SetupAssistant(QObject):
 
     # ---- actions ----------------------------------------------------------------
 
+    def _checked_continue(self) -> None:
+        self._checked_ok = True
+        self._show(self._intro_page())
+
     def _intro_continue(self) -> None:
         self._intro_ok = True
         s = self._controller.settings
@@ -708,8 +749,13 @@ class SetupAssistant(QObject):
         if code in PKEXEC_CANCELLED_EXITS:
             self._set_status(CANCELLED_TEXT)
         elif not ok:
-            self._set_status(FAILED_TEXT)
-            self.set_details_visible(True)
+            # Stopped before changing anything: plain words, details stay folded.
+            calm = NOTHING_CHANGED_TEXT.get(code) if action == "update" else None
+            self._set_status(calm or FAILED_TEXT)
+            self.set_details_visible(calm is None)
+            if calm and code == EXIT_UNAVAILABLE:
+                # "…and let you know" only works if NV Guardian is running.
+                self._controller.set_autostart(True)
         if not ok:
             if self.page is not None:
                 self.page.set_enabled_buttons(True)

@@ -26,7 +26,7 @@ make rpm                          # from the last commit of both repos
 ls dist/*.noarch.rpm
 ```
 
-You should get one file, `nv-guardian-0.2.0~dev0-2.fc45.noarch.rpm`; signed-nvidia
+You should get one file, `nv-guardian-0.2.0~dev0-3.fc45.noarch.rpm`; signed-nvidia
 is inside it. Without mock, `make rpm-local` builds the same file with this
 machine's rpmbuild.
 
@@ -125,8 +125,8 @@ both with the NV Guardian icon.
 1. Open **NV Guardian** from the app menu. The sidebar shows a red
    **TEST MODE (no NVIDIA graphics card)** tag. If the window doesn't open on
    Setup, click **Setup**.
-2. The firmware checks (Secure Boot, TPM, IOMMU) should pass without a
-   screen of their own. If you get firmware instructions instead, go back to
+2. **System check** should show a green "Everything looks good" and stay until
+   you click **Continue**. If you get firmware instructions instead, go back to
    step 3.
 3. Follow the steps: the overview, then the **startup settings** for
    anti-cheat games (password prompt), then **Restart**.
@@ -140,15 +140,21 @@ both with the NV Guardian icon.
    **Enroll MOK** → **Continue** → **Yes** → type the one-time password →
    **Reboot**. Compare it with the drawings of the blue screen that setup
    showed before the restart.
-6. After the reboot, setup should say the key was added and move on to
-   installing the driver. **Stop here.** The driver install needs RPM Fusion
-   and a real card, so it can't succeed in this VM.
+6. After the reboot, setup should move on to installing the driver. Click
+   **Install**. It downloads about 1 GB. Under **Show details** you should see
+   "image signature verified with Universal Blue's key" and, for each kernel
+   package, "Fedora's signature is good". It should end with **Restart**.
+7. Restart. **Stop here:** without an NVIDIA card the driver can't start, so
+   setup keeps asking for a restart. That's expected in this VM.
 
 Check:
 
 ```bash
 mokutil --list-enrolled | grep -i -A2 'universal\|ublue'   # the key is listed
 cat /proc/cmdline                                          # the anti-cheat arguments are there
+uname -r                                                   # the driver's kernel
+grep -c 'signed-nvidia managed block' /etc/dnf/dnf.conf    # expect: 2 (the hold)
+sudo dnf remove nv-guardian                                # expect: refused (protected)
 ```
 
 Note anything confusing in the wording, missing icons, or windows that open
@@ -163,8 +169,7 @@ in odd places.
    tick the key box. Tick **Also remove the Universal Blue security key**, so the
    blue-screen Delete step gets tested too.
 3. Enter a one-time password (for removing the key) and continue. The summary
-   shouldn't list removing an NVIDIA driver or Flatpak runtimes, since none are
-   installed. Then start.
+   lists the NVIDIA driver only if you installed it in step 6. Then start.
 4. Watch the checklist: switch to nouveau → remove key → remove what NV
    Guardian added (including the startup settings) → your files → remove the
    program. Steps get ticked off as they finish. Each step should show real "removed: …" / "changed: …" lines.
@@ -191,7 +196,5 @@ with `sudo rm /etc/signed-nvidia.conf`.
 
 ## Not covered here
 
-- Package protection (dnf and Discover refusing to remove nv-guardian) only
-  starts once the driver is installed, so the real thing needs real hardware.
 - Updates, Flatpak runtime sync and anything needing a working NVIDIA driver.
 - Signed packages, the repository and self-update (part 2b).

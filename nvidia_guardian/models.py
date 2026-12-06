@@ -64,6 +64,8 @@ class AvailableInfo:
     # Has Flathub published the Flatpak graphics runtime for the new driver?
     # None: unknown (no Flatpak, offline, or not checked).
     flatpak_runtime_available: bool | None = None
+    # Can Fedora supply the exact kernel the new driver needs? None: unknown.
+    kernel_available: bool | None = None
     note: str | None = None
     error: str | None = None
 
@@ -80,6 +82,7 @@ class AvailableInfo:
             available_digest=_str(d, "available_digest"),
             held_days=_int(d, "held_days"),
             flatpak_runtime_available=_bool(d, "flatpak_runtime_available"),
+            kernel_available=_bool(d, "kernel_available"),
             note=_str(d, "note"),
             error=_str(d, "error"),
         )
@@ -87,7 +90,8 @@ class AvailableInfo:
     @property
     def has_update(self) -> bool:
         """Only a real, complete update counts (never guessed)."""
-        return bool(self.update_available and self.available_driver and self.available_kernel)
+        return bool(self.update_available and self.available_driver and self.available_kernel
+                    and self.kernel_available is not False)
 
     @property
     def update_key(self) -> tuple[str, str] | None:

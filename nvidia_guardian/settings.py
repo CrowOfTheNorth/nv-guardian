@@ -64,6 +64,8 @@ class Settings:
     # system each time; these only remember what the user chose or saw.
     setup_complete: bool = False   # final "you're set up" screen confirmed
     switched_here: bool = False    # the user started the driver switch in the assistant
+    # The last install stopped because the driver wasn't available: keep looking.
+    waiting_for_driver: bool = False
     window_geometry: str | None = None  # main window size/position (Qt saveGeometry, hex)
 
     # ---- skip / snooze ----------------------------------------------------

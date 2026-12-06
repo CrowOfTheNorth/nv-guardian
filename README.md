@@ -16,7 +16,7 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 | Phase | State |
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
-| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.1) |
+| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.2) |
 | 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup assistant | **Done** |
 | 4A. Settings applied at once, daily check, restore, logs, diagnostics, tray-only starts | **Done** |
@@ -95,13 +95,15 @@ What works now:
      driver status can't be read → explains why, nothing to do.
   2. Firmware settings off (Secure Boot, TPM, IOMMU) → what to change in the
      BIOS/UEFI, **Check again**.
-  3. "What will happen" (only when the driver is really being switched).
+  3. "System check: Everything looks good" with what passed, until **Continue**;
+     then "What will happen" (only when the driver is really being switched).
   4. Startup settings missing → **Apply**, then restart.
   5. Security key not added → one-time password (twice, 8+ characters, sent
      to the helper's stdin, never logged or stored) → illustrated guide to the
      blue screen (drawn mockups, step by step, plus "Show these steps on my
      phone") → **Reboot now**.
   6. Driver not installed/running → same progress view as the Driver update page → restart.
+     If the driver or its kernel can't be had, nothing changes and the page says so.
   7. Old akmods key still trusted → new one-time password → "Delete" guide → restart.
   8. Anything else still failing → plain list, **Check again**.
   9. All good → "You're ready for anti-cheat games" or, when nothing had to
@@ -544,6 +546,13 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   blue screen. Otherwise the fields are hidden.
 - **Without an NVIDIA card** the uninstall suggests nouveau, and the summary
   leaves out drivers and Flatpak runtimes that aren't installed.
+- **Installs that stop before changing anything** (signed-nvidia's exit codes
+  40–42) get a plain sentence, with the raw output only under "Show details".
+  After "isn't available right now", NV Guardian turns on its autostart (during
+  setup), looks again every 3 hours with `can-install` (no password) and sends
+  one notification when the driver can be installed.
+- **No cosign dependency:** Fedora 45 doesn't package it. `skopeo` checks the
+  same signature against Universal Blue's key and is required by the RPM.
 - **TEST_NO_GPU=1** (in `/etc/signed-nvidia.conf`) lets setup run in a VM:
   signed-nvidia warns instead of stopping, reports `test_no_gpu` in
   `status --json`, and NV Guardian shows a red **TEST MODE** tag in the

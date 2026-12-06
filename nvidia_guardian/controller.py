@@ -35,7 +35,11 @@ from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
 from nvidia_guardian.constants import (
     APP_NAME,
+    DRIVER_READY_TEXT,
+    DRIVER_RECHECK_MS,
+    EXIT_UNAVAILABLE,
     EXIT_UPDATE_AVAILABLE,
+    NOTHING_CHANGED_TEXT,
     PKEXEC_CANCELLED_EXITS,
     REFRESH_INTERVAL_MS,
     SUCCESS_EXITS,
@@ -79,7 +83,7 @@ from nvidia_guardian.ui.main_window import (
 )
 from nvidia_guardian import links
 from nvidia_guardian import uninstall as un
-from nvidia_guardian.ui.processes import ActionRunner, SnapshotLoader
+from nvidia_guardian.ui.processes import ActionRunner, DriverReadyLoader, SnapshotLoader
 
 log = logging.getLogger(__name__)
 
@@ -156,6 +160,12 @@ class AppController(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(REFRESH_INTERVAL_MS)
         self._timer.timeout.connect(self.refresh)
+        # "Isn't available right now": look again now and then until it is.
+        self._ready_loader = DriverReadyLoader(backend, self)
+        self._ready_loader.loaded.connect(self._on_driver_ready)
+        self._ready_timer = QTimer(self)
+        self._ready_timer.setInterval(DRIVER_RECHECK_MS)
+        self._ready_timer.timeout.connect(self.look_for_driver)
         self._started = False
         # Output of the latest run of each helper action (for diagnostics).
         self._outputs: dict[str, deque[str]] = {}
@@ -220,12 +230,16 @@ class AppController(QObject):
         self.setup_assistant()
         self._watch()
         self._timer.start()
+        if self.settings.waiting_for_driver:
+            self._ready_timer.start()
+            self.look_for_driver()
         self.refresh()
 
     def stop(self) -> None:
         if self._started and self.main.isVisible():
             self._save_geometry()
         self._timer.stop()
+        self._ready_timer.stop()
         self._debounce.stop()
         self.notifications.close()
         self._unwatch()
@@ -238,6 +252,27 @@ class AppController(QObject):
             self.message.emit(APP_NAME, "Please wait: a driver operation is still running.")
             return False
         return True
+
+    # ---- waiting for a driver that isn't available yet ------------------------------
+
+    def _wait_for_driver(self, waiting: bool) -> None:
+        if waiting:
+            self._ready_timer.start()
+        else:
+            self._ready_timer.stop()
+        if self.settings.waiting_for_driver != waiting:
+            self.settings.waiting_for_driver = waiting
+            self._save()
+
+    def look_for_driver(self) -> None:
+        if self.settings.waiting_for_driver and not self.busy():
+            self._ready_loader.load()
+
+    def _on_driver_ready(self, ready: bool | None) -> None:
+        log.info("driver available now: %s", ready)
+        if ready and self.settings.waiting_for_driver and not self.busy():
+            self._wait_for_driver(False)
+            self.message.emit(APP_NAME, DRIVER_READY_TEXT)
 
     # ---- watching available.json ------------------------------------------------
 
@@ -733,6 +768,7 @@ class AppController(QObject):
         self._un_password = None
         # signed-nvidia and its files are gone: stop asking it for status.
         self._timer.stop()
+        self._ready_timer.stop()
         self._debounce.stop()
         self._unwatch()
         self.notifications.close()
@@ -828,6 +864,10 @@ class AppController(QObject):
 
     def _on_action_finished(self, action: str, code: int) -> None:
         cancelled = code in PKEXEC_CANCELLED_EXITS
+        if action == "update" and code == EXIT_UNAVAILABLE:
+            self._wait_for_driver(True)
+        elif action == "update" and code in SUCCESS_EXITS:
+            self._wait_for_driver(False)
         if self._external_action:
             self._external_action = False
             log.info("setup action %s exited %s", action, code)
@@ -867,7 +907,8 @@ class AppController(QObject):
                                       "Reboot to use the new driver." if code == 20 else "Done.")
                 elif not cancelled:
                     self.message.emit("NVIDIA driver update didn't finish",
-                                      "Open the update window for details.")
+                                      NOTHING_CHANGED_TEXT.get(
+                                          code, "Open the update window for details."))
         elif action == "check-update":
             self._manual_check = "done"
             if cancelled:

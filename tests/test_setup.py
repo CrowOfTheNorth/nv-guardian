@@ -284,7 +284,8 @@ def enter_password(a, first, second=None):
 
 def test_full_walkthrough_from_rpmfusion(qapp, setup_env, tmp_path):
     ctl, messages, d = setup_env("setup-fresh")
-    a = open_at(qapp, ctl, "intro")
+    a = open_at(qapp, ctl, "checked")
+    click(qapp, a, "continue", "intro")
     click(qapp, a, "continue", STAGE_KARGS)
     assert load_settings(tmp_path / "settings.json").switched_here
     click(qapp, a, "apply", STAGE_KARGS_REBOOT)
@@ -425,6 +426,92 @@ def test_failed_install_shows_details_and_try_again(qapp, setup_env):
     assert list(a.progress.statuses().values())[-1] == "failed"
 
 
+def test_system_check_stays_until_continue(qapp, setup_env):
+    from PySide6.QtTest import QTest
+
+    ctl, _, _ = setup_env("setup-fresh")
+    a = open_at(qapp, ctl, "checked")
+    QTest.qWait(1500)
+    assert a.page_name == "checked"
+    text = " ".join(w.text() for w in a.page.findChildren(type(a.page.title_label)))
+    assert "Everything looks good" in text and "Secure Boot is turned on" in text
+    assert "GeForce RTX 5080" in text
+    click(qapp, a, "continue", "intro")
+    a.recheck()                                    # not shown twice
+    assert wait_until(qapp, lambda: a.page_name == "intro")
+
+
+def test_system_check_lists_only_what_passed(qapp, setup_env):
+    ctl, _, d = setup_env("setup-fresh")
+    check = json.loads((d / "check.json").read_text())
+    for item in check["checks"]:
+        if item["id"] == "tpm":
+            item["status"] = "warn"
+    (d / "check.json").write_text(json.dumps(check))
+    a = open_at(qapp, ctl, "checked")
+    text = " ".join(w.text() for w in a.page.findChildren(type(a.page.title_label)))
+    assert "TPM" not in text and "Secure Boot" in text
+
+
+def at_install(qapp, setup_env):
+    ctl, messages, d = setup_env("setup-fresh")
+    for name in ("status", "check", "kargs"):
+        (d / f"{name}.json").write_text((d / "after-reboot-2" / f"{name}.json").read_text())
+    ctl.settings.switched_here = True
+    return ctl, messages, d, open_at(qapp, ctl, STAGE_INSTALL)
+
+
+@pytest.mark.parametrize("code,words", [
+    (40, "isn't available right now"), (41, "genuine"), (42, "internet connection")])
+def test_install_that_changed_nothing_uses_plain_words(qapp, setup_env, code, words):
+    ctl, _, d, a = at_install(qapp, setup_env)
+    (d / "update.out").write_text("No match for argument: kernel-7.3.6-300.fc45\n")
+    (d / "update.exit").write_text(f"{code}\n")
+    click(qapp, a, "install")
+    assert wait_until(qapp, lambda: not ctl.busy() and words in a.status_text())
+    assert "No match" not in a.status_text() and "kernel" not in a.status_text()
+    assert not a.details_visible() and "No match" in a.output_text()
+    assert a.page.buttons["install"].text() == "Try again"
+    assert ctl.settings.waiting_for_driver is (code == 40)
+
+
+def test_unavailable_driver_is_looked_for_again(qapp, setup_env, tmp_path):
+    ctl, messages, d, a = at_install(qapp, setup_env)
+    (d / "update.exit").write_text("40\n")
+    click(qapp, a, "install")
+    assert wait_until(qapp, lambda: not ctl.busy() and ctl.settings.waiting_for_driver)
+    assert load_settings(tmp_path / "settings.json").waiting_for_driver   # survives a restart
+    assert autostart_enabled(tmp_path / "autostart" / "nvidia-guardian.desktop")
+    assert ctl._ready_timer.isActive()
+    for answer in ('{"can_install": false}', '{"can_install": null}', "garbage"):
+        (d / "can-install.json").write_text(answer)
+        ctl.look_for_driver()
+        assert messages == [] and ctl.settings.waiting_for_driver
+    (d / "can-install.json").write_text('{"can_install": true}')
+    ctl.look_for_driver()
+    assert len(messages) == 1 and "available now" in messages[0]
+    assert not ctl.settings.waiting_for_driver and not ctl._ready_timer.isActive()
+
+
+def test_update_page_when_nothing_was_changed(qapp, setup_env):
+    ctl, messages, d = setup_env("update-fails")
+    (d / "update.exit").write_text("41\n")
+    assert ctl.open_update_window()
+    ctl.start_update()
+    assert wait_until(qapp, lambda: not ctl.busy() and not ctl.update_window.running)
+    assert "genuine" in ctl.update_window.result_label.text()
+    assert not ctl.update_window.details_visible()
+
+
+def test_update_without_its_kernel_is_never_offered():
+    from nvidia_guardian.models import AvailableInfo
+
+    d = {"update_available": True, "available_driver": "1", "available_kernel": "2"}
+    assert AvailableInfo.from_dict(d).has_update
+    assert AvailableInfo.from_dict({**d, "kernel_available": True}).has_update
+    assert not AvailableInfo.from_dict({**d, "kernel_available": False}).has_update
+
+
 def test_firmware_and_unsupported_pages(qapp, setup_env):
     ctl, _, _ = setup_env("setup-firmware")
     a = open_at(qapp, ctl, STAGE_FIRMWARE)
@@ -502,6 +589,9 @@ def test_no_internal_names_in_assistant(qapp, setup_env, name, after):
     a = open_at(qapp, ctl)
     pages = [a.page_name]
     texts = visible_texts(a)
+    if a.page_name == "checked":
+        click(qapp, a, "continue", "intro")
+        texts += visible_texts(a)
     if a.page_name == "intro":
         click(qapp, a, "continue")
         assert wait_until(qapp, lambda: a.page_name != "intro")

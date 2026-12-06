@@ -258,6 +258,22 @@ class SetupLoader(_MultiLoader):
         return build_setup_facts(results, atomic=self._backend.is_atomic())
 
 
+class DriverReadyLoader(_MultiLoader):
+    """``can-install --json``: could the driver be installed right now?"""
+
+    loaded = Signal(object)  # True, False, or None (couldn't find out)
+
+    def sources(self) -> dict:
+        b = self._backend
+        return {"can-install": (b.read_command("can-install"),
+                                lambda: b.read_fixture("can-install"))}
+
+    def build(self, results):
+        d = load_json_object(results.get("can-install")) or {}
+        value = d.get("can_install")
+        return value if isinstance(value, bool) else None
+
+
 def build_snapshot(status_text: str | None, check_text: str | None, available) -> Snapshot:
     snap = Snapshot(available=available)
     d = load_json_object(status_text)

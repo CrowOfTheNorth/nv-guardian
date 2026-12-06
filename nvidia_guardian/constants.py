@@ -28,6 +28,20 @@ EXIT_ERROR = 1
 EXIT_UPDATE_AVAILABLE = 10
 EXIT_REBOOT_REQUIRED = 20
 EXIT_SETUP_INCOMPLETE = 30
+# "update" stopped before it changed anything:
+EXIT_UNAVAILABLE = 40   # no driver for this Fedora version, or its kernel can't be had
+EXIT_UNVERIFIED = 41    # a signature is missing or wrong, or couldn't be checked
+EXIT_NOT_FETCHED = 42   # something couldn't be downloaded
+NOTHING_CHANGED_TEXT = {
+    EXIT_UNAVAILABLE: "Universal Blue's driver for your Fedora version isn't available right "
+                      f"now, so nothing was changed. {APP_NAME} will check again and let you "
+                      "know.",
+    EXIT_UNVERIFIED: f"{APP_NAME} couldn't confirm that the download is genuine, so it didn't "
+                     "install it. Nothing was changed. Please try again later.",
+    EXIT_NOT_FETCHED: f"{APP_NAME} couldn't get everything it needs, so nothing was changed. "
+                      "Check your internet connection and try again.",
+}
+DRIVER_READY_TEXT = f"The NVIDIA driver is available now. Open {APP_NAME} to install it."
 # The GUI treats 0 and 20 as success (20 = installed, reboot required).
 SUCCESS_EXITS = frozenset({EXIT_OK, EXIT_REBOOT_REQUIRED})
 # pkexec: 126 = authorization dismissed/denied, 127 = could not authenticate.
@@ -39,6 +53,8 @@ SNOOZE_CHOICES_DAYS = (1, 3, 7)
 
 # Background refresh of status/check (the timer does the actual update check).
 REFRESH_INTERVAL_MS = 30 * 60 * 1000
+# After "isn't available right now": how often to look again (no password needed).
+DRIVER_RECHECK_MS = 3 * 60 * 60 * 1000
 
 TOPIC_SNAPSHOT_CHANGED = "snapshot.changed"
 

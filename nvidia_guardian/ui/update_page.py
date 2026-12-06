@@ -47,6 +47,7 @@ from nvidia_guardian.backend import Progress
 from nvidia_guardian.constants import (
     EXIT_REBOOT_REQUIRED,
     HELD_WARNING_DAYS,
+    NOTHING_CHANGED_TEXT,
     PKEXEC_CANCELLED_EXITS,
     RELEASES_API,
     SNOOZE_CHOICES_DAYS,
@@ -287,8 +288,8 @@ class UpdatePage(QObject):
         else:
             self.end_state = END_FAILED
             self._progress_box.finish(False)
-            self.set_details_visible(True)
-        self.result_label.setText(END_TEXT[self.end_state])
+            self.set_details_visible(code not in NOTHING_CHANGED_TEXT)
+        self.result_label.setText(NOTHING_CHANGED_TEXT.get(code) or END_TEXT[self.end_state])
         self.append_output(f"(finished with exit code {code})")  # details only
         self.result_label.setVisible(True)
         if self.end_state == END_REBOOT:

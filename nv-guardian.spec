@@ -7,13 +7,13 @@
 # nvidia_guardian.__version__ is 0.2.0.dev0; RPM spells a pre-release ~dev0.
 %global pyversion 0.2.0.dev0
 # signed-nvidia is its own source repo, built into this package.
-%global sn_version 0.4.1
+%global sn_version 0.4.2
 %global app_id nvidia-guardian
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -77,8 +77,14 @@ Requires:       curl
 Requires:       openssl
 # lspci: which graphics card this is (the app uses it too).
 Requires:       pciutils
-Requires:       podman
+# Downloads the driver image and checks Universal Blue's signature on it
+# (Fedora doesn't package cosign; skopeo verifies the same signatures).
 Requires:       skopeo
+Requires:       tar
+Requires:       gzip
+Requires:       zstd
+# Fedora's release key, to check the kernel packages.
+Requires:       fedora-gpg-keys
 Requires:       sudo
 Requires:       systemd
 %{?systemd_requires}
@@ -191,6 +197,14 @@ fi
 %{_presetdir}/80-signed-nvidia.preset
 
 %changelog
+* Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-3
+- Get the driver's exact kernel from Fedora's updates archive or Koji when the
+  repos no longer have it; only packages signed by Fedora are used.
+- Refuse driver images without Universal Blue's signature.
+- Check everything before changing anything, and hold updates only once the
+  driver is installed.
+- Setup: the system check waits for Continue.
+
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-2
 - One package: signed-nvidia is built in, and dnf protects nv-guardian while
   the Universal Blue driver is installed.
