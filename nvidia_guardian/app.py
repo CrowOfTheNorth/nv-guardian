@@ -27,6 +27,14 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="print the detected GPU and loaded driver as JSON and exit (no GUI)",
     )
+    parser.add_argument(
+        "--fake-backend",
+        metavar="DIR",
+        help="read status.json/check.json/available.json from DIR and replay "
+        "DIR/<action>.out/.exit instead of calling signed-nvidia (nothing on the system changes)",
+    )
+    parser.add_argument("--backend", metavar="PATH", help="path to signed-nvidia")
+    parser.add_argument("--helper", metavar="PATH", help="path to the root helper (run via pkexec)")
     parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     return parser.parse_args(argv)
 
@@ -44,19 +52,25 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(asdict(detect()), indent=2))
         return 0
 
-    return run_gui(sys.argv[:1])
+    return run_gui(sys.argv[:1], args)
 
 
-def run_gui(qt_argv: list[str]) -> int:
+def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     # Qt is imported here so --version/--detect work without a display.
     from PySide6.QtWidgets import QApplication
 
+    from nvidia_guardian.backend import make_backend
     from nvidia_guardian.controller import AppController
-    from nvidia_guardian.ui.notifications import TrayNotificationManager
-    from nvidia_guardian.ui.resources import tray_icon
+    from nvidia_guardian.ui.notifications import NotificationManager
+    from nvidia_guardian.ui.resources import asset_path, tray_icon
     from nvidia_guardian.ui.status_window import StatusWindow
     from nvidia_guardian.ui.tray import TrayIcon
     from nvidia_guardian.ui.update_window import UpdateWindow
+
+    args = args or parse_args([])
+    backend = make_backend(args.fake_backend, args.backend, args.helper)
+    label = "FAKE BACKEND" if backend.fake else ""
+    log.info("backend: %s", backend.describe())
 
     # Let Ctrl+C in a terminal end the Qt event loop.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -66,11 +80,11 @@ def run_gui(qt_argv: list[str]) -> int:
     app.setDesktopFileName(APP_ID)
     app.setWindowIcon(tray_icon())
 
-    status_window = StatusWindow()
-    update_window = UpdateWindow()
-    tray = TrayIcon()
-    notifications = TrayNotificationManager(tray)
-    controller = AppController(tray=tray, notifications=notifications, update_window=update_window)
+    status_window = StatusWindow(label=label)
+    update_window = UpdateWindow(label=label)
+    tray = TrayIcon(label=label)
+    notifications = NotificationManager(icon_name=asset_path("tray-icon.png"))
+    controller = AppController(backend, tray, notifications, update_window, status_window)
 
     def show_main() -> None:
         status_window.show()
@@ -79,11 +93,17 @@ def run_gui(qt_argv: list[str]) -> int:
 
     def on_detected(info) -> None:
         if info is not None:
-            tray.set_tooltip(f"{APP_NAME}\n{info.gpu_model}\nDriver {info.installed_version}")
+            controller.gpu = info.gpu_model
+
+    def quit_app() -> None:
+        if controller.can_quit():
+            controller.stop()
+            app.quit()
 
     tray.open_main_requested.connect(show_main)
-    tray.open_update_requested.connect(lambda: controller.open_update_window())
-    tray.quit_requested.connect(app.quit)
+    tray.quit_requested.connect(quit_app)
+    controller.message.connect(tray.show_message)
+    app.aboutToQuit.connect(controller.stop)
     status_window.detected.connect(on_detected)
 
     controller.start()

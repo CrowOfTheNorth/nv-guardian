@@ -1,8 +1,6 @@
-"""Project constants (adapted from the archived ``shared/constants.py``).
+"""Project constants."""
 
-The D-Bus names were dropped: the rebuild runs as one process and uses a
-pkexec helper for root work instead of a daemon.
-"""
+from pathlib import Path
 
 APP_NAME = "NVIDIA Guardian"
 APP_ID = "nvidia-guardian"
@@ -11,11 +9,32 @@ APP_ID = "nvidia-guardian"
 DRIVER_SOURCE = "ublue-akmods-nvidia-open"
 DRIVER_IMAGE_TEMPLATE = "ghcr.io/ublue-os/akmods-nvidia-open:main-{fedora}"
 
-STATE_IDLE = "IDLE"
-STATE_UPDATE_AVAILABLE = "UPDATE_AVAILABLE"
+# Backend (signed-nvidia) locations.
+AVAILABLE_JSON = Path("/var/lib/signed-nvidia/available.json")
+SIGNED_NVIDIA_PATHS = (Path("/usr/local/sbin/signed-nvidia"), Path("/usr/sbin/signed-nvidia"))
+HELPER_PATH = Path("/usr/libexec/nvidia-guardian/helper")
 
-TOPIC_UPDATE_AVAILABLE = "update.available"
-TOPIC_STATE_CHANGED = "state.changed"
+# signed-nvidia exit codes.
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_UPDATE_AVAILABLE = 10
+EXIT_REBOOT_REQUIRED = 20
+EXIT_SETUP_INCOMPLETE = 30
+# The GUI treats 0 and 20 as success (20 = installed, reboot required).
+SUCCESS_EXITS = frozenset({EXIT_OK, EXIT_REBOOT_REQUIRED})
+# pkexec: 126 = authorization dismissed/denied, 127 = could not authenticate.
+PKEXEC_CANCELLED_EXITS = frozenset({126, 127})
 
-# One size, used everywhere (the archive mixed 800x550 and 900x640).
+# Popups.
+HELD_WARNING_DAYS = 14
+SNOOZE_CHOICES_DAYS = (1, 3, 7)
+
+# Background refresh of status/check (the timer does the actual update check).
+REFRESH_INTERVAL_MS = 30 * 60 * 1000
+
+TOPIC_SNAPSHOT_CHANGED = "snapshot.changed"
+
+# One size, used everywhere.
 UPDATE_WINDOW_SIZE = (900, 640)
+
+RELEASES_API = "https://api.github.com/repos/NVIDIA/open-gpu-kernel-modules/releases/tags/{version}"

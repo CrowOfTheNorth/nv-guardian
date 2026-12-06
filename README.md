@@ -14,19 +14,42 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
 | 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, v0.2.0) |
-| 2. Tray + update popups wired to real data | Not started |
+| 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup wizard | Not started |
 | 4. Settings, restore, logs, packaging | Not started |
 
 What works now:
 
-- Tray icon with **Open NVIDIA Guardian** and **Quit**. The tooltip shows your GPU and loaded driver.
-- The main window shows the detected GPU and loaded driver version. Detection is read-only, needs no root, and runs off the GUI thread.
-- `--detect` prints the same information as JSON.
+- **Tray icon** that shows the real state: up to date (plain icon), update
+  available (yellow ↑), reboot required (purple ↻), needs attention (red !),
+  working (blue …). The tooltip says why.
+- **Tray menu:** Check for updates now · Install driver update… (when there is
+  one) · Open NVIDIA Guardian · Setup / EAC readiness · Settings · Quit.
+- **Update popup** when `/var/lib/signed-nvidia/available.json` reports a new
+  driver: "NVIDIA X is available (kernel Y)" with Update now · Remind me in
+  1 day · Skip this version · Details (1 day / 3 days / 1 week). After 14 days
+  on an old driver it adds the kernel security sentence. Skip and snooze are
+  per (driver, kernel) pair, so a newer driver or kernel pops up again.
+- **Update window:** current vs. available driver and kernel, what will happen,
+  a link to NVIDIA's release notes (fetched in the background; "Release notes
+  unavailable." if that fails), then a progress bar and step list driven only
+  by the helper's `@@PROGRESS` lines, with a collapsible log. The ending
+  comes only from the exit code: 20 → Reboot now / Later, 0 → done, password
+  prompt cancelled → nothing changed, anything else → didn't finish (log opens).
+- **Main window** with GPU, driver, kernel, signer, Secure Boot, key and last
+  check, plus a read-only readiness list (plain words; backend details under
+  "Show details").
+- **Settings:** popup on/off, "Remind me later" default, start at login
+  (`~/.config/autostart/nvidia-guardian.desktop`), forget skipped version.
+  Stored in `~/.config/nvidia-guardian/settings.json` (honours `XDG_CONFIG_HOME`).
+- Nothing blocks the GUI thread: backend calls are `QProcess`, release notes
+  use `QNetworkAccessManager`, GPU detection uses the thread pool.
 
-What it does **not** do yet: check for updates, install anything, or touch
-Secure Boot / MOK. The update window exists and is tested, but nothing opens it
-until Phase 2. Its Update button stays disabled.
+Normal screens never show internal names (check-update, MOK, kargs, polkit,
+exit codes); those go only in the collapsible log. A test enforces this for
+every fixture scenario.
+
+Not yet: the setup wizard (Phase 3), restore and logs (Phase 4).
 
 ## Requirements (Fedora packages, no venv)
 
@@ -54,14 +77,60 @@ From this folder (no `PYTHONPATH` needed):
 The examples use `/usr/bin/python3` on purpose: if a venv is active, a plain
 `python3` may be the venv's interpreter instead of Fedora's.
 
-To run it from anywhere, optionally install it for your user:
+### Try every popup and window safely: `--fake-backend`
 
 ```bash
-/usr/bin/python3 -m pip install --user --no-deps --no-build-isolation -e .
-nvidia-guardian
+/usr/bin/python3 -m nvidia_guardian --fake-backend tests/fixtures/update-available
 ```
 
-Proper packaging (RPM, autostart, polkit helper) is Phase 4.
+The app then reads `status.json`, `check.json` and `available.json` from that
+folder, and "runs" helper actions by replaying `<action>.out` / `<action>.exit`
+(`nvidia_guardian/fake_helper.py`). Nothing on the system changes, and the
+tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
+
+| Scenario | What you see |
+|---|---|
+| `up-to-date` | Plain icon, no popup |
+| `update-available` | Badge + popup; Update now runs 8 steps and ends with Reboot now / Later |
+| `held-20-days` | Same, plus the security sentence |
+| `reboot-pending` | Reboot badge |
+| `offline` | Warning; "Check for updates now" fails politely |
+| `update-fails` | Update stops at step 4, log opens, Update now can retry |
+| `setup-incomplete` | Warning; readiness list shows two ✘ items |
+
+Editing the scenario's `available.json` while the app runs triggers a refresh,
+like the real check timer does. `NG_FAKE_DELAY=1` slows the replay down.
+Settings are real even in fake mode (`~/.config/nvidia-guardian/`).
+
+### Real backend
+
+The app finds `signed-nvidia` via `--backend`, `PATH`, `/usr/local/sbin`,
+`/usr/sbin`, then the sibling checkout `../signed-nvidia/` (with a warning).
+`status --json` and `check --json` run without root; the popup data comes
+from the world-readable `available.json` written by the daily
+`signed-nvidia-check.timer`.
+
+Privileged actions only go through
+`pkexec /usr/libexec/nvidia-guardian/helper <action>`. The helper
+(`helper/nvidia-guardian-helper`) takes exactly one action from a fixed list
+(`check-update`, `update`, `setup`, `mok-cleanup`, `kargs`, `reboot`;
+`self-update` is reserved and refused until Phase 4) and runs one fixed
+`signed-nvidia` command line with a clean environment. It only trusts a
+root-owned, non-writable `signed-nvidia` in `/usr/local/sbin` or `/usr/sbin`.
+
+To use the real helper:
+
+```bash
+cd ../signed-nvidia && sudo make install          # signed-nvidia → /usr/local/sbin, check timer
+cd ../nvidia-guardian-v2 && sudo make install-helper   # helper + polkit policy (auth_admin_keep)
+```
+
+Without `make install-helper`, the app falls back to this checkout's helper
+(it logs a warning, and pkexec asks for the password every time). If
+signed-nvidia isn't installed either, that dev helper runs the sibling checkout
+as root with a warning. That's fine for testing on your own machine, but it
+means a user-writable file runs as root. `sudo make uninstall-helper`
+removes the helper and policy.
 
 ## Tests
 
@@ -77,16 +146,24 @@ so no window appears.
 | Path | Purpose | Origin in the archive |
 |---|---|---|
 | `nvidia_guardian/__main__.py`, `app.py` | Entry point, CLI flags, wiring | replaces `agent/app.py`, `daemon/app.py` (stubs) |
-| `nvidia_guardian/controller.py` | Event → tray → notification → update window | `agent/controller.py` (no fake daemon client) |
+| `nvidia_guardian/controller.py` | Snapshot → tray / popup / windows; runs helper actions; watches `available.json` | `agent/controller.py` (rewritten) |
+| `nvidia_guardian/backend.py` | Finds signed-nvidia and the helper; real vs. fake backend; `@@PROGRESS` parser | new |
+| `nvidia_guardian/snapshot.py` | Tray-state rules, plain-language problem texts, popup text | new |
+| `nvidia_guardian/settings.py` | Settings file, skip/snooze rules, autostart file | new |
+| `nvidia_guardian/fake_helper.py` | Replays fixture output for `--fake-backend` | new (replaces `NG_USE_MOCK*`) |
 | `nvidia_guardian/driver_info.py` | GPU + loaded driver detection (`/sys/module/nvidia/version`, `nvidia-smi`, `lspci`) | `daemon/driver_checker.py` (`get_installed_info`) |
 | `nvidia_guardian/versions.py` | Version compare; `bump_version` keeps zero padding | `shared/versions.py` + `visual_test.py` helper (fixed) |
 | `nvidia_guardian/events.py` | In-process event bus | `shared/event_bus.py` |
-| `nvidia_guardian/models.py`, `state.py`, `constants.py` | Data contracts, state, constants | `shared/models.py`, `daemon/state.py`, `shared/constants.py` |
+| `nvidia_guardian/models.py`, `state.py`, `constants.py` | JSON contracts (`available.json`, `status`, `check`), state, constants | `shared/models.py`, `daemon/state.py`, `shared/constants.py` |
 | `nvidia_guardian/ui/tray.py` | Tray icon + menu | `QtTrayManager` in `dev/visual_test.py` |
-| `nvidia_guardian/ui/notifications.py` | Notification callbacks + tray popups | `agent/notifications.py`, `QtNotificationManager` |
-| `nvidia_guardian/ui/update_window.py` | Update window (notes → progress) | `QtUpdateWindow` (fake steps, `.run` download and scraping removed) |
+| `nvidia_guardian/ui/resources.py` | Assets + per-state badge icons | new |
+| `nvidia_guardian/ui/notifications.py` | Update popup (`notify-send` actions, dialog fallback) | `agent/notifications.py`, `QtNotificationManager` |
+| `nvidia_guardian/ui/update_window.py` | Update window, async release notes | `QtUpdateWindow` (fake steps, `.run` download and scraping removed) |
+| `nvidia_guardian/ui/processes.py` | `QProcess` runners (helper actions, status/check) | new |
 | `nvidia_guardian/ui/status_window.py` | Main window | replaces the `VisualTestWindow` debug panel |
+| `nvidia_guardian/ui/dialogs.py` | Settings and readiness dialogs | new |
 | `nvidia_guardian/assets/tray-icon.png` | Tray icon | `assets/tray-icon.png` |
+| `helper/` | Root helper + polkit policy (`make install-helper`) | rewrite of the skeleton policy |
 | `tests/` | pytest suite | new |
 
 Not carried over (see the reuse table in the plan): `upstream_resolver.py`,
@@ -98,3 +175,21 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 - The update window has one size everywhere, **900×640** (`UPDATE_WINDOW_SIZE`). The archive mixed 800×550 and 900×640.
 - The archive's "Check for Update" menu item was dropped: it never checked anything. Phase 2 adds a real one.
 - The `NG_USE_MOCK*` environment variables were dropped. Phase 2's `--fake-backend` fixtures replace them.
+
+## Decisions made in Phase 2
+
+- The popup is a real Plasma notification with buttons (`notify-send --action`,
+  run in a `QProcess`). Notifications only have flat buttons, so "Remind me" in
+  the popup uses the default snooze from Settings; **Details** opens a dialog
+  with the 1 day / 3 days / 1 week choice. Without `notify-send`, the dialog is
+  shown directly.
+- An update is the (driver, kernel) pair: skipping 625.12.04 on kernel 7.4.2
+  doesn't hide 625.12.04 on a newer kernel (that one carries kernel security fixes).
+- A dismissed popup (closed without a choice) doesn't come back in the same
+  session; "Check for updates now" shows it again. Snooze and skip are saved.
+- Tray priority: working > reboot required > setup problems > update > failed check > up to date.
+  A skipped update shows the plain icon; the menu still offers "Install driver update…".
+- Release notes: NVIDIA's GitHub release for each driver contains only a link to
+  its driver details page, so the window shows that link. No text is scraped.
+- `signed-nvidia`'s `@@PROGRESS` texts were changed to plain words, because they appear in the step list.
+- Quit is refused while a driver operation is running.

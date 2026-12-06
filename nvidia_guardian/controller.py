@@ -1,98 +1,387 @@
-"""Coordinates tray, notifications and update window.
+"""Glue between the backend and the UI.
 
-Adapted from the archived ``agent/controller.py``. The ``DaemonClient`` (an
-in-process shim around a stub daemon) was removed. Nothing publishes
-``UpdateAvailableEvent`` yet; Phase 2 adds the ``available.json`` watcher
-that does.
+Flow:
+    available.json changes (QFileSystemWatcher) / timer / after an action
+      → SnapshotLoader (status --json, check --json, available.json)
+      → tray state + main window + maybe the update popup
+    popup / tray menu / update window
+      → ActionRunner (pkexec helper <action>) → refresh
+
+One helper action runs at a time. The popup is shown once per update per
+session unless the user snoozes it (then it returns after the snooze) or
+runs "Check for updates now" (shows it again, still honouring skip/snooze).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Protocol
+from collections.abc import Callable
+from pathlib import Path
+
+from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
 
 from nvidia_guardian.constants import (
-    STATE_IDLE,
-    STATE_UPDATE_AVAILABLE,
-    TOPIC_STATE_CHANGED,
-    TOPIC_UPDATE_AVAILABLE,
+    APP_NAME,
+    EXIT_UPDATE_AVAILABLE,
+    PKEXEC_CANCELLED_EXITS,
+    REFRESH_INTERVAL_MS,
+    SUCCESS_EXITS,
+    TOPIC_SNAPSHOT_CHANGED,
 )
 from nvidia_guardian.events import LocalEventBus, event_bus
-from nvidia_guardian.models import StateChangedEvent, UpdateAvailableEvent
+from nvidia_guardian.settings import (
+    Settings,
+    autostart_enabled,
+    load_settings,
+    save_settings,
+    set_autostart,
+)
+from nvidia_guardian.snapshot import (
+    CHECK_FAILED,
+    Snapshot,
+    TrayState,
+    derive_tray_state,
+    friendly_time,
+    popup_text,
+    update_headline,
+)
 from nvidia_guardian.state import StateStore
+from nvidia_guardian.ui.notifications import (
+    ACTION_LATER,
+    ACTION_SKIP,
+    ACTION_UPDATE,
+    UpdatePromptResult,
+)
+from nvidia_guardian.ui.processes import ActionRunner, SnapshotLoader
 
 log = logging.getLogger(__name__)
 
-
-class Tray(Protocol):
-    def show_idle(self) -> None: ...
-    def show_update_available(self) -> None: ...
+CHECK_OK_EXITS = frozenset({0, EXIT_UPDATE_AVAILABLE})
 
 
-class Notifications(Protocol):
-    def show_update_available(self, current, latest, on_update_now, on_later) -> None: ...
+class AppController(QObject):
+    message = Signal(str, str)  # title, body: short feedback, shown by the tray
+    snapshot_changed = Signal(object)
 
-
-class UpdateWindowLike(Protocol):
-    def open(self, gpu_model: str, installed_version: str, latest_version: str) -> None: ...
-
-
-class AppController:
     def __init__(
         self,
-        tray: Tray,
-        notifications: Notifications,
-        update_window: UpdateWindowLike,
+        backend,
+        tray,
+        notifications,
+        update_window,
+        status_window=None,
+        *,
+        settings: Settings | None = None,
+        settings_file: Path | None = None,
+        autostart_file: Path | None = None,
         bus: LocalEventBus = event_bus,
         state: StateStore | None = None,
+        loader: SnapshotLoader | None = None,
+        runner: ActionRunner | None = None,
+        readiness_factory: Callable | None = None,
+        settings_factory: Callable | None = None,
+        parent: QObject | None = None,
     ) -> None:
-        self._tray = tray
-        self._notifications = notifications
-        self._update_window = update_window
+        super().__init__(parent)
+        self.backend = backend
+        self.tray = tray
+        self.notifications = notifications
+        self.update_window = update_window
+        self.status_window = status_window
+        self._settings_file = settings_file
+        self._autostart_file = autostart_file
+        self.settings = settings if settings is not None else load_settings(settings_file)
         self._bus = bus
         self.state = state or StateStore()
-        self.pending_update: UpdateAvailableEvent | None = None
+        self.loader = loader or SnapshotLoader(backend, self)
+        self.runner = runner or ActionRunner(self)
+        self._readiness_factory = readiness_factory
+        self._settings_factory = settings_factory
+        self.snapshot: Snapshot | None = None
+        self.gpu = ""
+        self._prompted: set[tuple[str, str]] = set()
+        self._prompt_key: tuple[str, str] | None = None
+        # "" / "running" (check-update started) / "done" (next snapshot reports it)
+        self._manual_check = ""
+        self._readiness = None
+        self._watcher: QFileSystemWatcher | None = None
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.setInterval(500)
+        self._debounce.timeout.connect(self.refresh)
+        self._timer = QTimer(self)
+        self._timer.setInterval(REFRESH_INTERVAL_MS)
+        self._timer.timeout.connect(self.refresh)
+        self._started = False
+
+    # ---- lifecycle ------------------------------------------------------------
 
     def start(self) -> None:
-        self._bus.subscribe(TOPIC_UPDATE_AVAILABLE, self.on_update_available)
-        self._bus.subscribe(TOPIC_STATE_CHANGED, self.on_state_changed)
-        self._tray.show_idle()
-        log.info("controller started")
+        if self._started:
+            return
+        self._started = True
+        self.loader.loaded.connect(self.on_snapshot)
+        self.runner.output.connect(self._on_output)
+        self.runner.progress.connect(self._on_progress)
+        self.runner.finished.connect(self._on_action_finished)
+        self.tray.check_requested.connect(self.check_now)
+        self.tray.open_update_requested.connect(self.open_update_window)
+        self.tray.readiness_requested.connect(self.open_readiness)
+        self.tray.settings_requested.connect(self.open_settings)
+        self.update_window.update_requested.connect(self.start_update)
+        self.update_window.reboot_requested.connect(self.reboot)
+        if self.status_window is not None:
+            self.status_window.check_requested.connect(self.check_now)
+            self.status_window.refresh_requested.connect(self.refresh)
+            self.status_window.readiness_requested.connect(self.open_readiness)
+        self._watch()
+        self._timer.start()
+        self.refresh()
 
     def stop(self) -> None:
-        self._bus.unsubscribe(TOPIC_UPDATE_AVAILABLE, self.on_update_available)
-        self._bus.unsubscribe(TOPIC_STATE_CHANGED, self.on_state_changed)
+        self._timer.stop()
+        self._debounce.stop()
+        self.notifications.close()
+        self._unwatch()
 
-    def on_update_available(self, event: UpdateAvailableEvent) -> None:
-        """Show the tray state and a notification for a newer driver."""
-        self.pending_update = event
-        self.state.set_state(STATE_UPDATE_AVAILABLE, f"{event.latest_version} available")
-        self._tray.show_update_available()
-        self._notifications.show_update_available(
-            current=event.installed_version,
-            latest=event.latest_version,
-            on_update_now=lambda: self.open_update_window(event),
-            on_later=self.dismiss_update,
-        )
+    def busy(self) -> bool:
+        return self.runner.is_running()
 
-    def open_update_window(self, event: UpdateAvailableEvent | None = None) -> bool:
-        """Open the update window for ``event`` (default: the pending update)."""
-        event = event or self.pending_update
-        if event is None:
+    def can_quit(self) -> bool:
+        if self.busy():
+            self.message.emit(APP_NAME, "Please wait: a driver operation is still running.")
             return False
-        self._update_window.open(
-            gpu_model=event.gpu_model,
-            installed_version=event.installed_version,
-            latest_version=event.latest_version,
-        )
         return True
 
-    def dismiss_update(self) -> None:
-        """'Later': back to idle. Snooze/skip persistence arrives in Phase 2."""
-        self.pending_update = None
-        self.state.set_state(STATE_IDLE, "Update dismissed")
-        self._tray.show_idle()
+    # ---- watching available.json ------------------------------------------------
 
-    def on_state_changed(self, event: StateChangedEvent) -> None:
-        self.state.set_state(event.state, event.message, event.progress_percent)
-        log.info("state changed: %s", event)
+    def _watch(self) -> None:
+        path = Path(self.backend.available_path)
+        self._watcher = QFileSystemWatcher(self)
+        if path.parent.is_dir():
+            self._watcher.addPath(str(path.parent))  # sees atomic replace (rename)
+        if path.is_file():
+            self._watcher.addPath(str(path))
+        self._watcher.directoryChanged.connect(self._on_fs_change)
+        self._watcher.fileChanged.connect(self._on_fs_change)
+
+    def _unwatch(self) -> None:
+        # Destroy the watcher now, not whenever Python's GC gets to it: letting
+        # it die late (after the controller) corrupted the heap under PySide.
+        watcher, self._watcher = self._watcher, None
+        if watcher is None:
+            return
+        watcher.directoryChanged.disconnect(self._on_fs_change)
+        watcher.fileChanged.disconnect(self._on_fs_change)
+        paths = watcher.files() + watcher.directories()
+        if paths:
+            watcher.removePaths(paths)
+        watcher.setParent(None)  # Python owns it now; dropping the last reference deletes it
+
+    def _on_fs_change(self, _path: str) -> None:
+        path = str(self.backend.available_path)
+        if self._watcher is not None and Path(path).is_file() and path not in self._watcher.files():
+            self._watcher.addPath(path)
+        self._debounce.start()
+
+    # ---- snapshot -> UI -----------------------------------------------------------
+
+    def refresh(self) -> None:
+        self.loader.load()
+
+    def on_snapshot(self, snap: Snapshot) -> None:
+        self.snapshot = snap
+        self.update_tray()
+        self._bus.publish(TOPIC_SNAPSHOT_CHANGED, snap)
+        self.snapshot_changed.emit(snap)
+        if self._readiness is not None and self._readiness.isVisible():
+            self._readiness.show_check(snap.check)
+        manual = self._manual_check == "done"
+        if manual:
+            self._manual_check = ""
+        self.maybe_prompt(manual=manual)
+
+    def _update_key(self):
+        av = self.snapshot.available if self.snapshot else None
+        return av.update_key if av is not None else None
+
+    def current_tray_state(self) -> TrayState:
+        snap = self.snapshot or Snapshot()
+        return derive_tray_state(snap, busy=self.busy(),
+                                 skipped=self.settings.is_skipped(self._update_key()))
+
+    def update_tray(self) -> None:
+        state = self.current_tray_state()
+        self.tray.set_state(state, update_ready=self._update_key() is not None)
+        self.state.set(state, self.snapshot)
+        if self.status_window is not None:
+            self.status_window.set_busy(self.busy())
+            if self.snapshot is not None:
+                self.status_window.show_snapshot(self.snapshot, state)
+
+    def maybe_prompt(self, manual: bool = False) -> bool:
+        key = self._update_key()
+        if key is None:
+            if manual:
+                self.message.emit(APP_NAME, "No driver update is available. "
+                                  + self._last_check_note())
+            return False
+        if manual:
+            self._prompted.discard(key)
+            if not self.settings.should_prompt(key):
+                why = "skipped" if self.settings.is_skipped(key) else "snoozed"
+                if not self.settings.notifications_enabled:
+                    why = "notifications are off"
+                self.message.emit(APP_NAME, f"{update_headline(self.snapshot.available)} "
+                                  f"({why}; use “Install driver update…” in the tray menu.)")
+                return False
+        if (key in self._prompted or not self.settings.should_prompt(key)
+                or self.busy() or self.update_window.is_visible()):
+            return False
+        self._prompted.add(key)
+        self._prompt_key = key
+        self.notifications.show_update_available(
+            popup_text(self.snapshot.available), self.settings.default_snooze_days,
+            self.on_prompt_result)
+        return True
+
+    def _last_check_note(self) -> str:
+        av = self.snapshot.available if self.snapshot else None
+        if av is None:
+            return ""
+        if av.error:
+            return CHECK_FAILED
+        return f"Last checked {friendly_time(av.checked_at)}." if av.checked_at else ""
+
+    def on_prompt_result(self, result: UpdatePromptResult) -> None:
+        key, self._prompt_key = self._prompt_key, None
+        log.info("popup choice: %s", result)
+        if key is None:
+            return
+        if result.action == ACTION_UPDATE:
+            self.open_update_window()
+        elif result.action == ACTION_LATER:
+            self.settings.snooze(key, result.snooze_days or self.settings.default_snooze_days)
+            self._prompted.discard(key)  # may prompt again once the snooze ends
+            self._save()
+        elif result.action == ACTION_SKIP:
+            self.settings.skip(key)
+            self._save()
+            self.update_tray()
+
+    def _save(self) -> None:
+        try:
+            save_settings(self.settings, self._settings_file)
+        except OSError as exc:
+            log.error("could not save settings: %s", exc)
+            self.message.emit(APP_NAME, f"Could not save settings: {exc}")
+
+    # ---- windows ------------------------------------------------------------------
+
+    def open_update_window(self) -> bool:
+        if self.update_window.running:
+            self.update_window.window.show()
+            self.update_window.window.raise_()
+            return True
+        av = self.snapshot.available if self.snapshot else None
+        if av is None or not av.has_update:
+            self.message.emit(APP_NAME, "No driver update is available.")
+            return False
+        self.notifications.close()
+        self.update_window.open(av, self.snapshot.status, self.gpu)
+        return True
+
+    def open_readiness(self) -> None:
+        if self._readiness_factory is None:
+            from nvidia_guardian.ui.dialogs import ReadinessDialog
+            self._readiness_factory = ReadinessDialog
+        if self._readiness is None:
+            self._readiness = self._readiness_factory()
+        self._readiness.show_check(self.snapshot.check if self.snapshot else None)
+        self._readiness.show()
+        self._readiness.raise_()
+        self.refresh()
+
+    def open_settings(self) -> None:
+        if self._settings_factory is None:
+            from nvidia_guardian.ui.dialogs import SettingsDialog
+            self._settings_factory = SettingsDialog
+        dialog = self._settings_factory(self.settings, autostart_enabled(self._autostart_file))
+        if dialog.exec():
+            self.apply_settings_dialog(dialog)
+
+    def apply_settings_dialog(self, dialog) -> None:
+        autostart = dialog.apply_to(self.settings)
+        self._save()
+        try:
+            set_autostart(autostart, self._autostart_file)
+        except OSError as exc:
+            self.message.emit(APP_NAME, f"Could not change autostart: {exc}")
+        self.update_tray()
+
+    # ---- helper actions -----------------------------------------------------------
+
+    def _run(self, action: str, stdin: bytes | None = None) -> bool:
+        if self.busy():
+            self.message.emit(APP_NAME, "Another driver operation is still running.")
+            return False
+        try:
+            cmd = self.backend.action_command(action)
+        except ValueError:
+            log.error("refusing unknown helper action %r", action)
+            return False
+        self.runner.run(action, cmd, stdin)
+        self.update_tray()
+        return True
+
+    def check_now(self) -> bool:
+        if not self._run("check-update"):
+            return False
+        self._manual_check = "running"
+        return True
+
+    def start_update(self) -> bool:
+        if self.busy():
+            return False
+        self.notifications.close()
+        self.update_window.begin_update()
+        return self._run("update")
+
+    def reboot(self) -> bool:
+        return self._run("reboot")
+
+    def _on_output(self, line: str) -> None:
+        if self.update_window.running:
+            self.update_window.append_output(line)
+        else:
+            log.info("helper: %s", line)
+
+    def _on_progress(self, p) -> None:
+        if self.update_window.running:
+            self.update_window.on_progress(p)
+
+    def _on_action_finished(self, action: str, code: int) -> None:
+        cancelled = code in PKEXEC_CANCELLED_EXITS
+        if action == "update":
+            self.update_window.finish(code)
+            if not self.update_window.is_visible():
+                if code in SUCCESS_EXITS:
+                    self.message.emit("NVIDIA driver updated",
+                                      "Reboot to use the new driver." if code == 20 else "Done.")
+                elif not cancelled:
+                    self.message.emit("NVIDIA driver update didn't finish",
+                                      "Open the update window for details.")
+        elif action == "check-update":
+            self._manual_check = "done"
+            if cancelled:
+                self._manual_check = ""
+                self.message.emit(APP_NAME, "Update check cancelled.")
+            elif code not in CHECK_OK_EXITS:
+                self._manual_check = ""
+                log.warning("check-update exited %s", code)
+                self.message.emit(APP_NAME, CHECK_FAILED)
+        elif action == "reboot" and not cancelled and code != 0:
+            log.warning("reboot exited %s", code)
+            self.message.emit(APP_NAME, "Couldn't restart the computer. Please restart it yourself.")
+        self.update_tray()
+        self.refresh()

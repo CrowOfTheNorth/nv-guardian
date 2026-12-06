@@ -1,0 +1,217 @@
+"""Asynchronous backend calls (QProcess). Nothing here blocks the GUI thread.
+
+- ``ActionRunner`` runs one helper action (``pkexec helper update`` …),
+  streams its output line by line, turns ``@@PROGRESS`` lines into
+  ``progress`` signals, and reports the real exit code.
+- ``SnapshotLoader`` runs ``status --json`` and ``check --json`` in parallel,
+  reads ``available.json``, and emits one ``Snapshot``.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
+
+from nvidia_guardian.backend import Command, parse_progress
+from nvidia_guardian.models import CheckResult, StatusInfo, load_json_object, read_available
+from nvidia_guardian.snapshot import Snapshot
+
+log = logging.getLogger(__name__)
+
+# Exit code reported when the process could not be started or crashed.
+EXIT_NOT_STARTED = -1
+READ_TIMEOUT_MS = 60_000
+
+
+def _make_process(parent: QObject, cmd: Command) -> QProcess:
+    proc = QProcess(parent)
+    proc.setProgram(cmd.program)
+    proc.setArguments(list(cmd.args))
+    if cmd.env:
+        env = QProcessEnvironment.systemEnvironment()
+        for k, v in cmd.env.items():
+            env.insert(k, v)
+        proc.setProcessEnvironment(env)
+    return proc
+
+
+class ActionRunner(QObject):
+    started = Signal(str)            # action
+    output = Signal(str)             # one line (stdout or stderr), progress lines excluded
+    progress = Signal(object)        # backend.Progress
+    finished = Signal(str, int)      # action, exit code (EXIT_NOT_STARTED if it never ran)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._proc: QProcess | None = None
+        self._action = ""
+        self._buffers = {"out": b"", "err": b""}
+        self._stdin: bytes | None = None
+        self._last_proc: QProcess | None = None
+
+    def is_running(self) -> bool:
+        return self._proc is not None
+
+    def run(self, action: str, cmd: Command | None, stdin: bytes | None = None) -> bool:
+        """Start ``cmd``. False if something is already running or there's no command."""
+        if self._proc is not None:
+            return False
+        self._action = action
+        if cmd is None:
+            self.output.emit("The backend or helper was not found, so this can't run.")
+            self.finished.emit(action, EXIT_NOT_STARTED)
+            return True
+        self._buffers = {"out": b"", "err": b""}
+        self._stdin = stdin
+        proc = _make_process(self, cmd)
+        proc.readyReadStandardOutput.connect(lambda: self._read("out"))
+        proc.readyReadStandardError.connect(lambda: self._read("err"))
+        proc.finished.connect(self._on_finished)
+        proc.errorOccurred.connect(self._on_error)
+        proc.started.connect(self._on_started)
+        self._proc = proc
+        log.info("running %s: %s %s", action, cmd.program, " ".join(cmd.args))
+        self.started.emit(action)
+        proc.start()
+        return True
+
+    def _on_started(self) -> None:
+        if self._proc is None:
+            return
+        if self._stdin is not None:
+            self._proc.write(self._stdin)
+        self._proc.closeWriteChannel()
+        self._stdin = None
+
+    def _read(self, which: str) -> None:
+        if self._proc is None:
+            return
+        data = (self._proc.readAllStandardOutput() if which == "out"
+                else self._proc.readAllStandardError()).data()
+        buf = self._buffers[which] + data
+        *lines, rest = buf.split(b"\n")
+        self._buffers[which] = rest
+        for raw in lines:
+            self._line(raw)
+
+    def _line(self, raw: bytes) -> None:
+        line = raw.decode("utf-8", "replace").rstrip("\r")
+        prog = parse_progress(line)
+        if prog is not None:
+            self.progress.emit(prog)
+            self.output.emit(f"[{prog.step}/{prog.total}] {prog.message}")
+        elif line:
+            self.output.emit(line)
+
+    def _flush(self) -> None:
+        for which in ("out", "err"):
+            if self._proc is not None:
+                self._read(which)
+            if self._buffers[which]:
+                self._line(self._buffers[which])
+                self._buffers[which] = b""
+
+    def _on_finished(self, code: int, status: QProcess.ExitStatus) -> None:
+        self._flush()
+        if status != QProcess.ExitStatus.NormalExit:
+            self.output.emit("The process crashed.")
+            code = EXIT_NOT_STARTED
+        self._done(code)
+
+    def _on_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self.output.emit(f"Could not start {self._proc.program() if self._proc else 'process'}.")
+            self._done(EXIT_NOT_STARTED)
+
+    def _done(self, code: int) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        # Keep the finished QProcess (a child of this runner) until the next run
+        # instead of deleting it later: PySide can crash if the runner is destroyed
+        # while that deferred delete is still pending.
+        if self._last_proc is not None:
+            self._last_proc.setParent(None)
+        self._last_proc = proc
+        log.info("%s finished with exit code %s", self._action, code)
+        self.finished.emit(self._action, code)
+
+
+class SnapshotLoader(QObject):
+    loaded = Signal(object)  # Snapshot
+
+    def __init__(self, backend, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._backend = backend
+        self._pending: dict[str, QProcess] = {}
+        self._results: dict[str, str | None] = {}
+        self._again = False
+        self._finished: list[QProcess] = []  # released at the next load (see ActionRunner._done)
+
+    def is_loading(self) -> bool:
+        return bool(self._pending)
+
+    def load(self) -> None:
+        if self._pending:
+            self._again = True  # coalesce: reload once the current load is done
+            return
+        self._results = {}
+        for old in self._finished:
+            old.setParent(None)
+        self._finished = []
+        for name in ("status", "check"):
+            cmd = self._backend.read_command(name)
+            if cmd is None:
+                self._results[name] = self._backend.read_fixture(name)
+                continue
+            proc = _make_process(self, cmd)
+            proc.finished.connect(lambda *_a, n=name: self._on_done(n))
+            proc.errorOccurred.connect(lambda e, n=name: self._on_error(n, e))
+            self._pending[name] = proc
+            proc.start()
+        if not self._pending:
+            self._emit()
+
+    def _on_error(self, name: str, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._finish(name, None)
+
+    def _on_done(self, name: str) -> None:
+        proc = self._pending.get(name)
+        if proc is None:
+            return
+        out = proc.readAllStandardOutput().data().decode("utf-8", "replace")
+        self._finish(name, out)
+
+    def _finish(self, name: str, out: str | None) -> None:
+        proc = self._pending.pop(name, None)
+        if proc is None:
+            return
+        self._finished.append(proc)
+        self._results[name] = out
+        if not self._pending:
+            self._emit()
+
+    def _emit(self) -> None:
+        snap = build_snapshot(self._results.get("status"), self._results.get("check"),
+                              read_available(self._backend.available_path))
+        self.loaded.emit(snap)
+        if self._again:
+            self._again = False
+            self.load()
+
+
+def build_snapshot(status_text: str | None, check_text: str | None, available) -> Snapshot:
+    snap = Snapshot(available=available)
+    d = load_json_object(status_text)
+    if d is not None:
+        snap.status = StatusInfo.from_dict(d)
+    else:
+        snap.errors.append("status --json gave no valid JSON")
+    d = load_json_object(check_text)
+    if d is not None:
+        snap.check = CheckResult.from_dict(d)
+    else:
+        snap.errors.append("check --json gave no valid JSON")
+    return snap

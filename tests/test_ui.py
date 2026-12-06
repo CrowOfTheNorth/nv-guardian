@@ -1,88 +1,232 @@
-"""Qt widgets, run offscreen."""
+"""Qt widgets on their own, run offscreen."""
+
+import json
 
 import pytest
+from PySide6.QtWidgets import QSystemTrayIcon
 
+from nvidia_guardian.backend import Progress
 from nvidia_guardian.constants import UPDATE_WINDOW_SIZE
-from nvidia_guardian.models import DriverVersionInfo
+from nvidia_guardian.models import AvailableInfo, DriverVersionInfo, StatusInfo
+from nvidia_guardian.snapshot import TRAY_STATES, TrayState
+
+AV = AvailableInfo(update_available=True, current_driver="620.85.02", current_kernel="7.3.6",
+                   available_driver="625.12.04", available_kernel="7.4.2", held_days=0)
+
+
+class NoFetch:
+    def __init__(self):
+        from PySide6.QtCore import QObject, Signal
+
+        class F(QObject):
+            finished = Signal(str, object)
+
+            def fetch(self, version):
+                self.version = version
+
+        self.obj = F()
 
 
 @pytest.fixture
 def update_window(qapp):
     from nvidia_guardian.ui.update_window import UpdateWindow
 
-    window = UpdateWindow()
-    window.open("NVIDIA GeForce RTX 5080", "620.85.02", "620.85.03")
+    window = UpdateWindow(fetcher=NoFetch().obj)
+    window.open(AV, StatusInfo(loaded_driver="620.85.02", running_kernel="7.3.6"), "RTX 5080")
     yield window
     window.window.close()
 
 
 def test_update_window_header_and_size(update_window):
-    assert "RTX 5080" in update_window.header_details.text()
-    assert update_window.header_versions.text() == "Current: 620.85.02\nAvailable: 620.85.03"
+    text = update_window.header_versions.text()
+    assert "Current:   NVIDIA 620.85.02, kernel 7.3.6" in text
+    assert "Available: NVIDIA 625.12.04, kernel 7.4.2" in text
+    assert "reboot will be needed" in update_window.what_label.text()
+    assert update_window.held_label.isHidden()
     size = update_window.window.size()
     assert (size.width(), size.height()) == UPDATE_WINDOW_SIZE
 
 
 def test_update_window_has_no_fake_content(update_window):
-    assert update_window.notes_view.toPlainText() == "Release notes unavailable."
-    assert update_window.step_statuses() == {}
-    assert update_window.progress_value() == 0
+    from nvidia_guardian.ui.update_window import NOTES_LOADING
+
+    assert update_window.notes_text() == NOTES_LOADING
+    assert update_window.step_statuses() == {} and update_window.progress_value() == 0
+    assert update_window.end_state is None
 
 
-def test_update_button_disabled_and_does_nothing(update_window):
+def test_release_notes_failure_and_success(update_window):
+    from nvidia_guardian.ui.update_window import NOTES_UNAVAILABLE
+
+    update_window._fetcher.finished.emit("625.12.04", None)
+    assert update_window.notes_text() == NOTES_UNAVAILABLE
+    update_window._fetcher.finished.emit("999.0", ("https://x", "y"))  # stale reply ignored
+    assert update_window.notes_text() == NOTES_UNAVAILABLE
+    update_window._fetcher.finished.emit("625.12.04", ("https://www.nvidia.com/a/", "NVIDIA notes"))
+    assert 'href="https://www.nvidia.com/a/"' in update_window.notes_text()
+
+
+def test_parse_release_notes():
+    from nvidia_guardian.ui.update_window import parse_release_notes
+
+    body = {"body": "https://www.nvidia.com/en-us/drivers/details/289118/",
+            "html_url": "https://github.com/NVIDIA/open-gpu-kernel-modules/releases/tag/620.85.02"}
+    assert parse_release_notes(json.dumps(body).encode())[0] == body["body"]
+    body["body"] = "<script>evil</script> https://www.nvidia.com/x"
+    assert parse_release_notes(json.dumps(body).encode())[0] == body["html_url"]
+    assert parse_release_notes(b'{"message": "Not Found"}') is None
+    assert parse_release_notes(b"garbage") is None
+    assert parse_release_notes(None) is None
+
+
+def test_held_warning_in_window(qapp):
+    from nvidia_guardian.ui.update_window import UpdateWindow
+
+    w = UpdateWindow(fetcher=NoFetch().obj)
+    w.open(AvailableInfo(update_available=True, available_driver="625", available_kernel="7.4",
+                         held_days=20), None)
+    assert not w.held_label.isHidden() and "security updates" in w.held_label.text()
+    w.window.close()
+
+
+def test_progress_steps_from_real_lines(update_window):
+    from nvidia_guardian.ui.update_window import END_DONE, STEP_COMPLETED, STEP_IN_PROGRESS
+
+    update_window.begin_update()
+    assert not update_window.update_button.isEnabled() and not update_window.close_button.isEnabled()
+    update_window.on_progress(Progress(1, 4, "one"))
+    update_window.on_progress(Progress(2, 4, "two"))
+    assert update_window.step_statuses() == {"one": STEP_COMPLETED, "two": STEP_IN_PROGRESS}
+    assert update_window.progress_value() == 25
+    update_window.finish(0)
+    assert update_window.end_state == END_DONE
+    assert update_window.step_statuses() == {"one": STEP_COMPLETED, "two": STEP_COMPLETED}
+    assert update_window.progress_value() == 100
+    assert update_window.update_button.isHidden() and update_window.reboot_button.isHidden()
+    assert "no reboot is needed" in update_window.result_label.text()
+
+
+def test_update_button_emits_once(update_window):
     fired = []
-    update_window.update_requested.connect(fired.append)
-    update_window._show_progress_page()
-    assert update_window.update_button.isEnabled() is False
+    update_window.update_requested.connect(lambda: fired.append(1))
     update_window.update_button.click()
-    assert fired == []
+    update_window.update_button.click()  # disabled after the first click
+    assert fired == [1]
 
 
-def test_update_button_emits_when_enabled(update_window):
-    fired = []
-    update_window.update_requested.connect(fired.append)
-    update_window.set_update_enabled(True)
-    update_window._show_progress_page()
-    update_window.update_button.click()
-    assert fired == ["620.85.03"]
+def test_details_toggle(update_window):
+    update_window.begin_update()
+    assert not update_window.details_visible()
+    update_window.details_button.click()
+    assert update_window.details_visible() and update_window.details_button.text() == "Hide details"
 
 
-def test_steps_and_progress_are_set_from_outside(update_window):
-    from nvidia_guardian.ui.update_window import STEP_COMPLETED, STEP_IN_PROGRESS, STEP_PENDING
-
-    update_window.set_steps(["Pull image", "Install kmod"])
-    update_window.set_step_status("Pull image", STEP_COMPLETED)
-    update_window.set_step_status("Install kmod", STEP_IN_PROGRESS)
-    update_window.set_progress(1, 2)
-    assert update_window.step_statuses() == {"Pull image": STEP_COMPLETED, "Install kmod": STEP_IN_PROGRESS}
-    assert update_window.progress_value() == 50
-    with pytest.raises(ValueError):
-        update_window.set_step_status("Nope", STEP_PENDING)
-
-
-def test_tray_menu_and_pending_state(qapp):
+def test_tray_menu_and_states(qapp):
     from nvidia_guardian.ui.tray import TrayIcon
 
     tray = TrayIcon()
-    assert tray.menu_texts() == ["Open NVIDIA Guardian", "Quit"]
+    assert tray.menu_texts() == ["Check for updates now", "Open NVIDIA Guardian",
+                                 "Setup / EAC readiness", "Settings", "Quit"]
+    keys = set()
+    for kind in TRAY_STATES:
+        tray.set_state(TrayState(kind, f"title {kind}", ["d"]))
+        assert not tray._tray.icon().isNull()
+        keys.add(tray.icon_cache_key())
+        assert f"title {kind}" in tray.tooltip()
+    assert len(keys) == len(TRAY_STATES)  # every state looks different
+
+
+def test_tray_click_opens_update_or_main(qapp):
+    from nvidia_guardian.ui.tray import TrayIcon
+
+    tray = TrayIcon(label="FAKE BACKEND")
     opened = []
     tray.open_update_requested.connect(lambda: opened.append("update"))
     tray.open_main_requested.connect(lambda: opened.append("main"))
-
-    tray._on_message_clicked()               # no pending update: ignored
-    tray.show_update_available()
-    tray._on_message_clicked()
-    from PySide6.QtWidgets import QSystemTrayIcon
     tray._on_activated(QSystemTrayIcon.ActivationReason.Trigger)
-    tray.show_idle()
+    tray.set_state(TrayState("update", "x"), update_ready=True)
     tray._on_activated(QSystemTrayIcon.ActivationReason.Trigger)
-    assert opened == ["update", "update", "main"]
+    tray._on_activated(QSystemTrayIcon.ActivationReason.Context)
+    assert opened == ["main", "update"]
+    assert "FAKE BACKEND" in tray.tooltip()
 
 
-def test_tray_icon_asset_loads(qapp):
-    from nvidia_guardian.ui.resources import tray_icon
+def test_busy_disables_menu_actions(qapp):
+    from nvidia_guardian.ui.tray import TrayIcon
 
-    assert not tray_icon().isNull()
+    tray = TrayIcon()
+    tray.set_state(TrayState("busy", "Working…"), update_ready=True)
+    assert "Check for updates now" not in tray.menu_texts()
+
+
+def test_notify_send_args_and_output():
+    from nvidia_guardian.ui.notifications import (
+        ACTION_DETAILS, ACTION_DISMISSED, ACTION_SKIP, notify_send_args, parse_notify_send_output)
+
+    args = notify_send_args("NVIDIA 625 is available (kernel 7.4).", 3, "/icon.png")
+    assert args[-2:] == ["NVIDIA driver update available", "NVIDIA 625 is available (kernel 7.4)."]
+    actions = [args[i + 1] for i, a in enumerate(args) if a == "--action"]
+    assert actions == ["update=Update now", "later=Remind me in 3 days",
+                       "skip=Skip this version", "default=Details"]
+    assert parse_notify_send_output("skip\n") == ACTION_SKIP
+    assert parse_notify_send_output("default\n") == ACTION_DETAILS
+    assert parse_notify_send_output("") == ACTION_DISMISSED
+    assert parse_notify_send_output("rm -rf\n") == ACTION_DISMISSED
+
+
+def test_prompt_dialog_choices(qapp):
+    from nvidia_guardian.ui.notifications import (
+        ACTION_DISMISSED, ACTION_LATER, ACTION_SKIP, ACTION_UPDATE, UpdatePromptDialog)
+
+    got = []
+    d = UpdatePromptDialog("text", 3)
+    d.chosen.connect(got.append)
+    assert d.snooze_days() == 3
+    d.set_snooze_days(7)
+    d.later_button.click()
+    for button in ("update_button", "skip_button"):
+        d2 = UpdatePromptDialog("text", 1)
+        d2.chosen.connect(got.append)
+        getattr(d2, button).click()
+    d3 = UpdatePromptDialog("text", 1)
+    d3.chosen.connect(got.append)
+    d3.reject()
+    assert [(r.action, r.snooze_days) for r in got] == [
+        (ACTION_LATER, 7), (ACTION_UPDATE, None), (ACTION_SKIP, None), (ACTION_DISMISSED, None)]
+
+
+def test_notification_manager_actions(qapp):
+    from nvidia_guardian.ui.notifications import (
+        ACTION_DETAILS, ACTION_LATER, ACTION_SKIP, NotificationManager)
+
+    got = []
+    nm = NotificationManager(use_notify_send=False)
+    nm.show_update_available("NVIDIA 625 is available.", 3, got.append)
+    assert nm.dialog is not None and nm.dialog.isVisible()  # fallback: dialog
+    nm.handle_action(ACTION_LATER)
+    nm.handle_action(ACTION_SKIP)
+    nm.handle_action(ACTION_DETAILS)
+    assert nm.dialog is not None and nm.dialog.isVisible()
+    nm.dialog.update_button.click()
+    assert [(r.action, r.snooze_days) for r in got] == [(ACTION_LATER, 3), (ACTION_SKIP, None), ("update", None)]
+    nm.close()
+
+
+def test_notification_manager_runs_notify_send(qapp, tmp_path, monkeypatch):
+    """A stub notify-send that 'clicks' Skip; the manager reports it."""
+    from conftest import wait_until
+    from nvidia_guardian.ui.notifications import ACTION_SKIP, NotificationManager
+
+    stub = tmp_path / "notify-send"
+    stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/args"\necho skip\n')
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin")
+    got = []
+    nm = NotificationManager(icon_name="/icon.png")
+    nm.show_update_available("NVIDIA 625 is available.", 1, got.append)
+    assert wait_until(qapp, lambda: got)
+    assert got[0].action == ACTION_SKIP
+    assert "Skip this version" in (tmp_path / "args").read_text().replace("skip=", "")
 
 
 def test_status_window_detects_on_worker_thread(qapp):
@@ -104,6 +248,20 @@ def test_status_window_detects_on_worker_thread(qapp):
     assert window.gpu_label.text() == "GPU: NVIDIA GeForce RTX 5080"
     assert window.driver_label.text() == "Loaded driver: 620.85.02"
     assert window.refresh_button.isEnabled()
+
+
+def test_status_window_shows_snapshot(qapp):
+    from nvidia_guardian.snapshot import Snapshot
+    from nvidia_guardian.ui.status_window import StatusWindow
+
+    window = StatusWindow(detect_fn=lambda: DriverVersionInfo("x", "y"))
+    window.show_snapshot(Snapshot(status=StatusInfo(module_signer="ublue kernel"), available=AV),
+                         TrayState("update", "NVIDIA 625.12.04 is available (kernel 7.4.2)."))
+    assert "Driver signed by: Universal Blue" in window.details_label.text()
+    assert "Available: NVIDIA 625.12.04" in window.updates_label.text()
+    window.show_snapshot(Snapshot(), TrayState("warning", "w"))
+    assert window.details_label.text() == "Couldn't read the driver status."
+    assert "hasn't checked" in window.updates_label.text()
 
 
 def test_status_window_reports_failure(qapp):

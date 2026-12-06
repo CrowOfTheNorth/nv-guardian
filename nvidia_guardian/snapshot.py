@@ -1,0 +1,155 @@
+"""What the backend currently says, and what the tray should show for it.
+
+A ``Snapshot`` is rebuilt from ``signed-nvidia`` output on every refresh;
+nothing here is cached state of our own. ``None`` for a part means "could
+not be read" (missing file, command failed, bad JSON).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from nvidia_guardian.constants import HELD_WARNING_DAYS
+from nvidia_guardian.models import AvailableInfo, CheckResult, StatusInfo
+
+TRAY_OK = "ok"
+TRAY_UPDATE = "update"
+TRAY_REBOOT = "reboot"
+TRAY_WARNING = "warning"
+TRAY_BUSY = "busy"
+TRAY_STATES = (TRAY_OK, TRAY_UPDATE, TRAY_REBOOT, TRAY_WARNING, TRAY_BUSY)
+
+HELD_SECURITY_TEXT = "Staying on this driver also keeps your kernel from getting security updates."
+
+
+@dataclass
+class Snapshot:
+    status: StatusInfo | None = None
+    check: CheckResult | None = None
+    available: AvailableInfo | None = None
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class TrayState:
+    kind: str
+    title: str
+    details: list[str] = field(default_factory=list)
+
+    def tooltip(self, app_name: str) -> str:
+        return "\n".join([app_name, self.title, *self.details])
+
+
+# Plain-language names for signed-nvidia's check ids (the plan's wording rule:
+# no internal names on normal screens; the backend's own message goes only in
+# "Show details").
+CHECK_PROBLEMS = {
+    "secure_boot": "Secure Boot is turned off.",
+    "tpm": "No TPM security chip was found.",
+    "iommu": "Memory protection (IOMMU) is turned off.",
+    "lockdown": "Startup settings needed by anti-cheat games are missing.",
+    "kexec": "Startup settings needed by anti-cheat games are missing.",
+    "kargs": "Startup settings needed by anti-cheat games are missing.",
+    "bpf_lsm": "A Linux security feature needed by anti-cheat games is off.",
+    "unsigned_modules": "An unsigned driver is loaded.",
+    "module_signer": "The NVIDIA driver in use isn't signed by Universal Blue.",
+    "foreign_mok": "An old security key that anti-cheat games reject is still installed.",
+    "akmod_installed": "The old RPM Fusion NVIDIA driver is still installed.",
+    "gpu_blacklist": "Another graphics driver could take over the NVIDIA card.",
+}
+CHECK_NAMES = {
+    "secure_boot": "Secure Boot",
+    "tpm": "TPM security chip",
+    "iommu": "Memory protection (IOMMU)",
+    "lockdown": "Kernel lockdown",
+    "kexec": "Kernel replacement blocked",
+    "kargs": "Startup settings for anti-cheat",
+    "bpf_lsm": "Linux security features",
+    "unsigned_modules": "Only signed drivers loaded",
+    "module_signer": "NVIDIA driver signed by Universal Blue",
+    "foreign_mok": "No rejected security keys installed",
+    "akmod_installed": "Old RPM Fusion driver removed",
+    "gpu_blacklist": "Other graphics drivers kept off the NVIDIA card",
+}
+UNKNOWN_PROBLEM = "A readiness check failed."
+NO_STATUS = "Couldn't read the driver status."
+NO_CHECK = "Couldn't run the readiness check."
+KEY_NOT_ENROLLED = "The Universal Blue security key isn't installed yet."
+CHECK_FAILED = "Couldn't check for driver updates. Guardian will try again later."
+
+
+def setup_problems(snap: Snapshot) -> list[str]:
+    """Reasons the system isn't ready (from status/check), as plain user-facing lines."""
+    problems: list[str] = []
+    if snap.status is None:
+        problems.append(NO_STATUS)
+    if snap.check is None:
+        problems.append(NO_CHECK)
+    else:
+        for item in snap.check.failures:
+            text = CHECK_PROBLEMS.get(item.id, UNKNOWN_PROBLEM)
+            if text not in problems:
+                problems.append(text)
+    if snap.status is not None and snap.status.ublue_key_enrolled is False:
+        problems.append(KEY_NOT_ENROLLED)
+    return problems
+
+
+def derive_tray_state(snap: Snapshot, *, busy: bool = False, skipped: bool = False) -> TrayState:
+    """Priority: busy > reboot > setup problems > update > update-check error > ok."""
+    if busy:
+        return TrayState(TRAY_BUSY, "Working…")
+
+    st, av = snap.status, snap.available
+    if st is not None and st.reboot_required:
+        return TrayState(TRAY_REBOOT, "Restart your computer to finish the driver update.")
+
+    problems = setup_problems(snap)
+    if problems:
+        return TrayState(TRAY_WARNING, "Your system isn't fully set up for anti-cheat games.",
+                         problems)
+
+    if av is not None and av.has_update and not skipped:
+        return TrayState(TRAY_UPDATE, update_headline(av))
+
+    if av is None:
+        return TrayState(TRAY_WARNING, "Guardian hasn't checked for driver updates yet.",
+                         ["Use “Check for updates now”."])
+    if av.error:
+        details = ([f"Last successful check: {friendly_time(av.last_success_at)}"]
+                   if av.last_success_at else [])
+        return TrayState(TRAY_WARNING, CHECK_FAILED, details)
+
+    details = []
+    if st is not None and st.loaded_driver:
+        details.append(f"Driver {st.loaded_driver}")
+    if av.checked_at:
+        details.append(f"Last checked {friendly_time(av.checked_at)}")
+    if av.has_update and skipped:
+        details.append(f"Skipped: {update_headline(av)}")
+    return TrayState(TRAY_OK, "Up to date." if not av.has_update else "Update skipped.", details)
+
+
+def friendly_time(iso: str | None) -> str:
+    """'2026-12-06T08:00:00-05:00' -> 'Dec 6, 2026, 08:00' (local time); raw text if unparsable."""
+    if not iso:
+        return "never"
+    try:
+        when = datetime.fromisoformat(iso)
+    except ValueError:
+        return iso
+    if when.tzinfo is not None:
+        when = when.astimezone()
+    return f"{when:%b} {when.day}, {when:%Y, %H:%M}"
+
+
+def update_headline(av: AvailableInfo) -> str:
+    return f"NVIDIA {av.available_driver} is available (kernel {av.available_kernel})."
+
+
+def popup_text(av: AvailableInfo) -> str:
+    text = update_headline(av)
+    if av.held_days is not None and av.held_days >= HELD_WARNING_DAYS:
+        text += " " + HELD_SECURITY_TEXT
+    return text

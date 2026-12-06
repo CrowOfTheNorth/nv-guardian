@@ -1,0 +1,119 @@
+#!/usr/bin/python3 -IS
+"""NVIDIA Guardian root helper.
+
+Installed as /usr/libexec/nvidia-guardian/helper and run only through
+``pkexec /usr/libexec/nvidia-guardian/helper <action>``.
+
+It takes exactly one argument, an action from a fixed allowlist, and maps it
+to one fixed ``signed-nvidia`` command line. Nothing else from the caller is
+used: no extra arguments, no environment, no paths. Passwords (setup,
+mok-cleanup) arrive on stdin and go straight to signed-nvidia's stdin.
+
+signed-nvidia must be root-owned and not writable by anyone else
+(/usr/local/sbin or /usr/sbin). A development checkout is accepted only when
+this helper itself is not the installed copy, with a warning.
+
+Exit codes: signed-nvidia's own (0, 1, 10, 20, 30), or 2 for a bad action,
+or 3 when signed-nvidia can't be found or isn't safe to run as root.
+"""
+
+import os
+import stat
+import sys
+
+INSTALLED_HELPER = "/usr/libexec/nvidia-guardian/helper"
+SIGNED_NVIDIA_PATHS = ("/usr/local/sbin/signed-nvidia", "/usr/sbin/signed-nvidia")
+
+# action -> argv after "signed-nvidia". Keep HELPER_ACTIONS in
+# nvidia_guardian/backend.py in step with this.
+ACTIONS = {
+    "check-update": ("check-update",),
+    "update": ("update", "--yes", "--progress"),
+    "setup": ("setup", "--password-stdin"),
+    "mok-cleanup": ("mok-cleanup", "--password-stdin", "--yes"),
+    "kargs": ("kargs", "--apply"),
+}
+# Actions that don't go through signed-nvidia.
+SYSTEM_ACTIONS = {
+    "reboot": ("/usr/bin/systemctl", "reboot"),
+}
+# Reserved names, refused until implemented. self-update (Phase 4) will
+# install one verified Guardian RPM; see docs/REBUILD_PLAN.md.
+RESERVED_ACTIONS = ("self-update",)
+
+EX_USAGE = 2
+EX_BACKEND = 3
+CLEAN_ENV = {"PATH": "/usr/sbin:/usr/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+
+
+def err(msg):
+    print(f"nvidia-guardian-helper: {msg}", file=sys.stderr, flush=True)
+
+
+def is_safe_root_file(path):
+    """Root-owned regular file, not group/world writable, in a directory like that."""
+    try:
+        st = os.stat(path)
+        dst = os.stat(os.path.dirname(path) or "/")
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        return False
+    if dst.st_uid != 0 or dst.st_mode & 0o022:
+        return False
+    return os.access(path, os.X_OK)
+
+
+def dev_signed_nvidia(helper_path):
+    # helper/nvidia-guardian-helper -> <repo>/../signed-nvidia/signed-nvidia
+    repo = os.path.dirname(os.path.dirname(os.path.realpath(helper_path)))
+    return os.path.join(os.path.dirname(repo), "signed-nvidia", "signed-nvidia")
+
+
+def find_signed_nvidia(helper_path=__file__, candidates=SIGNED_NVIDIA_PATHS, safe=is_safe_root_file):
+    for path in candidates:
+        if safe(path):
+            return path
+    if os.path.realpath(helper_path) != INSTALLED_HELPER:
+        dev = dev_signed_nvidia(helper_path)
+        if os.path.isfile(dev) and os.access(dev, os.X_OK):
+            err(f"WARNING: using the development checkout {dev} (install signed-nvidia "
+                "to /usr/local/sbin with 'make install' to avoid running a user-writable file as root)")
+            return dev
+    return None
+
+
+def build_argv(argv, find=find_signed_nvidia):
+    """Return (exit_code, argv_to_exec). exit_code is None when argv is valid."""
+    if len(argv) != 1:
+        err("expected exactly one action: " + ", ".join([*ACTIONS, *SYSTEM_ACTIONS]))
+        return EX_USAGE, None
+    action = argv[0]
+    if action in RESERVED_ACTIONS:
+        err(f"{action} is not available yet")
+        return EX_USAGE, None
+    if action in SYSTEM_ACTIONS:
+        return None, list(SYSTEM_ACTIONS[action])
+    if action not in ACTIONS:
+        err(f"unknown action: {action!r}")
+        return EX_USAGE, None
+    backend = find()
+    if backend is None:
+        err("signed-nvidia not found as a root-owned file in " + " or ".join(SIGNED_NVIDIA_PATHS))
+        return EX_BACKEND, None
+    return None, [backend, *ACTIONS[action]]
+
+
+def main(argv):
+    code, cmd = build_argv(argv)
+    if code is not None:
+        return code
+    if os.geteuid() != 0:
+        err("must run as root (via pkexec)")
+        return EX_USAGE
+    os.execve(cmd[0], cmd, CLEAN_ENV)
+    return 1  # not reached
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,9 +1,8 @@
 """Main window opened from the tray ("Open NVIDIA Guardian").
 
-Replaces the archived debug panel (``VisualTestWindow``). Shows only detected
-facts. Detection runs on a worker thread so the window never freezes.
-Phase 2 adds driver source, signer, kernel and update status from
-``signed-nvidia status --json``.
+Replaces the archived debug panel (``VisualTestWindow``). Shows only real
+facts: GPU detection (worker thread) plus the latest backend ``Snapshot``
+(``signed-nvidia status/check --json`` and ``available.json``).
 """
 
 from __future__ import annotations
@@ -12,11 +11,19 @@ import logging
 from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
-from PySide6.QtWidgets import QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from nvidia_guardian.constants import APP_NAME
 from nvidia_guardian.driver_info import detect
 from nvidia_guardian.models import DriverVersionInfo
+from nvidia_guardian.snapshot import CHECK_FAILED, NO_STATUS, Snapshot, TrayState, friendly_time
 
 log = logging.getLogger(__name__)
 
@@ -40,29 +47,63 @@ class _DetectJob(QRunnable):
         self._signals.done.emit(info)
 
 
+def _signer(signer: str | None) -> str:
+    if not signer:
+        return "unknown"
+    return "Universal Blue" if "ublue" in signer.lower() else signer
+
+
+def _v(value, missing: str = "unknown") -> str:
+    if value is None:
+        return missing
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return str(value)
+
+
 class StatusWindow(QMainWindow):
     detected = Signal(object)  # DriverVersionInfo | None
+    check_requested = Signal()
+    refresh_requested = Signal()
+    readiness_requested = Signal()
 
-    def __init__(self, detect_fn: Callable[[], DriverVersionInfo] = detect) -> None:
+    def __init__(self, detect_fn: Callable[[], DriverVersionInfo] = detect, label: str = "") -> None:
         super().__init__()
         self._detect_fn = detect_fn
         self.last_info: DriverVersionInfo | None = None
-        self.setWindowTitle(APP_NAME)
-        self.resize(520, 220)
+        self.setWindowTitle(f"{APP_NAME} [{label}]" if label else APP_NAME)
+        self.resize(620, 420)
 
         root = QWidget()
         layout = QVBoxLayout(root)
-        title = QLabel(APP_NAME)
+        title = QLabel(APP_NAME + (f"  [{label}]" if label else ""))
         title.setStyleSheet("font-weight: bold; font-size: 14px;")
+        self.state_label = QLabel("Reading status…")
+        self.state_label.setWordWrap(True)
+        self.state_label.setStyleSheet("font-weight: bold;")
         self.gpu_label = QLabel("GPU: detecting…")
         self.driver_label = QLabel("Loaded driver: detecting…")
-        self.updates_label = QLabel("Update checks: not connected yet.")
+        self.details_label = QLabel("")
+        self.details_label.setWordWrap(True)
+        self.updates_label = QLabel("Update check: waiting for data…")
+        self.updates_label.setWordWrap(True)
+
+        buttons = QHBoxLayout()
         self.refresh_button = QPushButton("Refresh")
+        self.check_button = QPushButton("Check for updates now")
+        self.readiness_button = QPushButton("Anti-cheat readiness…")
+        for b in (self.refresh_button, self.check_button, self.readiness_button):
+            buttons.addWidget(b)
+        buttons.addStretch()
         self.refresh_button.clicked.connect(self.refresh)
-        for widget in (title, self.gpu_label, self.driver_label, self.updates_label):
-            layout.addWidget(widget)
+        self.check_button.clicked.connect(self.check_requested.emit)
+        self.readiness_button.clicked.connect(self.readiness_requested.emit)
+
+        for w in (title, self.state_label, self.gpu_label, self.driver_label,
+                  self.details_label, self.updates_label):
+            layout.addWidget(w)
         layout.addStretch()
-        layout.addWidget(self.refresh_button)
+        layout.addLayout(buttons)
         self.setCentralWidget(root)
 
         self._signals = _DetectSignals(self)
@@ -71,6 +112,38 @@ class StatusWindow(QMainWindow):
     def refresh(self) -> None:
         self.refresh_button.setEnabled(False)
         QThreadPool.globalInstance().start(_DetectJob(self._detect_fn, self._signals))
+        self.refresh_requested.emit()
+
+    def set_busy(self, busy: bool) -> None:
+        self.check_button.setEnabled(not busy)
+
+    def show_snapshot(self, snap: Snapshot, state: TrayState) -> None:
+        self.state_label.setText("\n".join([state.title, *state.details]))
+        st = snap.status
+        if st is None:
+            self.details_label.setText(NO_STATUS)
+        else:
+            daily = "on" if st.check_timer == "enabled" else "off"
+            self.details_label.setText(
+                f"Linux kernel: {_v(st.running_kernel)}\n"
+                f"Driver signed by: {_signer(st.module_signer)}\n"
+                f"Secure Boot: {_v(st.secure_boot)} · Universal Blue security key installed: "
+                f"{_v(st.ublue_key_enrolled)} · Daily update check: {daily}"
+            )
+        av = snap.available
+        if av is None:
+            self.updates_label.setText("Guardian hasn't checked for driver updates yet.")
+        else:
+            line = f"Last update check: {friendly_time(av.checked_at)}"
+            if av.error:
+                line += f"\n{CHECK_FAILED}"
+                if av.last_success_at:
+                    line += f" (last successful check: {friendly_time(av.last_success_at)})"
+            if av.has_update:
+                line += (f"\nAvailable: NVIDIA {av.available_driver}, kernel {av.available_kernel}")
+            elif av.update_available is False:
+                line += "\nNo newer driver than the installed one."
+            self.updates_label.setText(line)
 
     def _on_detected(self, info: DriverVersionInfo | None) -> None:
         self.refresh_button.setEnabled(True)
