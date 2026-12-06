@@ -1325,6 +1325,15 @@ expect "zstd already current: not named" eval '[[ $RC = 20 ]] && grep -q "left b
 new_machine; printf '%s\n' "${KP[@]/%/-$UK}" > "$U/installed"; update
 expect "kernel already installed: no kernel download" test "$RC $(cat "$U/fetched")" = "20 image"
 
+# Install clicked while the daily check is running.
+new_machine; offer koji fedora; hold_lock 1; update; wait "$HOLDER"
+expect "update during a check: waits, then installs" eval '[[ $RC = 20 ]] && held'
+expect "update during a check: says so in the progress" test "$(grep -m1 @@PROGRESS <<<"$OUT")" = "@@PROGRESS 1 10 Waiting for another check or update to finish"
+expect "update waits as long as the daily check may take" eval 'grep -q "waiting up to 1800 seconds" <<<"$ERR" && grep -qx TimeoutStartSec=30min "$HERE/../systemd/signed-nvidia-check.service"'
+new_machine; offer koji fedora; printf 'UPDATE_LOCK_WAIT=0.2\n' | cat "$T/up.sh" - > "$T/up-busy.sh"
+hold_lock 3; sn "$T/up-busy.sh" update --yes; wait "$HOLDER"
+expect "the other run never ends: exit 50, nothing changed" eval '[[ $RC = 50 && ! -s $U/fetched ]] && untouched'
+
 new_machine; offer koji fedora; touch "$U/install-fails"; update
 expect "failed first install: fails" test "$RC" = 1
 expect "failed first install: dnf.conf byte for byte as before" cmp "$T/dnf.conf" "$U/dnf.conf.before"

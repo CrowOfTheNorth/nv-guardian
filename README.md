@@ -256,7 +256,8 @@ driver is installed and the image has a different driver or kernel. On a network
 it records `error` and keeps the last good values. It never makes up a version.
 `held_days` counts days since an update first became available without being installed.
 If another run is in progress (the daily check, say), `check-update` waits up to a
-minute for it and then checks; if it's still going, it exits 50 and writes nothing.
+minute for it and then checks; if it's still going, it exits 50 and writes nothing. `update` waits the same way,
+for up to 30 minutes (the longest the daily check may take).
 
 `status --json` also reports `boot_id` (this boot) and `requested_in_boot`
 (`enroll`, `delete`, `kargs`): the boot in which `setup`, `mok-cleanup` or
@@ -310,7 +311,7 @@ for byte as it was, and a failed update keeps the existing hold.
 | 40 | not available right now: no driver image for this Fedora version, or Fedora doesn't offer its exact kernel (`update`, `can-install`). Nothing was changed |
 | 41 | a signature is missing, wrong or can't be checked (`update`). Nothing was changed |
 | 42 | a download or the test run of the install failed (`update`). Nothing was changed |
-| 50 | another run is still in progress after waiting a minute (`check-update`) |
+| 50 | another run is still in progress after waiting a minute (`check-update`) or 30 minutes (`update`). Nothing was changed |
 
 ## Development
 
