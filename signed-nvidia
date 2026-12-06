@@ -54,6 +54,20 @@ REBOOT_FLAG="/run/${PROG}/reboot-required"
 HASH_DIR="/run"
 OLD_TOOL_OVERRIDE="/etc/dnf/repos.override.d/80-fortnite-on-linux.repo"
 NVIDIA_VERSION_FILE="/sys/module/nvidia/version"
+# What the tool reads from the running system (also overridable for the tests).
+OS_RELEASE="/etc/os-release"
+PROC_CMDLINE="/proc/cmdline"
+TPM_VERSION_FILE="/sys/class/tpm/tpm0/tpm_version_major"
+IOMMU_DIR="/sys/class/iommu"
+LOCKDOWN_FILE="/sys/kernel/security/lockdown"
+LSM_FILE="/sys/kernel/security/lsm"
+KEXEC_FILE="/proc/sys/kernel/kexec_load_disabled"
+TAINT_FILE="/proc/sys/kernel/tainted"
+SYS_MODULE_DIR="/sys/module"
+EFI_DIR="/sys/firmware/efi"
+MODULES_DIR="/lib/modules"
+AKMODS_CERT="/etc/pki/akmods/certs/public_key.der"
+OSTREE_FLAG="/run/ostree-booted"
 
 readonly MARK_BEGIN="# >>> ${PROG} managed block (do not edit) >>>"
 readonly MARK_END="# <<< ${PROG} managed block <<<"
@@ -79,8 +93,12 @@ readonly EXCLUDES=(
   'nvidia-libXNVCtrl*' 'libnvidia-*' 'xorg-x11-nvidia*' 'xorg-x11-drv-nvidia*'
 )
 
-# shellcheck source=/dev/null
-[[ -r $CONF_FILE ]] && . "$CONF_FILE"
+# The settings file is read when main() starts, not when this file is sourced,
+# so the tests can point CONF_FILE elsewhere first.
+load_config() {
+  # shellcheck source=/dev/null
+  if [[ -r $CONF_FILE ]]; then . "$CONF_FILE"; fi
+}
 
 DRY_RUN=0
 AUTO=0
@@ -175,7 +193,7 @@ fedora_release() {
     rpm -E %fedora
   else
     # shellcheck source=/dev/null
-    ( . /etc/os-release 2>/dev/null && printf '%s\n' "${VERSION_ID:-}" )
+    ( . "$OS_RELEASE" 2>/dev/null && printf '%s\n' "${VERSION_ID:-}" )
   fi
 }
 
@@ -221,12 +239,12 @@ json_str_array() {
 # ---------------------------------------------------------------------------
 preflight() {
   [[ $(uname -m) == x86_64 ]] || die "only x86_64 is supported"
-  [[ -r /etc/os-release ]] || die "cannot read /etc/os-release"
+  [[ -r $OS_RELEASE ]] || die "cannot read $OS_RELEASE"
   local os_id
   # shellcheck source=/dev/null
-  os_id=$(. /etc/os-release && printf '%s' "${ID:-}")
+  os_id=$(. "$OS_RELEASE" && printf '%s' "${ID:-}")
   [[ $os_id == fedora ]] || die "this tool is for Fedora (found: ${os_id:-unknown})"
-  if [[ -e /run/ostree-booted ]]; then
+  if [[ -e $OSTREE_FLAG ]]; then
     die "Atomic Fedora (Silverblue/Kinoite) is not supported; use Bazzite or Aurora instead"
   fi
   local cmd
@@ -260,7 +278,7 @@ module_file() {
     printf '%s\n' "$f"
     return 0
   fi
-  f=$(find "/lib/modules/$(uname -r)" \( -name "$m.ko*" -o -name "${m//_/-}.ko*" \) -print -quit 2>/dev/null) || f=""
+  f=$(find "$MODULES_DIR/$(uname -r)" \( -name "$m.ko*" -o -name "${m//_/-}.ko*" \) -print -quit 2>/dev/null) || f=""
   [[ -n $f ]] || return 1
   printf '%s\n' "$f"
 }
@@ -274,7 +292,7 @@ module_signer() {
 # ---------------------------------------------------------------------------
 # Machine Owner Keys
 # ---------------------------------------------------------------------------
-have_efi() { [[ -d /sys/firmware/efi ]] && command -v mokutil >/dev/null; }
+have_efi() { [[ -d $EFI_DIR ]] && command -v mokutil >/dev/null; }
 
 # Matched strictly. The akmods key Fedora generates is named after the host
 # ("O=fedora, OU=fedora, CN=fedora_…"), so a loose "*fedora*" match would
@@ -794,7 +812,7 @@ installed_kmod_info() {
     | sed -nE 's#^(/usr)?/lib/modules/([^/]+)/.*/nvidia\.ko(\.xz|\.zst)?$#\2#p' | sort -V | tail -n1) || INST_KERNEL=""
   if [[ -n $INST_KERNEL ]]; then
     local ko
-    ko=$(find "/lib/modules/$INST_KERNEL" -name 'nvidia.ko*' -print -quit 2>/dev/null) || ko=""
+    ko=$(find "$MODULES_DIR/$INST_KERNEL" -name 'nvidia.ko*' -print -quit 2>/dev/null) || ko=""
     if [[ -n $ko ]]; then INST_SIGNER=$(modinfo -F signer "$ko" 2>/dev/null) || INST_SIGNER=""; fi
   fi
 }
@@ -807,13 +825,17 @@ installed_is_ublue() { [[ -n $INST_SIGNER && ${INST_SIGNER,,} == *"${UBLUE_SIGNE
 # nouveau and nova-core; `check` confirms that is in effect.
 # ---------------------------------------------------------------------------
 readonly COMPETING_GPU_MODULES=(nouveau nova_core)
-modprobe_config() { modprobe -c 2>/dev/null || true; }
-module_loaded() { [[ -d /sys/module/$1 ]]; }
+# Fails when modprobe isn't there, so the configuration can't be read.
+modprobe_config() {
+  command -v modprobe >/dev/null || return 1
+  modprobe -c 2>/dev/null || true
+}
+module_loaded() { [[ -d $SYS_MODULE_DIR/$1 ]]; }
 
 # ---------------------------------------------------------------------------
 # Kernel arguments
 # ---------------------------------------------------------------------------
-read_cmdline() { cat /proc/cmdline 2>/dev/null || true; }
+read_cmdline() { cat "$PROC_CMDLINE" 2>/dev/null || true; }
 
 cmdline_has_arg() {
   local toks=() tok want=$2
@@ -846,9 +868,10 @@ kernel_args_have() { grubby --info="/boot/vmlinuz-$1" 2>/dev/null | grep -q -- "
 # Copy EAC args to the new kernel if they are on the running kernel but
 # didn't carry over.
 carry_kernel_args() {
-  local kver=$1 arg missing=()
+  local kver=$1 arg missing=() cmdline
+  cmdline=$(read_cmdline)
   for arg in "${EAC_ARGS[@]}"; do
-    grep -qw -- "$arg" /proc/cmdline || continue
+    grep -qw -- "$arg" <<<"$cmdline" || continue
     kernel_args_have "$kver" "$arg" || missing+=("$arg")
   done
   if (( ${#missing[@]} )); then
@@ -1228,7 +1251,7 @@ cmd_update() {
 
   progress 7 "$UPDATE_STEPS" "Checking that the new driver is signed"
   local ko
-  ko=$(find "/lib/modules/$KVER" -name 'nvidia.ko*' -print -quit)
+  ko=$(find "$MODULES_DIR/$KVER" -name 'nvidia.ko*' -print -quit)
   [[ -n $ko ]] || die "nvidia.ko missing for $KVER after install"
   [[ $(modinfo -F signer "$ko" 2>/dev/null) == *"$UBLUE_SIGNER_MATCH"* ]] || die "installed nvidia.ko is not Universal Blue-signed"
 
@@ -2177,7 +2200,7 @@ restore_to_nouveau() {
   log "Removing the Flatpak NVIDIA graphics runtimes"
   fp_remove_all
   local left
-  left=$(modprobe -c 2>/dev/null | grep -E '^blacklist (nouveau|nova_core)$' || true)
+  left=$(modprobe_config 2>/dev/null | grep -E '^blacklist (nouveau|nova_core)$' || true)
   if [[ -n $left ]]; then
     warn "something else still blacklists nouveau ($(paste -sd' ' <<<"$left")); see /etc/modprobe.d/"
   fi
@@ -2195,18 +2218,18 @@ restore_to_rpmfusion() {
   (( ${#ub[@]} == 0 )) || run dnf remove -y --noautoremove "${ub[@]}"
   run dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda "kernel-devel-$(uname -r)"
 
-  if [[ ! -r /etc/pki/akmods/certs/public_key.der ]]; then
+  if [[ ! -r $AKMODS_CERT ]]; then
     run kmodgenca -a
   fi
-  if ! mokutil --test-key /etc/pki/akmods/certs/public_key.der 2>&1 | grep -qi "already enrolled"; then
+  if ! mokutil --test-key "$AKMODS_CERT" 2>&1 | grep -qi "already enrolled"; then
     log "Queuing the akmods key; enroll it on the blue screen at next boot"
     if (( PASSWORD_STDIN )); then
       make_hash_file
-      run mokutil --import /etc/pki/akmods/certs/public_key.der --hash-file "$HASH_FILE"
+      run mokutil --import "$AKMODS_CERT" --hash-file "$HASH_FILE"
       wipe_password
     else
       info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
-      run mokutil --import /etc/pki/akmods/certs/public_key.der
+      run mokutil --import "$AKMODS_CERT"
     fi
     record_request ENROLL
   fi
@@ -2376,14 +2399,14 @@ run_checks() {
   esac
 
   local tpm
-  tpm=$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null || true)
+  tpm=$(cat "$TPM_VERSION_FILE" 2>/dev/null || true)
   if [[ $tpm == 2 ]]; then
     record tpm pass "TPM 2.0 present"
   else
     record tpm fail "TPM 2.0 not found" "Enable TPM 2.0 (AMD fTPM or Intel PTT) in your firmware settings."
   fi
 
-  local iommu=(/sys/class/iommu/*)
+  local iommu=("$IOMMU_DIR"/*)
   if (( ${#iommu[@]} )); then
     record iommu pass "IOMMU active"
   else
@@ -2391,7 +2414,7 @@ run_checks() {
   fi
 
   local lock
-  lock=$(cat /sys/kernel/security/lockdown 2>/dev/null || true)
+  lock=$(cat "$LOCKDOWN_FILE" 2>/dev/null || true)
   if [[ $lock == *"[integrity]"* || $lock == *"[confidentiality]"* ]]; then
     record lockdown pass "Kernel lockdown: ${lock}"
   else
@@ -2399,7 +2422,7 @@ run_checks() {
   fi
 
   local kx
-  kx=$(cat /proc/sys/kernel/kexec_load_disabled 2>/dev/null || echo "?")
+  kx=$(cat "$KEXEC_FILE" 2>/dev/null || echo "?")
   if [[ $kx == 1 ]]; then
     record kexec pass "kexec disabled"
   else
@@ -2407,7 +2430,7 @@ run_checks() {
   fi
 
   local lsm
-  lsm=$(cat /sys/kernel/security/lsm 2>/dev/null || true)
+  lsm=$(cat "$LSM_FILE" 2>/dev/null || true)
   if [[ ,$lsm, == *,bpf,* ]]; then
     record bpf_lsm pass "BPF LSM active"
   else
@@ -2417,7 +2440,7 @@ run_checks() {
 
   # Unsigned modules set taint bit 13 (E).
   local taint
-  taint=$(cat /proc/sys/kernel/tainted 2>/dev/null || echo 0)
+  taint=$(cat "$TAINT_FILE" 2>/dev/null || echo 0)
   if (( taint & 8192 )); then
     record unsigned_modules fail "an unsigned kernel module has been loaded this boot (taint flag E)" \
       "Remove the unsigned module's package and reboot."
@@ -2427,7 +2450,7 @@ run_checks() {
 
   # Out-of-tree modules and who signed them.
   local m signer good=() bad=() unknown=()
-  for m in /sys/module/*/taint; do
+  for m in "$SYS_MODULE_DIR"/*/taint; do
     grep -q O "$m" 2>/dev/null || continue
     m=${m%/taint}; m=${m##*/}
     signer=$(module_signer "$m")
@@ -2470,8 +2493,8 @@ run_checks() {
     record akmod_installed pass "akmod-nvidia (RPM Fusion) not installed"
   fi
 
-  local cfg mod loaded=() unlisted=()
-  cfg=$(modprobe_config)
+  local cfg mod loaded=() unlisted=() have_cfg=1
+  cfg=$(modprobe_config) || have_cfg=0
   for mod in "${COMPETING_GPU_MODULES[@]}"; do
     if module_loaded "$mod"; then loaded+=("$mod"); fi
     if ! grep -qx "blacklist $mod" <<<"$cfg"; then unlisted+=("$mod"); fi
@@ -2479,7 +2502,7 @@ run_checks() {
   if (( ${#loaded[@]} )); then
     record gpu_blacklist fail "competing GPU driver loaded: ${loaded[*]} (it can claim the GPU before nvidia)" \
       "Make sure nvidia-kmod-common is installed (it blacklists nouveau and nova-core): sudo $PROG update, then reboot"
-  elif ! command -v modprobe >/dev/null; then
+  elif (( ! have_cfg )); then
     record gpu_blacklist warn "cannot read the modprobe configuration (modprobe not available)"
   elif (( ${#unlisted[@]} )); then
     record gpu_blacklist warn "not blacklisted: ${unlisted[*]}; it could claim the GPU before nvidia on a future boot" \
@@ -2562,7 +2585,7 @@ cmd_status() {
   collect_mok_facts
   local running drv signer check_timer auto_timer hold=0 reboot=0 kmismatch=0 libmismatch=0 sb akmod=0 fol=0
   running=$(uname -r)
-  drv=$(cat /sys/module/nvidia/version 2>/dev/null || true)
+  drv=$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null || true)
   signer=""
   if [[ -n $drv ]]; then signer=$(module_signer nvidia); fi
   check_timer=$(unit_state "$CHECK_TIMER")
@@ -2798,6 +2821,7 @@ EOF
 }
 
 main() {
+  load_config
   local cmd=${1:-}
   [[ $# -gt 0 ]] && shift
   local args=()

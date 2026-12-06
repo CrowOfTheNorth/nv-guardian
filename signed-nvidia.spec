@@ -17,9 +17,19 @@ BuildArch:      noarch
 BuildRequires:  make
 BuildRequires:  systemd-rpm-macros
 %if %{with tests}
+# tests/run.sh runs offline on a fake machine; these are the only real
+# programs it lets the script use (REAL_TOOLS).
 BuildRequires:  bash
+BuildRequires:  coreutils
+BuildRequires:  diffutils
+BuildRequires:  dnf5
+BuildRequires:  findutils
+BuildRequires:  gawk
+BuildRequires:  grep
 BuildRequires:  jq
 BuildRequires:  openssl
+BuildRequires:  sed
+BuildRequires:  util-linux-core
 %endif
 
 Requires:       bash

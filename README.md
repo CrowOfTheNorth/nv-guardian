@@ -294,8 +294,18 @@ password never appears on a command line.
 
 ```bash
 make lint   # shellcheck + bash -n
-make test   # offline tests: no root, no network, no system changes (needs jq, openssl)
+make test   # offline tests: no root, no network, no system changes
 ```
+
+The tests never read the machine they run on, so they give the same result
+on any PC and in mock. Every system path (`/sys`, `/proc`, `/etc/os-release`,
+the settings file, …) points into a fake machine in a temp dir, `uname` is
+fixed, and `PATH` holds only plain tools (`REAL_TOOLS` in `tests/run.sh`).
+Any other command (mokutil, rpm, modprobe, systemctl, …) must be stubbed by
+the test; one that isn't fails the run. The settings file is read when
+`main()` starts, so tests can redirect it. Needs bash, coreutils, diffutils,
+findutils, gawk, grep, sed, util-linux-core, jq, openssl and dnf5 (asked how
+it reads a merged `dnf.conf`, with an empty install root).
 
 ## Caveats
 

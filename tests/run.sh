@@ -2,8 +2,13 @@
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline tests for signed-nvidia. No root, no network, no changes outside a
-# temp dir: root-only and network commands are replaced with stubs.
-# Needs: bash, jq, openssl.
+# temp dir, and nothing read from the machine they run on: every system path
+# points into a fake machine in the temp dir, uname is fixed, and the script
+# only finds the plain tools in REAL_TOOLS. Anything else (mokutil, rpm,
+# modprobe, systemctl, ...) must be stubbed by the test, or the run fails.
+# Needs: bash, coreutils, diffutils, findutils, grep, sed, gawk,
+# util-linux-core (flock), jq, openssl, and dnf5 (the tests themselves ask the
+# real dnf how it reads a merged dnf.conf). Works as non-root, offline, with any HOME and locale.
 # shellcheck disable=SC2016  # the bash -c snippets take their values as $1.. on purpose
 set -uo pipefail
 
@@ -13,9 +18,19 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export SN_T="$T"
 
-for cmd in jq openssl; do
-  command -v "$cmd" >/dev/null || { echo "missing $cmd" >&2; exit 2; }
+# The only real programs the script may run in the tests.
+REAL_TOOLS=(
+  bash sh cat cp mv rm rmdir mkdir ln ls touch chmod chown stat mktemp readlink realpath
+  basename dirname head tail sort uniq wc tr cut paste tee comm cmp diff od
+  grep sed awk gawk find xargs date sleep env id printf true false seq
+  sha256sum shred truncate flock openssl jq
+)
+mkdir -p "$T/realbin" "$T/home" "$T/tmp"
+for cmd in "${REAL_TOOLS[@]}"; do
+  p=$(type -P "$cmd") || { echo "missing $cmd (see Needs: at the top)" >&2; exit 2; }
+  ln -s "$p" "$T/realbin/$cmd"
 done
+command -v dnf >/dev/null || { echo "missing dnf (see Needs: at the top)" >&2; exit 2; }
 
 PASSED=0 FAILED=0
 ok()  { PASSED=$((PASSED + 1)); printf 'ok   %s\n' "$1"; }
@@ -30,16 +45,39 @@ sn() {
   local stubs=$1; shift
   [[ $stubs == - ]] && stubs=""
   RC=0
-  OUT=$(SN_SCRIPT="$SCRIPT" SN_STUBS="$stubs" bash "$HERE/harness.sh" "$@" 2>"$T/stderr" <"${SN_STDIN:-/dev/null}") || RC=$?
+  OUT=$(PATH="$T/realbin" HOME="$T/home" TMPDIR="$T/tmp" LC_ALL=C.UTF-8 LANG=C.UTF-8 \
+        SN_SCRIPT="$SCRIPT" SN_MACHINE="$T/machine.sh" SN_STUBS="$stubs" \
+        "$T/realbin/bash" "$HERE/harness.sh" "$@" 2>"$T/stderr" <"${SN_STDIN:-/dev/null}") || RC=$?
   ERR=$(cat "$T/stderr")
 }
 json_ok() { jq -e . >/dev/null 2>&1 <<<"$OUT"; }
 jqv() { jq -r "$1" <<<"$OUT"; }
 
 # ---------------------------------------------------------------------------
-# Common stubs: paths into the temp dir, no root, no system changes.
+# The fake machine every run starts from (tests/harness.sh loads it before
+# the test's own stubs): every path the script reads or writes is in the
+# temp dir, and empty unless a test fills it.
 # ---------------------------------------------------------------------------
-cat > "$T/common.sh" <<'EOF'
+M="$T/machine"
+mkdir -p "$M"
+cat > "$T/machine.sh" <<'EOF'
+M="$SN_T/machine"
+CONF_FILE="$M/signed-nvidia.conf"
+OS_RELEASE="$M/os-release"
+PROC_CMDLINE="$M/cmdline"
+TPM_VERSION_FILE="$M/tpm_version_major"
+IOMMU_DIR="$M/iommu"
+LOCKDOWN_FILE="$M/lockdown"
+LSM_FILE="$M/lsm"
+KEXEC_FILE="$M/kexec_load_disabled"
+TAINT_FILE="$M/tainted"
+SYS_MODULE_DIR="$M/module"
+EFI_DIR="$M/efi"
+MODULES_DIR="$M/lib-modules"
+AKMODS_CERT="$M/akmods-key.der"
+OSTREE_FLAG="$M/ostree-booted"
+BOOT_ID_FILE="$M/boot_id"
+GUARDIAN_ICON="$M/nvidia-guardian.png"
 STATE_DIR="$SN_T/state"
 LOCK_FILE="$SN_T/lock"
 KEY_DIR="$SN_T/pki"
@@ -64,6 +102,25 @@ GUARDIAN_HELPER="$SN_T/libexec/nvidia-guardian/helper"
 GUARDIAN_POLICY="$SN_T/polkit/org.katahdin.nvidia-guardian.policy"
 SELF_PATH="$SN_T/self/signed-nvidia"
 SELF_DIRS="$SN_T/self"
+uname() {
+  case ${1:-} in
+    -r) echo 7.3.6-300.fc45.x86_64 ;;
+    -m) echo x86_64 ;;
+    *) echo Linux ;;
+  esac
+}
+EOF
+
+# Common stubs: no root, no system changes.
+cat > "$T/common.sh" <<'EOF'
+# systemd with none of the units installed (tests that need units stub it).
+systemctl() {
+  case ${1:-} in
+    is-enabled) echo not-found; return 1 ;;
+    list-unit-files) return 0 ;;
+  esac
+  return 0
+}
 # No Flatpak unless a test provides one.
 have_flatpak() { [[ -e $SN_T/have_flatpak ]]; }
 need_root() { :; }
@@ -321,21 +378,27 @@ expect "entries ok but running kernel missing: exit 20 (reboot)" test "$RC:$(jqv
 
 # ---------------------------------------------------------------------------
 echo "# competing GPU drivers (gpu_blacklist)"
+# Only the gpu_blacklist item is asserted; the rest of the check is covered
+# under "check on a fake machine" below. modprobe is a fake that prints
+# $SN_T/modprobe_c; loaded modules are folders in the fake /sys/module.
 cat > "$T/bl.sh" <<'EOF'
-modprobe_config() { cat "$SN_T/modprobe_c"; }
-module_loaded() { grep -qx "$1" "$SN_T/loaded" 2>/dev/null; }
+modprobe() { [[ ${1:-} == -c ]] && cat "$SN_T/modprobe_c"; }
 EOF
 gpu_check() { jq -r '.checks[] | select(.id=="gpu_blacklist") | .status' <<<"$OUT"; }
-printf 'blacklist nouveau\nblacklist nova_core\noptions nvidia NVreg_EnableS0ixPowerManagement=1\n' > "$T/modprobe_c"; : > "$T/loaded"
+printf 'blacklist nouveau\nblacklist nova_core\noptions nvidia NVreg_EnableS0ixPowerManagement=1\n' > "$T/modprobe_c"
+rm -rf "$M/module"
 sn "$T/bl.sh" check --json
 expect "both blacklisted, none loaded: pass" test "$(gpu_check)" = pass
 printf 'blacklist nouveau\n' > "$T/modprobe_c"
 sn "$T/bl.sh" check --json
 expect "nova_core not blacklisted: warn" test "$(gpu_check)" = warn
-echo nouveau > "$T/loaded"
+mkdir -p "$M/module/nouveau"
 sn "$T/bl.sh" check --json
 expect "nouveau loaded: fail" test "$(gpu_check)" = fail
-expect "nouveau loaded: check exits 30" test "$RC" = 30
+rm -rf "$M/module"
+sn - check --json
+expect "no modprobe: warn (can't read the configuration)" test "$(gpu_check)" = warn
+expect "no modprobe: says so" grep -q 'modprobe not available' <<<"$(jqv '.checks[]|select(.id=="gpu_blacklist")|.message')"
 
 # ---------------------------------------------------------------------------
 echo "# --json stdout stays clean even if something prints stray output"
@@ -476,11 +539,12 @@ excl_case() {  # excl_case NAME CONTENT (backslash escapes like \n expanded; not
   cp "$T/dnf.conf" "$T/dnf.orig"
 }
 merged_line() { grep -E '^excludepkgs=' "$T/dnf.conf" | sed 's/^excludepkgs=//'; }
-dnf_effective() {  # what dnf itself makes of $T/dnf.conf (empty install root, no root needed)
+dnf_effective() {  # what the real dnf makes of $T/dnf.conf: empty install root, only this
+  # config file (use_host_config is off with --installroot), no root, no network
   local root; root=$(mktemp -d "$T/root.XXXX")
-  dnf --installroot="$root" --config="$T/dnf.conf" --dump-main-config 2>/dev/null | sed -n 's/^excludepkgs = //p'
+  HOME="$T/home" dnf --installroot="$root" --config="$T/dnf.conf" --setopt=use_host_config=0 \
+    --dump-main-config 2>/dev/null | sed -n 's/^excludepkgs = //p'
 }
-have_dnf=0; command -v dnf >/dev/null && have_dnf=1
 
 # 1. No exclude line at all.
 excl_case none '[main]\ngpgcheck=True\n'
@@ -499,9 +563,7 @@ expect "exclude=cockpit*: merge succeeds" test "$RC" = 0
 expect "exclude=cockpit*: user entry first, then ours" bash -c '[[ $(grep -E "^excludepkgs=" "$1") == "excludepkgs=cockpit* kernel kernel-core "* ]]' _ "$T/dnf.conf"
 expect "exclude=cockpit*: no second exclude line" test "$(grep -Ec '^[[:space:]]*(exclude|excludepkgs)[[:space:]]*=' "$T/dnf.conf")" = 1
 expect "exclude=cockpit*: original line saved verbatim" test "$(cat "$T/state/dnf-excludes/1")" = 'exclude=cockpit*'
-if (( have_dnf )); then
-  expect "exclude=cockpit*: dnf applies cockpit* and the hold" bash -c '[[ ,$1, == *,cockpit\*,* && ,$1, == *,kmod-nvidia\*,* ]]' _ "$(dnf_effective)"
-fi
+expect "exclude=cockpit*: dnf applies cockpit* and the hold" bash -c '[[ ,$1, == *,cockpit\*,* && ,$1, == *,kmod-nvidia\*,* ]]' _ "$(dnf_effective)"
 cp "$T/dnf.conf" "$T/dnf.once"
 sn "$T/excl.sh" write_excludes
 expect "rerun is idempotent (file unchanged)" cmp -s "$T/dnf.conf" "$T/dnf.once"
@@ -524,9 +586,7 @@ expect "several lines: all user entries merged, in order" bash -c '[[ $(grep -E 
 expect "several lines: later line replaced by a placeholder" grep -q 'an exclude line from here was merged' "$T/dnf.conf"
 expect "several lines: other sections untouched" grep -qx 'exclude=notmain' "$T/dnf.conf"
 expect "several lines: continuation saved with its line" test "$(cat "$T/state/dnf-excludes/2")" = $'excludepkgs=b c\n  d'
-if (( have_dnf )); then
-  expect "several lines: dnf sees a,b,c,d and the hold" bash -c '[[ ,$1, == *,a,b,c,d,kernel,* ]]' _ "$(dnf_effective)"
-fi
+expect "several lines: dnf sees a,b,c,d and the hold" bash -c '[[ ,$1, == *,a,b,c,d,kernel,* ]]' _ "$(dnf_effective)"
 sn "$T/excl.sh" remove_excludes
 expect "several lines: restore is byte-exact" cmp -s "$T/dnf.conf" "$T/dnf.orig"
 
@@ -710,7 +770,7 @@ EOF
 printf '[main]\ngpgcheck=True\n' > "$T/dnf.conf"
 SN_STDIN="$T/pw" sn "$T/restore.sh" restore --dry-run --yes --password-stdin
 expect "restore dry-run: exit 0" test "$RC" = 0
-expect "restore: akmods key queued with a hash file (no prompt)" grep -q -- '\[dry-run\] mokutil --import .*public_key.der --hash-file ' <<<"$OUT"
+expect "restore: akmods key queued with a hash file (no prompt)" grep -q -- '\[dry-run\] mokutil --import .*akmods-key.der --hash-file ' <<<"$OUT"
 expect "restore: password never printed" bash -c '! grep -qF "$1" <<<"$2$3"' _ "$PW" "$OUT" "$ERR"
 expect "restore: hash file wiped" bash -c '! ls "$1"/signed-nvidia-hash.* >/dev/null 2>&1' _ "$T"
 
@@ -1042,17 +1102,64 @@ sn - status --put-back-old-tools
 expect "--put-back-old-tools only for purge" test "$RC" = 2
 
 # ---------------------------------------------------------------------------
-echo "# read-only commands on this machine (no stubs)"
-sn - status --json
-expect "status --json is valid JSON" json_ok
-expect "status --json exit 0 or 20" test "$RC" = 0 -o "$RC" = 20
-expect "status --json has the planned fields" jq -e 'has("ublue_key_enrolled") and has("akmods_mok_enrolled") and has("secure_boot") and has("reboot_required") and has("module_signer")' <<<"$OUT"
+echo "# check and status on a fake machine"
+# A bare machine: no files, no system tools. Every result is known exactly.
+rm -rf "$M"; mkdir -p "$M"; rm -rf "$T/state" "$T/dnf.conf" "$T/reboot-required" "$T/nvidia_version"
+statuses() { jqv '[.checks[] | .id + "=" + .status] | join(",")'; }
 sn - check --json
-expect "check --json is valid JSON" json_ok
-expect "check --json exit 0 or 30" test "$RC" = 0 -o "$RC" = 30
-expect "check --json has the stable ids" test "$(jqv '[.checks[].id]|join(",")')" = "secure_boot,tpm,iommu,lockdown,kexec,bpf_lsm,unsigned_modules,module_signer,foreign_mok,akmod_installed,gpu_blacklist,kargs,flatpak_runtime"
+expect "bare machine: check --json is valid JSON" json_ok
+expect "bare machine: check exits 30" test "$RC" = 30
+expect "bare machine: kernel from the fake uname" test "$(jqv .kernel)" = 7.3.6-300.fc45.x86_64
+expect "bare machine: every check as expected" test "$(statuses)" = "secure_boot=warn,tpm=fail,iommu=fail,lockdown=fail,kexec=warn,bpf_lsm=fail,unsigned_modules=pass,module_signer=pass,foreign_mok=warn,akmod_installed=warn,gpu_blacklist=warn,kargs=fail,flatpak_runtime=pass"
+
+# A machine ready for EAC: every fact faked, so the check passes everywhere.
+echo 2 > "$M/tpm_version_major"
+mkdir -p "$M/iommu/dmar0" "$M/efi" "$M/module/nvidia" "$M/module/ext4"
+echo 'none [integrity] confidentiality' > "$M/lockdown"
+echo 1 > "$M/kexec_load_disabled"
+echo 'lockdown,capability,yama,selinux,bpf,landlock' > "$M/lsm"
+echo 4096 > "$M/tainted"
+echo O > "$M/module/nvidia/taint"; : > "$M/module/ext4/taint"
+printf '%s\n' "$FULL" > "$M/cmdline"
+echo boot-H > "$M/boot_id"
+echo 620.85.02 > "$T/nvidia_version"
+cat > "$T/healthy.sh" <<'EOF'
+mokutil() {
+  case $1 in
+    --sb-state) echo "SecureBoot enabled" ;;
+    --list-enrolled) printf '[key 1]\n  Subject: O=Universal Blue, OU=kernel signing, CN=ublue kernel\n' ;;
+    --test-key) echo "is already enrolled" ;;
+  esac
+}
+rpm() { [[ $* == "-E %fedora" ]] && echo 45; return 1; }
+modprobe() { [[ ${1:-} == -c ]] && printf 'blacklist nouveau\nblacklist nova_core\n'; }
+module_signer() { [[ $1 == nvidia ]] && echo "ublue kernel"; }
+systemctl() { [[ $1 == is-enabled ]] && echo disabled; return 1; }
+EOF
+sn "$T/healthy.sh" check --json
+expect "ready machine: check exits 0" test "$RC" = 0
+expect "ready machine: overall pass" test "$(jqv .overall)" = pass
+expect "ready machine: every check passes" test "$(statuses)" = "secure_boot=pass,tpm=pass,iommu=pass,lockdown=pass,kexec=pass,bpf_lsm=pass,unsigned_modules=pass,module_signer=pass,foreign_mok=pass,akmod_installed=pass,gpu_blacklist=pass,kargs=pass,flatpak_runtime=pass"
+echo 8192 > "$M/tainted"
+sn "$T/healthy.sh" check --json
+expect "taint flag E: unsigned_modules fails" test "$(jqv '.checks[]|select(.id=="unsigned_modules")|.status')" = fail
+echo 4096 > "$M/tainted"
+
+sn "$T/healthy.sh" status --json
+expect "status --json is valid JSON" json_ok
+expect "status --json has the planned fields" jq -e 'has("ublue_key_enrolled") and has("akmods_mok_enrolled") and has("secure_boot") and has("reboot_required") and has("module_signer")' <<<"$OUT"
+expect "status: facts come from the fake machine" test "$(jqv '[.running_kernel,.loaded_driver,.module_signer,.boot_id,(.secure_boot|tostring),(.ublue_key_enrolled|tostring),.fedora_release]|join(" ")')" = "7.3.6-300.fc45.x86_64 620.85.02 ublue kernel boot-H true true 45"
+printf 'TEST_NO_GPU=1\n' > "$M/signed-nvidia.conf"
+sn "$T/healthy.sh" status --json
+expect "settings file comes from the fake machine" test "$(jqv .test_no_gpu)" = true
+rm -f "$M/signed-nvidia.conf"
 sn - kargs --json
-expect "kargs --json is valid JSON" json_ok
+expect "kargs --json on the fake machine: all present" test "$(jqv '.running_missing|length')" = 0
+
+# ---------------------------------------------------------------------------
+echo "# nothing outside the fake machine was used"
+expect "no command ran that the tests didn't stub" test ! -s "$T/unexpected-commands"
+if [[ -s $T/unexpected-commands ]]; then sort "$T/unexpected-commands" | uniq -c | sed 's/^/     /'; fi
 
 echo
 echo "$PASSED passed, $FAILED failed"
