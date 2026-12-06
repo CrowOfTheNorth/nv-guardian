@@ -279,8 +279,10 @@ make test   # offline tests: no root, no network, no system changes (needs jq, o
 
 ## Credits
 
-The idea of using Universal Blue's signed modules on stock Fedora came from the community. AmilieFOSS and deandark ([FortniteOnLinux](https://deandark.me/FortniteOnLinux/)) published the first scripts. This is an independent implementation. Drivers and signing by [Universal Blue](https://universal-blue.org/); `nvidia-driver-selinux` from [negativo17](https://negativo17.org/). The Flatpak runtime sync is ported from nvidia-flatpak-sync (MIT, by the same author).
+The idea of using Universal Blue's signed modules on stock Fedora came from the community. AmilieFOSS and deandark ([FortniteOnLinux](https://deandark.me/FortniteOnLinux/)) published the first scripts. This is an independent implementation. Drivers and signing by [Universal Blue](https://universal-blue.org/); `nvidia-driver-selinux` from [negativo17](https://negativo17.org/). Flatpak sync based on nvidia-flatpak-sync (MIT, by the same author).
 
 ## License
 
-MIT
+GPL-3.0-or-later; see [LICENSE](LICENSE). Copyright 2026 NV Guardian contributors.
+The Flatpak sync is based on nvidia-flatpak-sync, which is MIT-licensed (compatible
+with the GPL).

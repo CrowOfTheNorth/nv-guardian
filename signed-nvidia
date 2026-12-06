@@ -6,7 +6,9 @@
 # prebuilt driver from Universal Blue, which is signed with a key Epic accepts,
 # and keeps the Fedora kernel matched to that driver.
 #
-# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Flatpak sync is based on nvidia-flatpak-sync (MIT).
 # https://github.com/CrowOfTheNorth/signed-nvidia
 
 set -Eeuo pipefail

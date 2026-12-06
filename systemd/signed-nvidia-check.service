@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 [Unit]
 Description=Check for a new Universal Blue-signed NVIDIA driver (never installs)
 Documentation=https://github.com/CrowOfTheNorth/signed-nvidia
