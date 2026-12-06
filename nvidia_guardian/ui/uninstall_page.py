@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The "Uninstall NV Guardian" page (from the app menu entry, or Settings).
 
 Four parts, one at a time:

@@ -1,4 +1,6 @@
 #!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Write the setup-assistant fixtures under ``tests/fixtures/setup-*``.
 
 Each fixture is a fake machine for ``--fake-backend``. ``after-<action>[-N]/``

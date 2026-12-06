@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Skip / snooze rules, persistence and autostart."""
 
 from datetime import datetime, timedelta, timezone

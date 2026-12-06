@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Step list + progress bar, driven only by the helper's ``@@PROGRESS`` lines.
 
 Shared by the update window and the setup assistant's "Install the driver"

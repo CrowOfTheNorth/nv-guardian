@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The rotating log file and the "Copy diagnostics" text. No Qt here.
 
 Log: ``~/.local/state/nvidia-guardian/guardian.log`` (``$XDG_STATE_HOME``),

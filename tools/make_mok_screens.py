@@ -1,4 +1,6 @@
 #!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Draw the blue key-management screen illustrations for the setup assistant.
 
 Writes ``nvidia_guardian/assets/mok/{enroll,delete}-N.svg``. These are

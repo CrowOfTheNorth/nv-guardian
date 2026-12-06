@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """What the backend currently says, and what the tray should show for it.
 
 A ``Snapshot`` is rebuilt from ``signed-nvidia`` output on every refresh;

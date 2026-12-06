@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Game compatibility and Settings pages of the main window.
 
 Game compatibility shows ``signed-nvidia check --json`` in plain words; the

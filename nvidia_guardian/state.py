@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """In-memory app state (carried over from the archived ``daemon/state.py``).
 
 Per the rebuild plan, real state is derived from ``signed-nvidia`` output on

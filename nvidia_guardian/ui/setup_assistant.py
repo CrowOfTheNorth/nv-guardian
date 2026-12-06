@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The setup assistant (Phase 3): the main window's Setup page, which always
 shows the first step this computer still needs, worked out from real state.
 

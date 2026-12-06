@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Phase 4A: Home summary and one check button, Settings applied at once (daily
 check, restore, fortnite-on-linux cleanup, diagnostics), tray-only starts,
 friendlier compatibility wording, theme-aware colours."""

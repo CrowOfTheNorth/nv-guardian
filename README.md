@@ -452,7 +452,7 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 ## Decisions made in Phase 4B part 1
 
 - **Flatpak sync lives in signed-nvidia** (`flatpak-sync`, ported from CrowOfTheNorth's
-  MIT nvidia-flatpak-sync). `update` prepares it; a oneshot
+  MIT-licensed nvidia-flatpak-sync). `update` prepares it; a oneshot
   `signed-nvidia-flatpak.service` finishes it after the reboot, for the
   driver that actually loaded. Only `GL`/`GL32` runtimes whose id matches
   `org.freedesktop.Platform.GL(32).nvidia-<version>` are touched, never
@@ -493,4 +493,11 @@ Drivers and signing by [Universal Blue](https://universal-blue.org/);
 `nvidia-driver-selinux` from [negativo17](https://negativo17.org/). The idea
 of using Universal Blue's signed modules on stock Fedora came from AmilieFOSS
 and deandark ([FortniteOnLinux](https://deandark.me/FortniteOnLinux/)). The
-Flatpak runtime sync is ported from nvidia-flatpak-sync (MIT, by CrowOfTheNorth).
+Flatpak sync based on nvidia-flatpak-sync (MIT, by CrowOfTheNorth).
+
+## License
+
+GPL-3.0-or-later; see [LICENSE](LICENSE). Copyright 2026 NV Guardian
+contributors. Every source file carries an `SPDX-License-Identifier:
+GPL-3.0-or-later` header. The Flatpak sync in signed-nvidia is based on
+nvidia-flatpak-sync, which is MIT-licensed (compatible with the GPL).

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Phase 3: GPU probe, setup stage derivation, the fake helper's effects, and
 the setup assistant end to end with --fake-backend fixtures."""
 

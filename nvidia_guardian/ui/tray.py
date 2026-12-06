@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """System tray icon (moved from ``QtTrayManager`` in the archived ``dev/visual_test.py``).
 
 Changes from the archive:

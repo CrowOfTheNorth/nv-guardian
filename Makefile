@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Development install of the root helper and its polkit policy.
 # The RPM (Phase 4) will replace this. Run `sudo make install-helper` yourself;
 # nothing here runs as part of the tests.

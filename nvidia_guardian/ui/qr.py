@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """QR code of the blue-screen steps, so they can be read on a phone.
 
 Uses the optional ``qrcode`` module (``sudo dnf install python3-qrcode``)

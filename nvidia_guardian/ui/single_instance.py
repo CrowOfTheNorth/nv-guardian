@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """One NV Guardian per user.
 
 The first instance listens on a local socket. A second start (for example

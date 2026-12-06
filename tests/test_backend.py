@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Progress parsing, backend resolution, the root helper's allowlist, and the
 QProcess runners (driven by the fake helper and stub scripts)."""
 

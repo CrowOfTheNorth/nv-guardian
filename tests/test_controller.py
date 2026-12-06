@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Controller end to end with --fake-backend fixtures: popup, skip/snooze,
 watcher refresh, update runs and their end states. Nothing touches the system."""
 

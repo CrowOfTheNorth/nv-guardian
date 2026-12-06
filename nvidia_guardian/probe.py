@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Facts Guardian gathers itself (no root): which GPUs, and Atomic Fedora.
 
 The open NVIDIA kernel modules that Universal Blue signs need a Turing or

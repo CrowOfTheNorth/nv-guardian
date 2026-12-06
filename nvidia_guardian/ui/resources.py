@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """App icon and the per-state tray icons.
 
 One ``QIcon`` holds every shipped size of CrowOfTheNorth's icon, so Qt (and Plasma's

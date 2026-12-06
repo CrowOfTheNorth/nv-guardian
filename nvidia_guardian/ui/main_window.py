@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The one NV Guardian window (plan: "UI layout: one main window").
 
 A left sidebar (icon, name, sections, and About at the bottom) and a

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Asynchronous backend calls (QProcess). Nothing here blocks the GUI thread.
 
 - ``ActionRunner`` runs one helper action (``pkexec helper update`` …),

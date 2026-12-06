@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Stand-in for the root helper, used only with ``--fake-backend DIR``.
 
 ``python3 -m nvidia_guardian.fake_helper DIR ACTION`` prints ``DIR/ACTION.out``

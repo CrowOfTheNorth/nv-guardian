@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """User settings (``~/.config/nvidia-guardian/settings.json``) and autostart.
 
 Skip / snooze rules (see the plan, Phase 2):

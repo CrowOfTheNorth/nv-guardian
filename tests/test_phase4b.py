@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Phase 4B part 1: Flatpak runtime sync, taking over from nvidia-flatpak-sync,
 the guided uninstall, About/Support, one notification style, single instance."""
 
@@ -513,3 +516,21 @@ def test_desktop_entries():
     assert "Name=Uninstall NV Guardian\n" in remove
     assert "Exec=nvidia-guardian --uninstall\n" in remove
 
+
+
+# ---- license ------------------------------------------------------------------------------------
+
+def test_every_source_file_has_the_gpl_header():
+    root = Path(__file__).resolve().parent.parent
+    files = [*root.glob("nvidia_guardian/**/*.py"), *root.glob("tests/*.py"),
+             *root.glob("tools/*.py"), root / "helper" / "nvidia-guardian-helper", root / "Makefile"]
+    for path in files:
+        head = path.read_text(encoding="utf-8").splitlines()[:4]
+        assert "# SPDX-License-Identifier: GPL-3.0-or-later" in head, path
+    assert "Version 3, 29 June 2007" in (root / "LICENSE").read_text(encoding="utf-8")
+
+
+def test_about_page_says_gpl():
+    from nvidia_guardian.ui.about_page import LICENSE_TEXT
+
+    assert LICENSE_TEXT == "License: GPL-3.0-or-later"

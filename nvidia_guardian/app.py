@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Application entry point: ``python3 -m nvidia_guardian``.
 
 Replaces the archived ``agent/app.py`` and ``daemon/app.py`` stubs (one

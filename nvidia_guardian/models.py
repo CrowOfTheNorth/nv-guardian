@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Data contracts.
 
 ``DriverVersionInfo`` is carried over from the archive. The rest model the

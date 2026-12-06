@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """In-process event bus (carried over from the archived ``shared/event_bus.py``).
 
 Change from the original: subscribing the same handler twice is a no-op, so

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """CrowOfTheNorth's icon: every size ships, one QIcon holds them all, state dots, no NVIDIA artwork."""
 
 import fnmatch

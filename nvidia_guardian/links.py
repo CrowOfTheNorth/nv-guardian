@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Every web address NV Guardian shows, in one place.
 
 CrowOfTheNorth's GitHub account name is about to change, so the account is ONE
@@ -11,7 +14,7 @@ from __future__ import annotations
 
 # TODO(CrowOfTheNorth): the new GitHub account name. Placeholder until it's picked.
 GITHUB_ACCOUNT = "YOUR-GITHUB-NAME"
-REPO_NAME = "nvidia-guardian"
+REPO_NAME = "nv-guardian"
 
 PLACEHOLDER = "YOUR-GITHUB-NAME"
 

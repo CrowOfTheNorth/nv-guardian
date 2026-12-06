@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Uninstalling NV Guardian: which steps run, in what order, and the user's
 own files. No Qt here; ``ui/uninstall_page.py`` shows it and the controller
 runs the steps.

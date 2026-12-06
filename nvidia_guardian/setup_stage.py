@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Which setup step this computer is on, derived from real state only.
 
 ``derive_stage`` looks at ``signed-nvidia status/check/kargs --json`` and

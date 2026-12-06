@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The About page (bottom of the sidebar): what NV Guardian is, who it builds
 on, and how to support it. The only place with the "Support" button; never in
 popups, the tray, setup or uninstall.
@@ -31,9 +34,9 @@ CREDITS = [
     ("negativo17", links.NEGATIVO17_URL, "NVIDIA driver packaging (nvidia-driver-selinux)"),
     ("AmilieFOSS and deandark (FortniteOnLinux)", links.FORTNITE_ON_LINUX_URL,
      "the first scripts that used Universal Blue's signed driver on Fedora"),
-    ("nvidia-flatpak-sync", None, "keeping the Flatpak graphics runtime in step (MIT)"),
+    ("nvidia-flatpak-sync", None, "the Flatpak graphics runtime sync is based on it (MIT)"),
 ]
-LICENSE_TEXT = "License: MIT"
+LICENSE_TEXT = "License: GPL-3.0-or-later"
 
 
 def _note(text: str = "") -> QLabel:

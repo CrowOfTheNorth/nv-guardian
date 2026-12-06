@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Read-only detection of the GPU and the loaded NVIDIA driver.
 
 Adapted from ``DriverChecker.get_installed_info`` in the archived
