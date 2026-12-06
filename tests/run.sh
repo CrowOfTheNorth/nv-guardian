@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Offline tests for signed-nvidia. No root, no network, no changes outside a
 # temp dir: root-only and network commands are replaced with stubs.

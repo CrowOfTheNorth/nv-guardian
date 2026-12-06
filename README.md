@@ -283,6 +283,6 @@ The idea of using Universal Blue's signed modules on stock Fedora came from the 
 
 ## License
 
-GPL-3.0-or-later; see [LICENSE](LICENSE). Copyright 2026 NV Guardian contributors.
+GPL-3.0-or-later; see [LICENSE](LICENSE). Copyright (C) 2026 CrowOfTheNorth.
 The Flatpak sync is based on nvidia-flatpak-sync, which is MIT-licensed (compatible
 with the GPL).
