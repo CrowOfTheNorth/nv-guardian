@@ -1,12 +1,11 @@
-# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """The About page (bottom of the sidebar): what NV Guardian is, who it builds
 on, and how to support it. The only place with the "Support" button; never in
 popups, the tray, setup or uninstall.
 
-Every web address comes from ``nvidia_guardian.links``. While the GitHub
-account there is still the placeholder, our own links are shown greyed out.
+Every web address comes from ``nvidia_guardian.links``.
 """
 
 from __future__ import annotations
@@ -28,7 +27,6 @@ SUPPORT_TEXT = ("NV Guardian is free. If it saves you time, you can support its 
                 "development on GitHub Sponsors.")
 UBLUE_NOTE = ("NV Guardian relies on Universal Blue's signed drivers. Consider supporting "
               'them too: <a href="{url}">universal-blue.org</a>')
-LINKS_PENDING = "The project's web links will be added with the first public release."
 CREDITS = [
     ("Universal Blue", links.UBLUE_URL, "builds and signs the NVIDIA driver"),
     ("negativo17", links.NEGATIVO17_URL, "NVIDIA driver packaging (nvidia-driver-selinux)"),
@@ -37,6 +35,7 @@ CREDITS = [
     ("nvidia-flatpak-sync", None, "the Flatpak graphics runtime sync is based on it (MIT)"),
 ]
 LICENSE_TEXT = "License: GPL-3.0-or-later"
+COPYRIGHT_TEXT = "Copyright (C) 2026 CrowOfTheNorth"
 
 
 def _note(text: str = "") -> QLabel:
@@ -71,25 +70,19 @@ class AboutPage(QWidget):
         layout.addLayout(head)
         layout.addWidget(_note(DESCRIPTION))
 
-        ready = links.links_ready()
         row = QHBoxLayout()
         self.repo_button = QPushButton("Project page")
         self.repo_button.clicked.connect(lambda: self.url_requested.emit(links.REPO_URL))
         self.issues_button = QPushButton("Report a problem")
         self.issues_button.clicked.connect(lambda: self.url_requested.emit(links.ISSUES_URL))
         for b in (self.repo_button, self.issues_button):
-            b.setEnabled(ready)
             row.addWidget(b)
         row.addStretch()
         layout.addLayout(row)
-        self.pending_label = _note(LINKS_PENDING)
-        self.pending_label.setVisible(not ready)
-        layout.addWidget(self.pending_label)
 
         box, sl = card()
         sl.addWidget(_note(SUPPORT_TEXT))
         self.support_button = QPushButton(SUPPORT_BUTTON)
-        self.support_button.setEnabled(ready)
         self.support_button.clicked.connect(lambda: self.url_requested.emit(links.SPONSORS_URL))
         sl.addWidget(self.support_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.ublue_note = _note(UBLUE_NOTE.format(url=links.UBLUE_URL))
@@ -108,4 +101,4 @@ class AboutPage(QWidget):
             label.linkActivated.connect(self.url_requested.emit)
             cl.addWidget(label)
         layout.addWidget(box)
-        layout.addWidget(_note(LICENSE_TEXT))
+        layout.addWidget(_note(f"{COPYRIGHT_TEXT} · {LICENSE_TEXT}"))

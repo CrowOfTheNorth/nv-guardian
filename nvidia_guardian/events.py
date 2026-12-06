@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """In-process event bus (carried over from the archived ``shared/event_bus.py``).

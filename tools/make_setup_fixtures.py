@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Write the setup-assistant fixtures under ``tests/fixtures/setup-*``.
 

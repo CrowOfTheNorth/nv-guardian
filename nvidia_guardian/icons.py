@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """CrowOfTheNorth's NV Guardian icon, in every size that ships (no Qt here).

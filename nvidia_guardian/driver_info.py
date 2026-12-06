@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Read-only detection of the GPU and the loaded NVIDIA driver.

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Phase 4B part 1: Flatpak runtime sync, taking over from nvidia-flatpak-sync,
@@ -460,16 +460,18 @@ def test_about_page_and_support(qapp, started, monkeypatch):
     about = ctl.about
     assert about.support_button.text() == SUPPORT_BUTTON
     assert about.version_label.text().startswith("Version ")
-    # Placeholder account: our own links are greyed out, Settings' link goes to About.
-    assert not links.links_ready() and not about.support_button.isEnabled()
+    assert about.support_button.isEnabled() and about.repo_button.isEnabled()
+    about.support_button.click()
+    about.repo_button.click()
+    about.issues_button.click()
+    assert opened == ["https://github.com/sponsors/CrowOfTheNorth",
+                      "https://github.com/CrowOfTheNorth/nv-guardian",
+                      "https://github.com/CrowOfTheNorth/nv-guardian/issues"]
     ctl.open_settings()
     ctl.settings_page.support_link.linkActivated.emit("support")
-    assert ctl.main.current_page() == PAGE_ABOUT and opened == []
-    about.ublue_note.linkActivated.emit(links.UBLUE_URL)
-    assert opened == [links.UBLUE_URL]
-    monkeypatch.setattr(links, "GITHUB_ACCOUNT", "someone")
-    ctl.open_support()
     assert opened[-1] == links.SPONSORS_URL
+    about.ublue_note.linkActivated.emit(links.UBLUE_URL)
+    assert opened[-1] == links.UBLUE_URL
 
 
 def test_support_never_in_popups_tray_setup_or_uninstall():
@@ -527,10 +529,12 @@ def test_every_source_file_has_the_gpl_header():
     for path in files:
         head = path.read_text(encoding="utf-8").splitlines()[:4]
         assert "# SPDX-License-Identifier: GPL-3.0-or-later" in head, path
+        assert "# SPDX-FileCopyrightText: 2026 CrowOfTheNorth" in head, path
     assert "Version 3, 29 June 2007" in (root / "LICENSE").read_text(encoding="utf-8")
 
 
 def test_about_page_says_gpl():
-    from nvidia_guardian.ui.about_page import LICENSE_TEXT
+    from nvidia_guardian.ui.about_page import COPYRIGHT_TEXT, LICENSE_TEXT
 
     assert LICENSE_TEXT == "License: GPL-3.0-or-later"
+    assert COPYRIGHT_TEXT == "Copyright (C) 2026 CrowOfTheNorth"

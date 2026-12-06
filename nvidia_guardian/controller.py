@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 NV Guardian contributors
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Glue between the backend and the UI.
@@ -596,12 +596,8 @@ class AppController(QObject):
         QDesktopServices.openUrl(QUrl(url))
 
     def open_support(self) -> None:
-        """Settings' "Support development" link: Sponsors, or the About page
-        while the project's address isn't known yet."""
-        if links.links_ready():
-            self.open_url(links.SPONSORS_URL)
-        else:
-            self.open_about()
+        """Settings' "Support development" link: GitHub Sponsors."""
+        self.open_url(links.SPONSORS_URL)
 
     # ---- uninstall --------------------------------------------------------------------
 

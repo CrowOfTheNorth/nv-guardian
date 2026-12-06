@@ -470,19 +470,16 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   asked once and kept in memory only until the last step that needs it.
   "Restart to finish" asks logind directly (`systemctl reboot`), because the
   helper may be gone by then.
-- **Links:** `nvidia_guardian/links.py` holds `GITHUB_ACCOUNT` (placeholder
-  `YOUR-GITHUB-NAME` until CrowOfTheNorth picks the new account) and `REPO_NAME`; every
-  URL is built from them. While it's the placeholder, the About page's own
-  links are greyed out and Settings' "Support development" opens About. A test
-  makes sure no other module contains a github.com address of ours.
+- **Links:** `nvidia_guardian/links.py` holds `GITHUB_ACCOUNT`
+  (`CrowOfTheNorth`) and `REPO_NAME` (`nv-guardian`); every URL is built from
+  them. A test makes sure no other module contains a github.com address of ours.
 - **Support** appears only on the About page and as one small link at the
   bottom of Settings; never in popups, the tray, setup or the uninstall.
 
 ## Support the project
 
 NV Guardian is free. If it helps you, you can support its development on
-GitHub Sponsors (the link goes here once the project's GitHub account is
-final; see `.github/FUNDING.yml`).
+[GitHub Sponsors](https://github.com/sponsors/CrowOfTheNorth).
 
 NV Guardian relies on [Universal Blue](https://universal-blue.org/)'s signed
 drivers. Consider supporting them too.
@@ -497,7 +494,7 @@ Flatpak sync based on nvidia-flatpak-sync (MIT, by CrowOfTheNorth).
 
 ## License
 
-GPL-3.0-or-later; see [LICENSE](LICENSE). Copyright 2026 NV Guardian
-contributors. Every source file carries an `SPDX-License-Identifier:
+GPL-3.0-or-later; see [LICENSE](LICENSE). Copyright (C) 2026
+CrowOfTheNorth. Every source file carries an `SPDX-License-Identifier:
 GPL-3.0-or-later` header. The Flatpak sync in signed-nvidia is based on
 nvidia-flatpak-sync, which is MIT-licensed (compatible with the GPL).
