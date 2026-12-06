@@ -120,6 +120,13 @@ driver is installed and the image has a different driver or kernel. On a network
 it records `error` and keeps the last good values. It never makes up a version.
 `held_days` counts days since an update first became available without being installed.
 
+`status --json` also reports `boot_id` (this boot) and `requested_in_boot`
+(`enroll`, `delete`, `kargs`): the boot in which `setup`, `mok-cleanup` or
+`kargs --apply` last queued its change. Same boot → reboot to finish;
+different boot and still not done → the change didn't take (for example
+the blue MOK screen was missed), so offer to try again. Stored in
+`/var/lib/signed-nvidia/requests`.
+
 `update --progress` adds lines like `@@PROGRESS 4 8 Installing the new kernel and driver`.
 The message is shown to end users as is, so it uses plain words (no package or tool names).
 

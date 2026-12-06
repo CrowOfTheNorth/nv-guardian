@@ -318,6 +318,41 @@ sn "$T/noisy-status.sh" status --json
 expect "status --json: stdout starts with '{'" test "${OUT:0:1}" = "{"
 
 # ---------------------------------------------------------------------------
+echo "# boot-scoped requests (missed MOK screen / pending reboot detection)"
+echo "boot-A" > "$T/boot_id"
+cat > "$T/req.sh" <<'EOF'
+source "$SN_T/common.sh"
+BOOT_ID_FILE="$SN_T/boot_id"
+EOF
+rm -f "$T/state/requests"
+sn "$T/req.sh" status --json
+expect "status --json: boot_id reported" test "$(jqv .boot_id)" = boot-A
+expect "status --json: no requests yet" test "$(jqv '.requested_in_boot.enroll')" = null
+cat > "$T/req-setup.sh" <<'EOF'
+source "$SN_T/setup.sh"
+BOOT_ID_FILE="$SN_T/boot_id"
+EOF
+SN_STDIN="$T/pw" sn "$T/req-setup.sh" setup --password-stdin
+expect "setup records the boot that queued enrollment" grep -qx 'ENROLL=boot-A' "$T/state/requests"
+cat > "$T/req-mok.sh" <<'EOF'
+source "$SN_T/mok.sh"
+BOOT_ID_FILE="$SN_T/boot_id"
+EOF
+echo "boot-B" > "$T/boot_id"
+mkcert MOK-0003.der "/C=US/ST=None/L=None/O=fedora/OU=fedora/CN=fedora_1700000000_0123abcd/emailAddress=akmods@fedora"
+SN_STDIN="$T/pw" sn "$T/req-mok.sh" mok-cleanup --password-stdin --yes
+expect "mok-cleanup records the boot that queued deletion" grep -qx 'DELETE=boot-B' "$T/state/requests"
+expect "mok-cleanup keeps the enrollment record" grep -qx 'ENROLL=boot-A' "$T/state/requests"
+sn "$T/req.sh" status --json
+expect "status --json: enroll request boot" test "$(jqv '.requested_in_boot.enroll')" = boot-A
+expect "status --json: delete request boot" test "$(jqv '.requested_in_boot.delete')" = boot-B
+expect "requests file is world-readable" test "$(stat -c %a "$T/state/requests")" = 644
+echo "boot-C" > "$T/boot_id"
+before=$(cat "$T/state/requests")
+SN_STDIN="$T/pw" sn "$T/req-setup.sh" setup --dry-run --password-stdin
+expect "dry runs never record requests" test "$(cat "$T/state/requests")" = "$before"
+
+# ---------------------------------------------------------------------------
 echo "# adopt"
 cat > "$T/adopt.sh" <<'EOF'
 source "$SN_T/common.sh"

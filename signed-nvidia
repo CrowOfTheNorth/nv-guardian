@@ -526,6 +526,27 @@ notify_desktop() {
 }
 
 # ---------------------------------------------------------------------------
+# Boot-scoped requests: which boot queued a MOK enrollment/deletion or applied
+# kernel arguments. A front end compares these with the current boot id to
+# tell "reboot to finish" from "you rebooted but it didn't take" (e.g. the
+# blue MOK screen was missed).
+# ---------------------------------------------------------------------------
+BOOT_ID_FILE="/proc/sys/kernel/random/boot_id"
+boot_id() { cat "$BOOT_ID_FILE" 2>/dev/null || true; }
+
+record_request() {  # ENROLL | DELETE | KARGS
+  (( DRY_RUN )) && return 0
+  mkdir -p "$STATE_DIR"
+  local f="$STATE_DIR/requests" id
+  id=$(boot_id)
+  { grep -v "^$1=" "$f" 2>/dev/null || true; printf '%s=%s\n' "$1" "$id"; } > "$f.new"
+  mv "$f.new" "$f"
+  chmod 0644 "$f"
+}
+
+request_boot() { sed -n "s/^$1=//p" "$STATE_DIR/requests" 2>/dev/null | tail -n1; }
+
+# ---------------------------------------------------------------------------
 # State: last install (state) and last update check (available.state)
 # ---------------------------------------------------------------------------
 save_state() {
@@ -911,6 +932,7 @@ cmd_setup() {
       info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
       run mokutil --import "$KEY_PATH"
     fi
+    record_request ENROLL
     log "Reboot, choose Enroll MOK > Continue > Yes, enter the password, then run: sudo $PROG update"
     if (( DRY_RUN )); then return 0; fi
     return "$EX_REBOOT_REQUIRED"
@@ -1076,6 +1098,7 @@ cmd_mok_cleanup() {
     info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
     run mokutil --delete "${del_files[@]}"
   fi
+  record_request DELETE
   log "Reboot, press a key at the blue MOK screen, choose Delete MOK > Continue > Yes, enter the password, Reboot."
   if (( DRY_RUN )); then return 0; fi
   return "$EX_REBOOT_REQUIRED"
@@ -1110,6 +1133,7 @@ cmd_kargs() {
       log "Adding EAC kernel arguments to every boot entry: ${EAC_ARGS[*]}"
       run grubby --update-kernel=ALL --args="${EAC_ARGS[*]}"
       applied=1
+      record_request KARGS
       if (( ! DRY_RUN )); then read_entries; fi
     else
       log "Every boot entry already has: ${EAC_ARGS[*]}"
@@ -1444,7 +1468,11 @@ cmd_status() {
     printf '"foreign_moks":%s,' "$(json_str_array "${FOREIGN_MOKS[@]}")"
     printf '"mok_delete_pending":%s,' "$(json_bool "$MOK_DELETE_PENDING")"
     printf '"akmod_installed":%s,' "$(json_bool "$akmod")"
-    printf '"fortnite_on_linux":%s' "$(json_bool "$fol")"
+    printf '"fortnite_on_linux":%s,' "$(json_bool "$fol")"
+    printf '"boot_id":%s,' "$(json_opt "$(boot_id)")"
+    printf '"requested_in_boot":{"enroll":%s,"delete":%s,"kargs":%s}' \
+      "$(json_opt "$(request_boot ENROLL)")" "$(json_opt "$(request_boot DELETE)")" \
+      "$(json_opt "$(request_boot KARGS)")"
     printf '}\n'
     } >&3
   else
