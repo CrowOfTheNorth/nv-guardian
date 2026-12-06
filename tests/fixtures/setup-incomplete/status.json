@@ -30,5 +30,11 @@
   ],
   "mok_delete_pending": false,
   "akmod_installed": false,
-  "fortnite_on_linux": false
+  "fortnite_on_linux": false,
+  "boot_id": "boot-1",
+  "requested_in_boot": {
+    "enroll": null,
+    "delete": null,
+    "kargs": null
+  }
 }

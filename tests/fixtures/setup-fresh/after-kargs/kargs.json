@@ -1,0 +1,18 @@
+{
+  "required": [
+    "lockdown=integrity",
+    "sysctl.kernel.kexec_load_disabled=1",
+    "iommu.passthrough=0",
+    "intel_iommu=on"
+  ],
+  "running_missing": [
+    "lockdown=integrity",
+    "sysctl.kernel.kexec_load_disabled=1",
+    "iommu.passthrough=0",
+    "intel_iommu=on"
+  ],
+  "kernels": null,
+  "boot_entries_ok": null,
+  "reboot_required": false,
+  "applied": false
+}

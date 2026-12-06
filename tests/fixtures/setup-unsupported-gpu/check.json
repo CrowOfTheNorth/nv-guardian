@@ -1,0 +1,81 @@
+{
+  "version": "0.2.0",
+  "kernel": "7.3.6-300.fc45.x86_64",
+  "overall": "fail",
+  "fails": 4,
+  "warns": 0,
+  "checks": [
+    {
+      "id": "secure_boot",
+      "status": "pass",
+      "message": "Secure Boot enabled",
+      "fix_hint": null
+    },
+    {
+      "id": "tpm",
+      "status": "pass",
+      "message": "TPM 2.0 present",
+      "fix_hint": null
+    },
+    {
+      "id": "iommu",
+      "status": "pass",
+      "message": "IOMMU active",
+      "fix_hint": null
+    },
+    {
+      "id": "lockdown",
+      "status": "pass",
+      "message": "Kernel lockdown: none [integrity] confidentiality",
+      "fix_hint": null
+    },
+    {
+      "id": "kexec",
+      "status": "pass",
+      "message": "kexec disabled",
+      "fix_hint": null
+    },
+    {
+      "id": "bpf_lsm",
+      "status": "pass",
+      "message": "BPF LSM active",
+      "fix_hint": null
+    },
+    {
+      "id": "unsigned_modules",
+      "status": "pass",
+      "message": "no unsigned modules loaded",
+      "fix_hint": null
+    },
+    {
+      "id": "module_signer",
+      "status": "fail",
+      "message": "nvidia is signed by akmods local key, not a trusted key",
+      "fix_hint": "sudo signed-nvidia update"
+    },
+    {
+      "id": "foreign_mok",
+      "status": "fail",
+      "message": "self-enrolled MOK found: akmods local key",
+      "fix_hint": "sudo signed-nvidia mok-cleanup"
+    },
+    {
+      "id": "akmod_installed",
+      "status": "fail",
+      "message": "akmod-nvidia (RPM Fusion) is installed",
+      "fix_hint": "sudo signed-nvidia update"
+    },
+    {
+      "id": "gpu_blacklist",
+      "status": "pass",
+      "message": "nouveau and nova_core are blacklisted and not loaded",
+      "fix_hint": null
+    },
+    {
+      "id": "kargs",
+      "status": "fail",
+      "message": "missing kernel arguments: lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on",
+      "fix_hint": "sudo signed-nvidia kargs --apply"
+    }
+  ]
+}

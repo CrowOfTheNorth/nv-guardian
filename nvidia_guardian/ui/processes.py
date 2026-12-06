@@ -14,7 +14,15 @@ import logging
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
 from nvidia_guardian.backend import Command, parse_progress
-from nvidia_guardian.models import CheckResult, StatusInfo, load_json_object, read_available
+from nvidia_guardian.models import (
+    CheckResult,
+    KargsInfo,
+    StatusInfo,
+    load_json_object,
+    read_available,
+)
+from nvidia_guardian.probe import SystemFacts, parse_lspci
+from nvidia_guardian.setup_stage import SetupFacts
 from nvidia_guardian.snapshot import Snapshot
 
 log = logging.getLogger(__name__)
@@ -138,8 +146,14 @@ class ActionRunner(QObject):
         self.finished.emit(self._action, code)
 
 
-class SnapshotLoader(QObject):
-    loaded = Signal(object)  # Snapshot
+class _MultiLoader(QObject):
+    """Runs several read-only commands in parallel and emits once they're all done.
+
+    ``sources()`` returns ``{name: (Command | None, fallback)}``; when the
+    command is None, ``fallback()`` gives the text (fake backend fixtures).
+    A command that can't start yields None. Overlapping ``load()`` calls are
+    coalesced into one more load.
+    """
 
     def __init__(self, backend, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -149,21 +163,26 @@ class SnapshotLoader(QObject):
         self._again = False
         self._finished: list[QProcess] = []  # released at the next load (see ActionRunner._done)
 
+    def sources(self) -> dict:
+        raise NotImplementedError
+
+    def build(self, results: dict[str, str | None]):
+        raise NotImplementedError
+
     def is_loading(self) -> bool:
         return bool(self._pending)
 
     def load(self) -> None:
         if self._pending:
-            self._again = True  # coalesce: reload once the current load is done
+            self._again = True
             return
         self._results = {}
         for old in self._finished:
             old.setParent(None)
         self._finished = []
-        for name in ("status", "check"):
-            cmd = self._backend.read_command(name)
+        for name, (cmd, fallback) in self.sources().items():
             if cmd is None:
-                self._results[name] = self._backend.read_fixture(name)
+                self._results[name] = fallback()
                 continue
             proc = _make_process(self, cmd)
             proc.finished.connect(lambda *_a, n=name: self._on_done(n))
@@ -194,12 +213,38 @@ class SnapshotLoader(QObject):
             self._emit()
 
     def _emit(self) -> None:
-        snap = build_snapshot(self._results.get("status"), self._results.get("check"),
-                              read_available(self._backend.available_path))
-        self.loaded.emit(snap)
+        self.loaded.emit(self.build(self._results))
         if self._again:
             self._again = False
             self.load()
+
+
+class SnapshotLoader(_MultiLoader):
+    loaded = Signal(object)  # Snapshot
+
+    def sources(self) -> dict:
+        b = self._backend
+        return {n: (b.read_command(n), lambda n=n: b.read_fixture(n)) for n in ("status", "check")}
+
+    def build(self, results):
+        return build_snapshot(results.get("status"), results.get("check"),
+                              read_available(self._backend.available_path))
+
+
+class SetupLoader(_MultiLoader):
+    """Everything the setup assistant needs: status, check, kargs and the GPU list."""
+
+    loaded = Signal(object)  # SetupFacts
+
+    def sources(self) -> dict:
+        b = self._backend
+        src = {n: (b.read_command(n), lambda n=n: b.read_fixture(n))
+               for n in ("status", "check", "kargs")}
+        src["lspci"] = (b.lspci_command(), b.lspci_fixture)
+        return src
+
+    def build(self, results):
+        return build_setup_facts(results, atomic=self._backend.is_atomic())
 
 
 def build_snapshot(status_text: str | None, check_text: str | None, available) -> Snapshot:
@@ -215,3 +260,16 @@ def build_snapshot(status_text: str | None, check_text: str | None, available) -
     else:
         snap.errors.append("check --json gave no valid JSON")
     return snap
+
+
+def build_setup_facts(results: dict[str, str | None], atomic: bool) -> SetupFacts:
+    st = load_json_object(results.get("status"))
+    ck = load_json_object(results.get("check"))
+    kg = load_json_object(results.get("kargs"))
+    lspci = results.get("lspci")
+    return SetupFacts(
+        status=StatusInfo.from_dict(st) if st is not None else None,
+        check=CheckResult.from_dict(ck) if ck is not None else None,
+        kargs=KargsInfo.from_dict(kg) if kg is not None else None,
+        system=SystemFacts(gpus=parse_lspci(lspci), atomic=atomic, lspci_ok=lspci is not None),
+    )

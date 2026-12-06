@@ -4,13 +4,47 @@
 line by line (with a short pause so progress is visible) and exits with the
 number in ``DIR/ACTION.exit`` (default 0). It never runs anything else.
 Set ``NG_FAKE_DELAY`` (seconds per line, default 0.3) to change the pause.
+
+After a successful run (exit 0, 10 or 20) it simulates the action's effect:
+the files in ``DIR/after-ACTION-N/`` (N = how many times ACTION has run,
+counted in ``DIR/.fake-runs.json``) or else ``DIR/after-ACTION/`` are
+copied over ``DIR``. A "reboot" can then move the fake machine to its next
+state, so the setup assistant can be walked through end to end.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import sys
 import time
+
+SUCCESS = (0, 10, 20)
+PASSWORD_ACTIONS = ("setup", "mok-cleanup")
+
+
+def apply_effects(directory: str, action: str) -> str | None:
+    """Copy the matching after-* folder over ``directory``; returns its name."""
+    runs_file = os.path.join(directory, ".fake-runs.json")
+    try:
+        with open(runs_file, encoding="utf-8") as fh:
+            runs = json.load(fh)
+    except (OSError, ValueError):
+        runs = {}
+    n = int(runs.get(action, 0)) + 1
+    runs[action] = n
+    with open(runs_file, "w", encoding="utf-8") as fh:
+        json.dump(runs, fh)
+    for name in (f"after-{action}-{n}", f"after-{action}"):
+        src = os.path.join(directory, name)
+        if os.path.isdir(src):
+            for entry in os.listdir(src):
+                path = os.path.join(src, entry)
+                if os.path.isfile(path):
+                    shutil.copyfile(path, os.path.join(directory, entry))
+            return name
+    return None
 
 
 def main(argv: list[str]) -> int:
@@ -21,6 +55,13 @@ def main(argv: list[str]) -> int:
     if "/" in action or action.startswith("."):
         return 2
     print(f"[FAKE BACKEND] replaying {action} from {directory}", flush=True)
+    if action in PASSWORD_ACTIONS:
+        # Like signed-nvidia --password-stdin: one line, 8-256 characters, never echoed.
+        pw = sys.stdin.readline().rstrip("\n")
+        if not 8 <= len(pw) <= 256:
+            print("[FAKE BACKEND] error: no valid one-time password on stdin", flush=True)
+            return 1
+        print(f"[FAKE BACKEND] one-time password received ({len(pw)} characters)", flush=True)
     try:
         delay = float(os.environ.get("NG_FAKE_DELAY", "0.3"))
     except ValueError:
@@ -34,9 +75,14 @@ def main(argv: list[str]) -> int:
         print(f"[FAKE BACKEND] no {action}.out fixture", flush=True)
     try:
         with open(os.path.join(directory, f"{action}.exit"), encoding="utf-8") as fh:
-            return int(fh.read().strip() or 0)
+            code = int(fh.read().strip() or 0)
     except (FileNotFoundError, ValueError):
-        return 0
+        code = 0
+    if code in SUCCESS:
+        applied = apply_effects(directory, action)
+        if applied:
+            print(f"[FAKE BACKEND] applied {applied}", flush=True)
+    return code
 
 
 if __name__ == "__main__":

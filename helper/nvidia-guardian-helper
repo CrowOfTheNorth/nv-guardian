@@ -32,6 +32,8 @@ ACTIONS = {
     "setup": ("setup", "--password-stdin"),
     "mok-cleanup": ("mok-cleanup", "--password-stdin", "--yes"),
     "kargs": ("kargs", "--apply"),
+    "adopt": ("adopt",),
+    "adopt-no-timer": ("adopt", "--no-timer"),
 }
 # Actions that don't go through signed-nvidia.
 SYSTEM_ACTIONS = {

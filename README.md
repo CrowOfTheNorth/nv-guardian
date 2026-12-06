@@ -18,7 +18,7 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
 | 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, v0.2.0) |
 | 2. Tray + update popups wired to real data | **Done** |
-| 3. First-run setup wizard | Not started |
+| 3. First-run setup assistant | **Done** |
 | 4. Settings, restore, logs, packaging | Not started |
 
 What works now:
@@ -50,6 +50,33 @@ What works now:
 - **Settings:** popup on/off, "Remind me later" default, start at login
   (`~/.config/autostart/nvidia-guardian.desktop`), forget skipped version.
   Stored in `~/.config/nvidia-guardian/settings.json` (honours `XDG_CONFIG_HOME`).
+- **Setup assistant** (Phase 3): opens on launch until setup is confirmed, and
+  from Game compatibility check → "Open setup assistant". It always shows the
+  first step this computer still needs, worked out from real state
+  (`status`/`check`/`kargs --json`, `lspci`, `/run/ostree-booted`), so it
+  resumes by itself after every restart and never repeats a finished step:
+  1. Unsupported (Atomic Fedora, no NVIDIA card, pre-Turing card) or the
+     driver status can't be read → explains why, nothing to do.
+  2. Firmware settings off (Secure Boot, TPM, IOMMU) → what to change in the
+     BIOS/UEFI, **Check again**.
+  3. "What will happen" (only when the driver is really being switched).
+  4. Startup settings missing → **Apply**, then restart.
+  5. Security key not added → one-time password (twice, 8+ characters, sent
+     to the helper's stdin, never logged or stored) → illustrated guide to the
+     blue screen (drawn mockups, step by step, plus "Show these steps on my
+     phone") → **Reboot now**.
+  6. Driver not installed/running → same progress view as the update window → restart.
+  7. Old akmods key still trusted → new one-time password → "Delete" guide → restart.
+  8. Anything else still failing → plain list, **Check again**.
+  9. All good → "You're ready for anti-cheat games" or, when nothing had to
+     change (like a fortnite-on-linux machine), "Your NVIDIA driver is
+     already set up for anti-cheat games", with **Start NV Guardian when I
+     sign in** and **Check for driver updates every day** → one password
+     prompt (helper `adopt`), then the tray.
+
+  A restart that didn't do its job (the blue screen was missed, the settings
+  didn't take) is detected from the boot in which signed-nvidia queued the
+  change versus the current boot, and the page says so plainly.
 - Nothing blocks the GUI thread: backend calls are `QProcess`, release notes
   use `QNetworkAccessManager`, GPU detection uses the thread pool.
 
@@ -57,7 +84,7 @@ Normal screens never show internal names (check-update, MOK, kargs, polkit,
 exit codes); those go only in the collapsible log. A test enforces this for
 every fixture scenario.
 
-Not yet: the setup wizard (Phase 3), restore and logs (Phase 4).
+Not yet: restore, logs and packaging (Phase 4).
 
 ## Requirements (Fedora packages, no venv)
 
@@ -66,7 +93,11 @@ broke the old 3.14 venvs:
 
 ```bash
 sudo dnf install python3-pyside6 python3-pytest
+sudo dnf install python3-qrcode   # optional: QR code for "Show these steps on my phone"
 ```
+
+Without `python3-qrcode`, "Show these steps on my phone" shows the steps as
+large text to photograph instead.
 
 Python 3.12 or newer is required (Fedora 45 ships 3.15). PySide6 is deliberately
 not listed in `pyproject.toml`, so pip never replaces Fedora's copy.
@@ -104,11 +135,30 @@ tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 | `reboot-pending` | Reboot badge |
 | `offline` | Warning; "Check for updates now" fails politely |
 | `update-fails` | Update stops at step 4, log opens, Update now can retry |
-| `setup-incomplete` | Warning; readiness list shows two ✘ items |
+| `setup-incomplete` | Warning; readiness list shows two ✘ items; the assistant opens at the startup settings |
+| `setup-fresh` | RPM Fusion driver: walk the whole switch, from "What will happen" to the final screen (see below) |
+| `setup-key-missed` | Restarted but the blue screen was missed: "The security key wasn't added", try again |
+| `setup-remove-key` | Universal Blue driver running, old key still there: opens at "Remove the old security key" |
+| `setup-already-fortnite` | Already set up by fortnite-on-linux: the single "already set up" screen |
+| `setup-already-signed-nvidia` | Already set up by signed-nvidia: the same screen |
+| `setup-unsupported-gpu` | GeForce GTX 1080: "too old" |
+| `setup-firmware` | Secure Boot and IOMMU off: firmware instructions |
+| `setup-atomic` | Atomic Fedora: not needed there |
 
-Editing the scenario's `available.json` while the app runs triggers a refresh,
-like the real check timer does. `NG_FAKE_DELAY=1` slows the replay down.
-Settings are real even in fake mode (`~/.config/nvidia-guardian/`).
+The app works on a private copy of the scenario folder (its path is logged at
+start), so runs never change `tests/fixtures/`. Editing `available.json` in
+that copy while the app runs triggers a refresh, like the real check timer
+does. `NG_FAKE_DELAY=1` slows the replay down. In fake mode the settings and
+the autostart entry also live in that copy, so a walkthrough never changes
+your real ones.
+
+**Walking through setup with `setup-fresh`:** after a successful action the
+fake helper copies `after-<action>[-N]/` over the working copy (N = how many
+times that action ran). "Reboot now" doesn't restart anything; it moves the
+fake machine to its next boot (`after-reboot-1` … `-4`) and the assistant
+shows the next step, as it would after a real restart. Any password of 8+
+characters works. To start over, quit and run the command again (it makes a
+fresh copy).
 
 ### Real backend
 
@@ -121,7 +171,8 @@ from the world-readable `available.json` written by the daily
 Privileged actions only go through
 `pkexec /usr/libexec/nvidia-guardian/helper <action>`. The helper
 (`helper/nvidia-guardian-helper`) takes exactly one action from a fixed list
-(`check-update`, `update`, `setup`, `mok-cleanup`, `kargs`, `reboot`;
+(`check-update`, `update`, `setup`, `mok-cleanup`, `kargs`, `adopt`,
+`adopt-no-timer`, `reboot`;
 `self-update` is reserved and refused until Phase 4) and runs one fixed
 `signed-nvidia` command line with a clean environment. It only trusts a
 root-owned, non-writable `signed-nvidia` in `/usr/local/sbin` or `/usr/sbin`.
@@ -167,7 +218,14 @@ so no window appears.
 | `nvidia_guardian/ui/resources.py` | Assets + per-state badge icons | new |
 | `nvidia_guardian/ui/notifications.py` | Update popup (`notify-send` actions, dialog fallback) | `agent/notifications.py`, `QtNotificationManager` |
 | `nvidia_guardian/ui/update_window.py` | Update window, async release notes | `QtUpdateWindow` (fake steps, `.run` download and scraping removed) |
-| `nvidia_guardian/ui/processes.py` | `QProcess` runners (helper actions, status/check) | new |
+| `nvidia_guardian/ui/processes.py` | `QProcess` runners (helper actions; status/check for the tray, status/check/kargs/lspci for setup) | new |
+| `nvidia_guardian/setup_stage.py` | Which setup step this computer is on, from real state only | new |
+| `nvidia_guardian/probe.py` | GPU generation from `lspci -nn`, Atomic Fedora | new |
+| `nvidia_guardian/ui/setup_assistant.py` | The setup assistant | new (replaces the archive's wizard ideas) |
+| `nvidia_guardian/ui/progress.py` | Step list + progress bar shared by the update window and the assistant | split out of `update_window.py` |
+| `nvidia_guardian/ui/qr.py` | QR code for the phone (optional `python3-qrcode`) | new |
+| `nvidia_guardian/assets/mok/*.svg`, `tools/make_mok_screens.py` | Drawn mockups of the blue key screen, and their generator | new |
+| `tools/make_setup_fixtures.py` | Writes the `tests/fixtures/setup-*` scenarios | new |
 | `nvidia_guardian/ui/status_window.py` | Main window | replaces the `VisualTestWindow` debug panel |
 | `nvidia_guardian/ui/dialogs.py` | Settings and readiness dialogs | new |
 | `nvidia_guardian/icons.py`, `assets/nv-guardian-blue-<size>.png` | CrowOfTheNorth's icon in 16–512 px, used for tray, windows, notifications and the autostart entry. `nv-guardian-blue-source.png` is the 1254 px master: kept in the repo, never loaded, not packaged | new (the archive's NVIDIA-logo `tray-icon.png` was removed) |
@@ -201,3 +259,32 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   its driver details page, so the window shows that link. No text is scraped.
 - `signed-nvidia`'s `@@PROGRESS` texts were changed to plain words, because they appear in the step list.
 - Quit is refused while a driver operation is running.
+
+## Decisions made in Phase 3
+
+- **A `QDialog` that shows one page at a time, not `QWizard`.** The step is
+  recomputed from real state on every open and after every action
+  (`setup_stage.derive_stage`), so there's no fixed page order or "Back"
+  history to keep in sync with the machine. That makes resuming after a
+  restart and "jump to the first missing step" the same code path.
+- **"Reboot to finish" vs. "it didn't take"** comes from signed-nvidia, not
+  from Guardian's memory: `setup`, `mok-cleanup` and `kargs --apply` record the
+  boot they ran in (`/var/lib/signed-nvidia/requests`), and `status --json`
+  reports it as `requested_in_boot` next to the current `boot_id`.
+- The only things the assistant remembers are `switched_here` (the user saw
+  "What will happen", which changes the final screen's wording) and
+  `setup_complete` (the final screen was confirmed). After that the assistant
+  doesn't open by itself.
+- Before any restart from the assistant, autostart is turned on so the
+  assistant comes back to show the next step. The final screen's checkbox
+  decides whether it stays on.
+- The blue-screen guide quotes the exact menu words (“Enroll MOK”,
+  “Delete MOK”), because that's what the user must pick. That's the only
+  place they appear; the wording test allows them only inside “quotes”.
+- The illustrations are drawn mockups generated by `tools/make_mok_screens.py`,
+  not screenshots.
+- The "What will happen" screen promises the RPM Fusion restore "in a later
+  version", since restore is Phase 4.
+- `adopt` and `adopt-no-timer` were added to the helper's allowlist. The daily-check
+  checkbox picks between them, so the helper still takes exactly one argument.
+

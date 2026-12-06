@@ -32,7 +32,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QToolButton,
     QVBoxLayout,
@@ -54,20 +53,17 @@ from nvidia_guardian.snapshot import (
     driver_changes,
     includes_system_update,
 )
+from nvidia_guardian.ui.progress import (  # noqa: F401  (re-exported for callers)
+    STEP_COMPLETED,
+    STEP_FAILED,
+    STEP_IN_PROGRESS,
+    STEP_PENDING,
+    ProgressPanel,
+)
 from nvidia_guardian.versions import is_known_version
 
 log = logging.getLogger(__name__)
 
-STEP_PENDING = "pending"
-STEP_IN_PROGRESS = "in_progress"
-STEP_COMPLETED = "completed"
-STEP_FAILED = "failed"
-_DOT_COLOUR = {
-    STEP_PENDING: "gray",
-    STEP_IN_PROGRESS: "#e0a000",
-    STEP_COMPLETED: "#2e9d44",
-    STEP_FAILED: "#d62d20",
-}
 
 END_DONE = "done"
 END_REBOOT = "reboot"
@@ -182,7 +178,6 @@ class UpdateWindow(QObject):
         self.window: QDialog | None = None
         self._fetcher = fetcher if fetcher is not None else ReleaseNotesFetcher(self)
         self._fetcher.finished.connect(self._on_notes)
-        self._steps: dict[str, str] = {}
         self._version = ""
         self.running = False
         self.end_state: str | None = None
@@ -193,18 +188,15 @@ class UpdateWindow(QObject):
         self.what_label: QLabel | None = None
         self.held_label: QLabel | None = None
         self.notes_label: QLabel | None = None
-        self.step_label: QLabel | None = None
         self.result_label: QLabel | None = None
         self.update_button: QPushButton | None = None
         self.close_button: QPushButton | None = None
         self.reboot_button: QPushButton | None = None
         self.later_button: QPushButton | None = None
         self.details_button: QToolButton | None = None
-        self._progress_box: QWidget | None = None
-        self._steps_box: QVBoxLayout | None = None
+        self._progress_box: ProgressPanel | None = None
         self._details_box: QWidget | None = None
         self.output_view: QPlainTextEdit | None = None
-        self._progress_bar: QProgressBar | None = None
 
     # ---- public API -------------------------------------------------------
 
@@ -226,10 +218,10 @@ class UpdateWindow(QObject):
         return self.notes_label.text() if self.notes_label is not None else ""
 
     def step_statuses(self) -> dict[str, str]:
-        return dict(self._steps)
+        return self._progress_box.statuses() if self._progress_box is not None else {}
 
     def progress_value(self) -> int:
-        return self._progress_bar.value() if self._progress_bar is not None else 0
+        return self._progress_box.value() if self._progress_box is not None else 0
 
     def output_text(self) -> str:
         return self.output_view.toPlainText() if self.output_view is not None else ""
@@ -240,10 +232,7 @@ class UpdateWindow(QObject):
             self._build()
         self.running = True
         self.end_state = None
-        self._steps = {}
-        self._refresh_steps()
-        self._progress_bar.setValue(0)
-        self.step_label.setText("Starting…")
+        self._progress_box.reset()
         self.output_view.clear()
         self._progress_box.setVisible(True)
         self.result_label.setVisible(False)
@@ -254,14 +243,8 @@ class UpdateWindow(QObject):
         self._fit()
 
     def on_progress(self, p: Progress) -> None:
-        for name, status in self._steps.items():
-            if status == STEP_IN_PROGRESS:
-                self._steps[name] = STEP_COMPLETED
-        self._steps[p.message] = STEP_IN_PROGRESS
-        self._refresh_steps()
-        if self._progress_bar is not None:
-            self._progress_bar.setValue(p.percent_before)
-            self.step_label.setText(f"Step {p.step} of {p.total}: {p.message}")
+        if self._progress_box is not None:
+            self._progress_box.on_progress(p)
         self._fit()
 
     def append_output(self, line: str) -> None:
@@ -273,16 +256,13 @@ class UpdateWindow(QObject):
         self.running = False
         if code in SUCCESS_EXITS:
             self.end_state = END_REBOOT if code == EXIT_REBOOT_REQUIRED else END_DONE
-            self._set_running_steps(STEP_COMPLETED)
-            self._progress_bar.setValue(100)
-            self.step_label.setText("All steps finished.")
+            self._progress_box.finish(True)
         elif code in PKEXEC_CANCELLED_EXITS:
             self.end_state = END_CANCELLED
             self._progress_box.setVisible(False)
         else:
             self.end_state = END_FAILED
-            self._set_running_steps(STEP_FAILED)
-            self.step_label.setText("Stopped.")
+            self._progress_box.finish(False)
             self.set_details_visible(True)
         self.result_label.setText(END_TEXT[self.end_state])
         self.append_output(f"(finished with exit code {code})")  # details only
@@ -339,8 +319,7 @@ class UpdateWindow(QObject):
         self.held_label.setText(HELD_SECURITY_TEXT if held else "")
         self.held_label.setVisible(held)
         self.end_state = None
-        self._steps = {}
-        self._refresh_steps()
+        self._progress_box.reset()
         self._progress_box.setVisible(False)
         self.result_label.setVisible(False)
         self.update_button.setText("Update now")
@@ -368,12 +347,6 @@ class UpdateWindow(QObject):
         if self.notes_label is None or version != self._version:
             return
         self._set_notes_link(link)
-
-    def _set_running_steps(self, status: str) -> None:
-        for name, s in self._steps.items():
-            if s == STEP_IN_PROGRESS:
-                self._steps[name] = status
-        self._refresh_steps()
 
     def _build(self) -> None:
         self.window = QDialog(self._parent)
@@ -414,19 +387,7 @@ class UpdateWindow(QObject):
         self.notes_label.setOpenExternalLinks(True)
 
         # Progress (hidden until the update runs).
-        self._progress_box = QWidget()
-        pl = QVBoxLayout(self._progress_box)
-        pl.setContentsMargins(0, 4, 0, 0)
-        self.step_label = QLabel()
-        self._progress_bar = QProgressBar()
-        self._progress_bar.setRange(0, 100)
-        self._progress_bar.setValue(0)
-        steps_widget = QWidget()
-        self._steps_box = QVBoxLayout(steps_widget)
-        self._steps_box.setContentsMargins(0, 0, 0, 0)
-        self._steps_box.setSpacing(2)
-        for w in (self.step_label, self._progress_bar, steps_widget):
-            pl.addWidget(w)
+        self._progress_box = ProgressPanel()
         self._progress_box.setVisible(False)
 
         self.result_label = QLabel()
@@ -475,14 +436,3 @@ class UpdateWindow(QObject):
             return
         self.update_button.setEnabled(False)
         self.update_requested.emit()
-
-    def _refresh_steps(self) -> None:
-        if self._steps_box is None:
-            return
-        while self._steps_box.count():
-            item = self._steps_box.takeAt(0)
-            if item.widget() is not None:
-                item.widget().setParent(None)
-        for name, status in self._steps.items():
-            row = QLabel(f'<span style="color:{_DOT_COLOUR[status]}">●</span>&nbsp; {name}')
-            self._steps_box.addWidget(row)

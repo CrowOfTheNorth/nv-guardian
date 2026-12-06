@@ -14,20 +14,25 @@ Two kinds:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import shutil
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from nvidia_guardian.constants import AVAILABLE_JSON, HELPER_PATH, SIGNED_NVIDIA_PATHS
+from nvidia_guardian.probe import is_atomic
 
 log = logging.getLogger(__name__)
 
 # Keep in step with HELPER_ACTIONS in helper/nvidia-guardian-helper.
-HELPER_ACTIONS = ("check-update", "update", "setup", "mok-cleanup", "kargs", "reboot")
+HELPER_ACTIONS = ("check-update", "update", "setup", "mok-cleanup", "kargs", "adopt",
+                  "adopt-no-timer", "reboot")
+READ_COMMANDS = ("status", "check", "kargs")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEV_HELPER = REPO_ROOT / "helper" / "nvidia-guardian-helper"
@@ -104,15 +109,24 @@ class RealBackend:
         return f"signed-nvidia: {self.signed_nvidia or 'not found'}; helper: {self.helper or 'not found'}"
 
     def read_command(self, name: str) -> Command | None:
-        """``status`` or ``check`` as JSON, no root."""
-        if name not in ("status", "check"):
+        """``status``, ``check`` or ``kargs`` as JSON, no root."""
+        if name not in READ_COMMANDS:
             raise ValueError(name)
         if self.signed_nvidia is None:
             return None
         return Command(str(self.signed_nvidia), (name, "--json"))
 
-    def read_fixture(self, name: str) -> str | None:  # pragma: no cover - real backend runs commands
+    def read_fixture(self, name: str) -> str | None:
+        return None  # the real backend runs commands instead
+
+    def lspci_command(self) -> Command | None:
+        return Command("lspci", ("-nn",))
+
+    def lspci_fixture(self) -> str | None:
         return None
+
+    def is_atomic(self) -> bool:
+        return is_atomic()
 
     def action_command(self, action: str) -> Command | None:
         if action not in HELPER_ACTIONS:
@@ -122,18 +136,43 @@ class RealBackend:
         return Command("pkexec", (str(self.helper), action))
 
 
+DEFAULT_FAKE_LSPCI = ("01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GB203 "
+                      "[GeForce RTX 5080] [10de:2c02] (rev a1)\n")
+
+
 class FakeBackend:
+    """Reads ``DIR/{status,check,kargs}.json``, ``DIR/lspci.txt`` and
+    ``DIR/system.json`` (``{"atomic": bool}``); missing ones fall back to an
+    RTX 5080 on regular Fedora. Actions replay through ``fake_helper``, which
+    can also change the files (``after-<action>/``) to walk through setup."""
+
     fake = True
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
         self.available_path = directory / "available.json"
 
+    def lspci_command(self) -> Command | None:
+        return None
+
+    def lspci_fixture(self) -> str | None:
+        try:
+            return (self.directory / "lspci.txt").read_text(encoding="utf-8")
+        except OSError:
+            return DEFAULT_FAKE_LSPCI
+
+    def is_atomic(self) -> bool:
+        try:
+            data = json.loads((self.directory / "system.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(data, dict) and data.get("atomic") is True
+
     def describe(self) -> str:
         return f"FAKE BACKEND: {self.directory}"
 
     def read_command(self, name: str) -> Command | None:
-        if name not in ("status", "check"):
+        if name not in READ_COMMANDS:
             raise ValueError(name)
         return None  # fixtures are read directly, see read_fixture
 
@@ -156,5 +195,10 @@ class FakeBackend:
 def make_backend(fake_dir: str | None, signed_nvidia: str | None = None,
                  helper: str | None = None) -> RealBackend | FakeBackend:
     if fake_dir:
-        return FakeBackend(Path(fake_dir).resolve())
+        # Work on a private copy, so a walkthrough can change the files
+        # without touching the fixtures in the repo.
+        work = Path(tempfile.mkdtemp(prefix="nv-guardian-fake-"))
+        shutil.copytree(Path(fake_dir).resolve(), work, dirs_exist_ok=True)
+        log.info("fake backend: working copy of %s in %s", fake_dir, work)
+        return FakeBackend(work)
     return RealBackend(find_signed_nvidia(signed_nvidia), find_helper(helper))

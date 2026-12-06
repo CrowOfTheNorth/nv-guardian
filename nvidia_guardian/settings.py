@@ -57,6 +57,10 @@ class Settings:
     snoozed_driver: str | None = None
     snoozed_kernel: str | None = None
     snooze_until: str | None = None  # ISO 8601, UTC
+    # Setup assistant (Phase 3). Everything else about setup is read from the
+    # system each time; these only remember what the user chose or saw.
+    setup_complete: bool = False   # final "you're set up" screen confirmed
+    switched_here: bool = False    # the user started the driver switch in the assistant
 
     # ---- skip / snooze ----------------------------------------------------
 

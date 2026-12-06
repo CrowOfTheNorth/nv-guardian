@@ -1,0 +1,479 @@
+"""Phase 3: GPU probe, setup stage derivation, the fake helper's effects, and
+the setup assistant end to end with --fake-backend fixtures."""
+
+import json
+import re
+import subprocess
+import sys
+
+import pytest
+
+from conftest import FIXTURES, wait_until
+from nvidia_guardian.backend import REPO_ROOT, FakeBackend
+from nvidia_guardian.fake_helper import apply_effects
+from nvidia_guardian.models import CheckResult, KargsInfo, StatusInfo
+from nvidia_guardian.probe import Gpu, SystemFacts, parse_lspci
+from nvidia_guardian.settings import autostart_enabled, load_settings
+from nvidia_guardian.setup_stage import (
+    STAGE_DONE,
+    STAGE_ENROLL,
+    STAGE_ENROLL_REBOOT,
+    STAGE_ERROR,
+    STAGE_FINISH,
+    STAGE_FIRMWARE,
+    STAGE_INSTALL,
+    STAGE_INSTALL_REBOOT,
+    STAGE_KARGS,
+    STAGE_KARGS_REBOOT,
+    STAGE_OTHER,
+    STAGE_REMOVE_KEY,
+    STAGE_REMOVE_REBOOT,
+    STAGE_UNSUPPORTED,
+    SetupFacts,
+    derive_stage,
+)
+
+RTX_5080 = ("01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GB203 "
+            "[GeForce RTX 5080] [10de:2c02] (rev a1)")
+GTX_1080 = ("01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GP104 "
+            "[GeForce GTX 1080] [10de:1b80] (rev a1)")
+AMD_IGPU = ("0e:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] "
+            "Raphael [1002:164e] (rev c1)")
+AUDIO = "01:00.1 Audio device [0403]: NVIDIA Corporation Device [10de:22e9] (rev a1)"
+
+
+# ---- probe ---------------------------------------------------------------------
+
+def test_parse_lspci_finds_display_controllers_only():
+    gpus = parse_lspci("\n".join([RTX_5080, AUDIO, AMD_IGPU]))
+    assert [(g.vendor, g.chip, g.name) for g in gpus] == [
+        ("nvidia", "GB203", "GeForce RTX 5080"), ("other", None, gpus[1].name)]
+    assert gpus[0].supported is True and gpus[1].supported is None
+
+
+@pytest.mark.parametrize("chip,supported", [
+    ("TU116", True), ("GA102", True), ("AD104", True), ("GB203", True), ("GH100", True),
+    ("GP104", False), ("GM204", False), ("GK110", False), ("GV100", False), ("XY999", None)])
+def test_gpu_generation(chip, supported):
+    assert Gpu("nvidia", chip, "x").supported is supported
+
+
+def test_parse_lspci_handles_nothing():
+    assert parse_lspci(None) == [] and parse_lspci("") == []
+
+
+# ---- derive_stage ----------------------------------------------------------------
+
+def facts_from(name, *, lspci=None):
+    d = FIXTURES / name
+    b = FakeBackend(d)
+
+    def obj(n, cls):
+        text = b.read_fixture(n)
+        return cls.from_dict(json.loads(text)) if text else None
+
+    text = lspci if lspci is not None else b.lspci_fixture()
+    return SetupFacts(obj("status", StatusInfo), obj("check", CheckResult), obj("kargs", KargsInfo),
+                      SystemFacts(parse_lspci(text), b.is_atomic(), True))
+
+
+def fresh_state(after):
+    """setup-fresh's state once the folder ``after`` (e.g. 'after-reboot-2') is applied."""
+    return facts_from(f"setup-fresh/{after}") if after else facts_from("setup-fresh")
+
+
+@pytest.mark.parametrize("after,stage", [
+    ("", STAGE_KARGS),
+    ("after-kargs", STAGE_KARGS_REBOOT),
+    ("after-reboot-1", STAGE_ENROLL),
+    ("after-setup", STAGE_ENROLL_REBOOT),
+    ("after-reboot-2", STAGE_INSTALL),
+    ("after-update", STAGE_INSTALL_REBOOT),
+    ("after-reboot-3", STAGE_REMOVE_KEY),
+    ("after-mok-cleanup", STAGE_REMOVE_REBOOT),
+    ("after-reboot-4", STAGE_FINISH),
+])
+def test_fresh_install_chain(after, stage):
+    r = derive_stage(fresh_state(after), switched_here=True)
+    assert r.stage == stage and not r.missed
+
+
+@pytest.mark.parametrize("name,stage,missed", [
+    ("setup-key-missed", STAGE_ENROLL, True),
+    ("setup-remove-key", STAGE_REMOVE_KEY, False),
+    ("setup-already-fortnite", STAGE_FINISH, False),
+    ("setup-already-signed-nvidia", STAGE_FINISH, False),
+    ("setup-unsupported-gpu", STAGE_UNSUPPORTED, False),
+    ("setup-firmware", STAGE_FIRMWARE, False),
+    ("setup-atomic", STAGE_UNSUPPORTED, False),
+    ("setup-incomplete", STAGE_KARGS, False),
+    ("up-to-date", STAGE_FINISH, False),
+])
+def test_scenarios(name, stage, missed):
+    r = derive_stage(facts_from(name))
+    assert (r.stage, r.missed) == (stage, missed)
+
+
+def test_already_set_up_wording_flags():
+    r = derive_stage(facts_from("setup-already-fortnite"))
+    assert r.already_set_up and r.via_fortnite and not r.needs_intro
+    r = derive_stage(facts_from("setup-already-signed-nvidia"))
+    assert r.already_set_up and not r.via_fortnite
+    r = derive_stage(fresh_state("after-reboot-4"), switched_here=True)
+    assert not r.already_set_up
+
+
+def test_setup_complete_means_done():
+    assert derive_stage(facts_from("up-to-date"), setup_complete=True).stage == STAGE_DONE
+
+
+def test_intro_only_when_switching_the_driver():
+    assert derive_stage(facts_from("setup-fresh")).needs_intro
+    assert not derive_stage(facts_from("setup-fresh"), switched_here=True).needs_intro
+    # The Universal Blue driver is already there: nothing gets replaced.
+    assert not derive_stage(facts_from("setup-remove-key")).needs_intro
+
+
+def test_missed_steps_after_reboot():
+    f = fresh_state("after-kargs")
+    f.status.boot_id = "boot-9"          # rebooted, but the settings still aren't active
+    r = derive_stage(f, switched_here=True)
+    assert (r.stage, r.missed) == (STAGE_KARGS, True)
+    f = fresh_state("after-mok-cleanup")
+    f.status.boot_id = "boot-9"
+    f.status.mok_delete_pending = False
+    r = derive_stage(f, switched_here=True)
+    assert (r.stage, r.missed) == (STAGE_REMOVE_KEY, True)
+
+
+def test_unsupported_and_error_cases():
+    assert derive_stage(facts_from("up-to-date", lspci=GTX_1080)).stage == STAGE_UNSUPPORTED
+    r = derive_stage(facts_from("up-to-date", lspci=AMD_IGPU))
+    assert r.stage == STAGE_UNSUPPORTED and "No NVIDIA" in r.problems[0]
+    f = facts_from("up-to-date")
+    f.status = None
+    assert derive_stage(f).stage == STAGE_ERROR
+
+
+def test_firmware_problems_come_with_fixes():
+    r = derive_stage(facts_from("setup-firmware"))
+    assert len(r.problems) == len(r.fixes) == 2
+    assert "Secure Boot" in r.fixes[0] and "IOMMU" in r.fixes[1]
+
+
+def test_other_failures():
+    f = facts_from("up-to-date")
+    f.check = CheckResult.from_dict({"overall": "fail", "checks": [
+        {"id": "bpf_lsm", "status": "fail", "message": "BPF LSM not active"}]})
+    r = derive_stage(f)
+    assert r.stage == STAGE_OTHER and r.problems
+
+
+# ---- fake helper -------------------------------------------------------------------
+
+def run_fake(d, action, stdin=""):
+    return subprocess.run([sys.executable, "-m", "nvidia_guardian.fake_helper", str(d), action],
+                          input=stdin, capture_output=True, text=True, cwd=REPO_ROOT,
+                          env={"NG_FAKE_DELAY": "0", "PYTHONPATH": str(REPO_ROOT)}, check=False)
+
+
+def test_fake_helper_password_on_stdin(scenario):
+    d = scenario("setup-fresh")
+    bad = run_fake(d, "setup", "short\n")
+    assert bad.returncode == 1 and "short" not in bad.stdout
+    ok = run_fake(d, "setup", "12345678\n")
+    assert ok.returncode == 20
+    assert "one-time password received (8 characters)" in ok.stdout
+    assert "12345678" not in ok.stdout + ok.stderr
+
+
+def test_fake_helper_applies_numbered_effects(scenario):
+    d = scenario("setup-fresh")
+    assert apply_effects(str(d), "reboot") == "after-reboot-1"
+    assert json.loads((d / "status.json").read_text())["boot_id"] == "boot-2"
+    assert apply_effects(str(d), "reboot") == "after-reboot-2"
+    assert apply_effects(str(d), "check-update") is None
+
+
+def test_fake_backend_lspci_and_atomic(scenario):
+    normal = FakeBackend(scenario("up-to-date"))
+    assert "GB203" in normal.lspci_fixture() and not normal.is_atomic()
+    assert "GP104" in FakeBackend(scenario("setup-unsupported-gpu")).lspci_fixture()
+    assert FakeBackend(scenario("setup-atomic")).is_atomic()
+
+
+# ---- password rules --------------------------------------------------------------------
+
+def test_password_rules():
+    from nvidia_guardian.ui.setup_assistant import password_problem
+
+    assert password_problem("12345678", "12345678") is None
+    assert "at least 8" in password_problem("1234567", "1234567")
+    assert "match" in password_problem("12345678", "12345679")
+    assert "US keyboard" in password_problem("pässwort1", "pässwort1")
+    assert "at most" in password_problem("x" * 257, "x" * 257)
+
+
+def test_phone_text_lists_every_step():
+    from nvidia_guardian.ui.setup_assistant import GUIDE_STEPS, phone_text
+
+    text = phone_text("delete")
+    assert "Delete MOK" in text and len(text.splitlines()) == len(GUIDE_STEPS["delete"]) + 2
+
+
+# ---- assistant end to end ------------------------------------------------------------------
+
+@pytest.fixture
+def setup_env(qapp, scenario, tmp_path):
+    from test_controller import FakeFetcher, FakeNotifications
+
+    from nvidia_guardian.controller import AppController
+    from nvidia_guardian.events import LocalEventBus
+    from nvidia_guardian.ui.tray import TrayIcon
+    from nvidia_guardian.ui.update_window import UpdateWindow
+
+    made = []
+
+    def make(name):
+        d = scenario(name)
+        window = UpdateWindow(fetcher=FakeFetcher(), label="FAKE BACKEND")
+        ctl = AppController(FakeBackend(d), TrayIcon(label="FAKE BACKEND"), FakeNotifications(),
+                            window, bus=LocalEventBus(),
+                            settings_file=tmp_path / "settings.json",
+                            autostart_file=tmp_path / "autostart" / "nvidia-guardian.desktop")
+        messages = []
+        ctl.message.connect(lambda t, b: messages.append(b))
+        ctl.start()
+        assert wait_until(qapp, lambda: ctl.snapshot is not None)
+        made.append(ctl)
+        return ctl, messages, d
+
+    yield make
+    for ctl in made:
+        ctl.stop()
+        if ctl.assistant is not None and ctl.assistant.window is not None:
+            ctl.assistant.window.close()
+        if ctl.assistant is not None and ctl.assistant.phone_dialog is not None:
+            ctl.assistant.phone_dialog.close()
+
+
+def open_at(qapp, ctl, page=None):
+    a = ctl.setup_assistant()
+    a.open()
+    assert wait_until(qapp, lambda: a.page_name not in (None, "loading"))
+    if page is not None:
+        assert a.page_name == page
+    return a
+
+
+def click(qapp, a, key, then=None):
+    a.page.buttons[key].click()
+    if then is not None:
+        assert wait_until(qapp, lambda: a.page_name == then), a.page_name
+
+
+def enter_password(a, first, second=None):
+    f1, f2 = a.password_fields
+    f1.setText(first)
+    f2.setText(first if second is None else second)
+
+
+def test_full_walkthrough_from_rpmfusion(qapp, setup_env, tmp_path):
+    ctl, messages, d = setup_env("setup-fresh")
+    a = open_at(qapp, ctl, "intro")
+    click(qapp, a, "continue", STAGE_KARGS)
+    assert load_settings(tmp_path / "settings.json").switched_here
+    click(qapp, a, "apply", STAGE_KARGS_REBOOT)
+    click(qapp, a, "reboot")
+    assert autostart_enabled(tmp_path / "autostart" / "nvidia-guardian.desktop")
+    assert wait_until(qapp, lambda: not ctl.busy())
+    a.recheck()                                    # "after the restart"
+    assert wait_until(qapp, lambda: a.page_name == STAGE_ENROLL)
+
+    enter_password(a, "12345678", "12345679")
+    click(qapp, a, "continue")
+    assert "match" in a.status_text() and not ctl.busy()
+    enter_password(a, "12345678")
+    click(qapp, a, "continue", STAGE_ENROLL_REBOOT)
+    assert "12345678" not in a.output_text()
+    assert "one-time password received (8 characters)" in a.output_text()
+    assert a.guide_position() == (1, 6)
+    a._guide_go(1)
+    assert a.guide_position() == (2, 6) and "Enroll MOK" in a.guide_caption.text()
+    click(qapp, a, "reboot")                       # fake: moves to the next boot
+    assert wait_until(qapp, lambda: not ctl.busy())
+    assert wait_until(qapp, lambda: a.page_name == STAGE_INSTALL)
+
+    click(qapp, a, "install", STAGE_INSTALL_REBOOT)
+    assert not ctl.update_window.is_visible() and messages == []
+    click(qapp, a, "reboot")                       # fake: moves to the next boot
+    assert wait_until(qapp, lambda: not ctl.busy())
+    assert wait_until(qapp, lambda: a.page_name == STAGE_REMOVE_KEY)
+
+    enter_password(a, "abcdefgh")
+    click(qapp, a, "continue", STAGE_REMOVE_REBOOT)
+    assert a.page.title_label.text() == "Restart and remove the old security key"
+    a._guide_go(1)
+    assert "Delete MOK" in a.guide_caption.text()
+    click(qapp, a, "reboot")                       # fake: moves to the next boot
+    assert wait_until(qapp, lambda: not ctl.busy())
+    assert wait_until(qapp, lambda: a.page_name == STAGE_FINISH)
+    assert a.page.title_label.text() == "You're ready for anti-cheat games"
+
+    a.autostart_box.setChecked(False)
+    click(qapp, a, "continue")
+    assert wait_until(qapp, lambda: not a.is_visible())
+    s = load_settings(tmp_path / "settings.json")
+    assert s.setup_complete
+    assert not autostart_enabled(tmp_path / "autostart" / "nvidia-guardian.desktop")
+    assert any("system tray" in m for m in messages)
+    assert json.loads((d / ".fake-runs.json").read_text())["adopt"] == 1
+
+
+def test_already_set_up_screen_runs_adopt(qapp, setup_env, tmp_path):
+    ctl, _, d = setup_env("setup-already-fortnite")
+    a = open_at(qapp, ctl, STAGE_FINISH)
+    assert a.page.title_label.text() == "Your NVIDIA driver is already set up for anti-cheat games"
+    assert "fortnite-on-linux" in a.page.text_label.text()
+    assert "620.85.02" in a.page.text_label.text()
+    a.timer_box.setChecked(False)
+    click(qapp, a, "continue")
+    assert wait_until(qapp, lambda: not a.is_visible())
+    runs = json.loads((d / ".fake-runs.json").read_text())
+    assert runs == {"adopt-no-timer": 1}
+    assert autostart_enabled(tmp_path / "autostart" / "nvidia-guardian.desktop")
+
+
+def test_startup_opens_only_when_needed(qapp, setup_env):
+    ctl, _, _ = setup_env("setup-already-signed-nvidia")
+    ctl.settings.setup_complete = True
+    a = ctl.setup_assistant()
+    a.check_on_startup()
+    assert wait_until(qapp, lambda: a.result is not None)
+    assert a.result.stage == STAGE_DONE and not a.is_visible()
+
+    ctl2, _, _ = setup_env("setup-remove-key")
+    a2 = ctl2.setup_assistant()
+    a2.check_on_startup()
+    assert wait_until(qapp, lambda: a2.page_name == STAGE_REMOVE_KEY)
+    assert a2.is_visible()
+
+
+def test_missed_key_page(qapp, setup_env):
+    ctl, _, _ = setup_env("setup-key-missed")
+    ctl.settings.switched_here = True
+    a = open_at(qapp, ctl, STAGE_ENROLL)
+    texts = [w.text() for w in a.page.findChildren(type(a.page.title_label))]
+    assert any("wasn't added" in t for t in texts)
+
+
+def test_cancelled_password_prompt_changes_nothing(qapp, setup_env):
+    ctl, _, d = setup_env("setup-remove-key")
+    (d / "mok-cleanup.exit").write_text("126\n")
+    a = open_at(qapp, ctl, STAGE_REMOVE_KEY)
+    enter_password(a, "12345678")
+    click(qapp, a, "continue")
+    assert wait_until(qapp, lambda: not ctl.busy() and "cancelled" in a.status_text())
+    assert a.page_name == STAGE_REMOVE_KEY and a.page.buttons["continue"].isEnabled()
+    assert a.password_fields[0].text() == ""
+
+
+def test_failed_install_shows_details_and_try_again(qapp, setup_env):
+    ctl, _, d = setup_env("setup-fresh")
+    for name in ("status", "check", "kargs"):
+        (d / f"{name}.json").write_text((d / "after-reboot-2" / f"{name}.json").read_text())
+    (d / "update.exit").write_text("1\n")
+    ctl.settings.switched_here = True
+    a = open_at(qapp, ctl, STAGE_INSTALL)
+    click(qapp, a, "install")
+    assert wait_until(qapp, lambda: not ctl.busy() and a.details_visible())
+    assert a.page.buttons["install"].text() == "Try again"
+    assert "didn't work" in a.status_text()
+    assert list(a.progress.statuses().values())[-1] == "failed"
+
+
+def test_firmware_and_unsupported_pages(qapp, setup_env):
+    ctl, _, _ = setup_env("setup-firmware")
+    a = open_at(qapp, ctl, STAGE_FIRMWARE)
+    assert "recheck" in a.page.buttons
+    ctl2, _, _ = setup_env("setup-unsupported-gpu")
+    a2 = open_at(qapp, ctl2, STAGE_UNSUPPORTED)
+    assert "recheck" not in a2.page.buttons
+    labels = " ".join(w.text() for w in a2.page.findChildren(type(a2.page.title_label)))
+    assert "GeForce GTX 1080" in labels and "too old" in labels
+
+
+def test_phone_steps_fall_back_to_large_text(qapp, setup_env, monkeypatch):
+    import nvidia_guardian.ui.setup_assistant as sa
+
+    monkeypatch.setattr(sa, "qr_pixmap", lambda text: None)
+    ctl, _, _ = setup_env("setup-already-signed-nvidia")
+    a = ctl.setup_assistant()
+    a.open()
+    d = a.show_phone_steps("enroll")
+    assert d.property("has_qr") is False
+    from PySide6.QtWidgets import QLabel
+
+    assert any("Enroll MOK" in w.text() for w in d.findChildren(QLabel))
+
+
+def test_readiness_dialog_opens_assistant(qapp, setup_env):
+    from nvidia_guardian.ui.dialogs import ReadinessDialog
+
+    ctl, _, _ = setup_env("setup-incomplete")
+    ctl._readiness_factory = ReadinessDialog
+    ctl.open_readiness()
+    ctl._readiness.setup_button.click()
+    assert ctl.assistant is not None and ctl.assistant.is_visible()
+    ctl._readiness.close()
+
+
+# ---- wording rule on the assistant's screens ----------------------------------------------
+
+FORBIDDEN = ("check-update", "signed-nvidia", "mok", "kargs", "polkit", "pkexec", "exit code",
+             "initramfs", "skopeo", "akmod", "adopt", ".json", "@@progress",
+             "fc45", "x86_64", "nvidia guardian")
+QUOTED = re.compile(r"“[^”]*”")  # exact words on the blue screen, e.g. “Enroll MOK”
+
+
+def visible_texts(a):
+    from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton
+
+    out = []
+    for cls in (QLabel, QPushButton, QCheckBox):
+        for w in a.window.findChildren(cls):
+            if w.isVisibleTo(a.window) and not a.output_view.isAncestorOf(w):
+                out.append(QUOTED.sub("", w.text()))
+    out.append(a.window.windowTitle())
+    if a.progress is not None:
+        out += list(a.progress.statuses())
+    return out
+
+
+@pytest.mark.parametrize("name,after", [
+    ("setup-fresh", ""), ("setup-fresh", "after-reboot-1"), ("setup-fresh", "after-setup"),
+    ("setup-fresh", "after-reboot-2"), ("setup-fresh", "after-update"),
+    ("setup-fresh", "after-reboot-3"), ("setup-fresh", "after-mok-cleanup"),
+    ("setup-fresh", "after-reboot-4"), ("setup-key-missed", ""), ("setup-already-fortnite", ""),
+    ("setup-unsupported-gpu", ""), ("setup-firmware", ""), ("setup-atomic", ""),
+    ("setup-incomplete", ""),
+])
+def test_no_internal_names_in_assistant(qapp, setup_env, name, after):
+    ctl, _, d = setup_env(name)
+    if after:
+        for f in (d / after).iterdir():
+            (d / f.name).write_text(f.read_text())
+        ctl.settings.switched_here = True
+    a = open_at(qapp, ctl)
+    pages = [a.page_name]
+    texts = visible_texts(a)
+    if a.page_name == "intro":
+        click(qapp, a, "continue")
+        assert wait_until(qapp, lambda: a.page_name != "intro")
+        texts += visible_texts(a)
+    if a.page_name in (STAGE_ENROLL_REBOOT, STAGE_REMOVE_REBOOT):
+        for _ in range(5):
+            a._guide_go(1)
+            texts += visible_texts(a)
+    bad = [t for t in texts if any(f in t.lower() for f in FORBIDDEN)]
+    assert bad == [], (pages, bad)

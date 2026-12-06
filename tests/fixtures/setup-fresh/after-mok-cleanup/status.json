@@ -1,0 +1,40 @@
+{
+  "version": "0.2.0",
+  "root": false,
+  "fedora_release": "45",
+  "image": "ghcr.io/ublue-os/akmods-nvidia-open:main-45",
+  "running_kernel": "7.3.6-300.fc45.x86_64",
+  "loaded_driver": "620.85.02",
+  "module_signer": "ublue kernel",
+  "installed_kmod": {
+    "driver": "620.85.02",
+    "kernel": "7.3.6-300.fc45.x86_64",
+    "signer": "ublue kernel"
+  },
+  "managed_kernel": "7.3.6-300.fc45.x86_64",
+  "managed_driver": "620.85.02",
+  "image_digest": null,
+  "last_update": null,
+  "reboot_required": false,
+  "kernel_mismatch": false,
+  "driver_library_mismatch": false,
+  "check_timer": "disabled",
+  "auto_update_timer": "not installed",
+  "update_hold": false,
+  "secure_boot": true,
+  "ublue_key_enrolled": true,
+  "ublue_key_pending": false,
+  "akmods_mok_enrolled": true,
+  "foreign_moks": [
+    "akmods local key"
+  ],
+  "mok_delete_pending": true,
+  "akmod_installed": false,
+  "fortnite_on_linux": false,
+  "boot_id": "boot-4",
+  "requested_in_boot": {
+    "enroll": "boot-2",
+    "delete": "boot-4",
+    "kargs": "boot-1"
+  }
+}

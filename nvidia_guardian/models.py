@@ -118,10 +118,21 @@ class StatusInfo:
     installed_driver: str | None = None
     installed_kernel: str | None = None
     installed_signer: str | None = None
+    managed_driver: str | None = None
+    mok_delete_pending: bool | None = None
+    foreign_moks: list[str] = field(default_factory=list)
+    fortnite_on_linux: bool | None = None
+    boot_id: str | None = None
+    # The boot in which each change was queued (signed-nvidia records it).
+    enroll_requested_boot: str | None = None
+    delete_requested_boot: str | None = None
+    kargs_requested_boot: str | None = None
 
     @classmethod
     def from_dict(cls, d: dict) -> StatusInfo:
         kmod = d.get("installed_kmod") if isinstance(d.get("installed_kmod"), dict) else {}
+        req = d.get("requested_in_boot") if isinstance(d.get("requested_in_boot"), dict) else {}
+        moks = d.get("foreign_moks") if isinstance(d.get("foreign_moks"), list) else []
         return cls(
             running_kernel=_str(d, "running_kernel"),
             loaded_driver=_str(d, "loaded_driver"),
@@ -138,6 +149,14 @@ class StatusInfo:
             installed_driver=_str(kmod, "driver"),
             installed_kernel=_str(kmod, "kernel"),
             installed_signer=_str(kmod, "signer"),
+            managed_driver=_str(d, "managed_driver"),
+            mok_delete_pending=_bool(d, "mok_delete_pending"),
+            foreign_moks=[m for m in moks if isinstance(m, str) and m],
+            fortnite_on_linux=_bool(d, "fortnite_on_linux"),
+            boot_id=_str(d, "boot_id"),
+            enroll_requested_boot=_str(req, "enroll"),
+            delete_requested_boot=_str(req, "delete"),
+            kargs_requested_boot=_str(req, "kargs"),
         )
 
 
@@ -171,3 +190,19 @@ class CheckResult:
     @property
     def failures(self) -> list[CheckItem]:
         return [i for i in self.items if i.status == "fail"]
+
+
+@dataclass
+class KargsInfo:
+    """``signed-nvidia kargs --json`` (no root: only the running kernel is known)."""
+
+    required: list[str] = field(default_factory=list)
+    running_missing: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> KargsInfo:
+        def strings(key: str) -> list[str]:
+            v = d.get(key)
+            return [x for x in v if isinstance(x, str) and x] if isinstance(v, list) else []
+
+        return cls(required=strings("required"), running_missing=strings("running_missing"))

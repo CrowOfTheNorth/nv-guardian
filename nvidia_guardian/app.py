@@ -85,7 +85,14 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     update_window = UpdateWindow(label=label)
     tray = TrayIcon(label=label)
     notifications = NotificationManager(icon_name=best_icon_file(128))
-    controller = AppController(backend, tray, notifications, update_window, status_window)
+    files = {}
+    if backend.fake:
+        # Fake runs keep their settings and autostart entry in the private
+        # working copy, so a walkthrough never changes the real ones.
+        files = {"settings_file": backend.directory / "settings.json",
+                 "autostart_file": backend.directory / "autostart.desktop"}
+    controller = AppController(backend, tray, notifications, update_window, status_window,
+                               **files)
 
     def show_main() -> None:
         status_window.show()
@@ -109,6 +116,7 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
 
     controller.start()
     status_window.refresh()
+    controller.check_setup_on_startup()  # opens the setup assistant unless setup is done
 
     if TrayIcon.is_available():
         app.setQuitOnLastWindowClosed(False)

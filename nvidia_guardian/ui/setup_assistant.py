@@ -1,0 +1,799 @@
+"""The setup assistant (Phase 3): one dialog that always shows the first step
+this computer still needs, worked out from real state.
+
+Deviation from the plan's ``QWizard``: steps here aren't a fixed sequence
+the user clicks through. After every action (and on every open) the
+assistant reloads ``status/check/kargs --json`` and the GPU probe, and
+``setup_stage.derive_stage`` picks the page. So it resumes by itself after a
+reboot, never repeats a finished step, and "Back" never leads to a page that
+no longer applies. A plain ``QDialog`` with one page at a time fits that
+better than ``QWizard``'s linear history.
+
+Helper actions go through the controller (one action at a time, same
+runner as updates). Passwords go to the helper's stdin only: never logged,
+never stored, and the fields are cleared as soon as they're sent.
+Everything the assistant says about results comes from the helper's real
+exit code and the reloaded state; the helper's own output is only in the
+collapsible details.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtSvgWidgets import QSvgWidget
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from nvidia_guardian.constants import APP_NAME, PKEXEC_CANCELLED_EXITS, SUCCESS_EXITS
+from nvidia_guardian.icons import asset_path
+from nvidia_guardian.setup_stage import (
+    STAGE_DONE,
+    STAGE_ENROLL,
+    STAGE_ENROLL_REBOOT,
+    STAGE_ERROR,
+    STAGE_FINISH,
+    STAGE_FIRMWARE,
+    STAGE_INSTALL,
+    STAGE_INSTALL_REBOOT,
+    STAGE_KARGS,
+    STAGE_KARGS_REBOOT,
+    STAGE_OTHER,
+    STAGE_REMOVE_KEY,
+    STAGE_REMOVE_REBOOT,
+    STAGE_UNSUPPORTED,
+    SetupFacts,
+    StageResult,
+    derive_stage,
+)
+from nvidia_guardian.ui.progress import ProgressPanel
+from nvidia_guardian.ui.qr import qr_pixmap
+
+log = logging.getLogger(__name__)
+
+PAGE_LOADING = "loading"
+PAGE_INTRO = "intro"
+
+PASSWORD_MIN, PASSWORD_MAX = 8, 256
+WINDOW_WIDTH = 560
+
+# ---- texts -------------------------------------------------------------------
+
+INTRO_TITLE = "What will happen"
+INTRO_TEXT = (
+    "NV Guardian will replace your NVIDIA driver with the same driver signed by "
+    "Universal Blue, so anti-cheat games like Fortnite accept it. It takes 2–3 restarts "
+    "and about 15 minutes. NV Guardian opens again by itself after each restart and "
+    "shows you the next step.\n\n"
+    "You'll be able to go back to the RPM Fusion driver from Settings in a later version "
+    "of NV Guardian."
+)
+
+KARGS_TITLE = "Change startup settings"
+KARGS_TEXT = (
+    "Easy Anti-Cheat needs a few settings added to how Linux starts. NV Guardian adds "
+    "them for you; they take effect after the next restart."
+)
+KARGS_MISSED = ("Your computer restarted, but the startup settings still aren't active. "
+                "Let's add them again.")
+KARGS_REBOOT_TITLE = "Restart to finish the startup settings"
+KARGS_REBOOT_TEXT = "The startup settings are saved. They take effect after a restart."
+
+ENROLL_TITLE = "Create a one-time password"
+ENROLL_TEXT = (
+    "Next, NV Guardian adds Universal Blue's security key to your computer, so it trusts "
+    "the signed driver. To make sure it's really you, your computer asks for a one-time "
+    "password on a blue screen when it restarts. You only need it once, so pick something "
+    "simple, like 12345678."
+)
+ENROLL_MISSED = (
+    "The security key wasn't added. That's OK: your computer probably started Fedora "
+    "before a key was pressed on the blue screen. Nothing broke. Create a one-time "
+    "password again to retry."
+)
+REMOVE_TITLE = "Remove the old security key"
+REMOVE_TEXT = (
+    "Your computer still trusts the old security key that was used to sign the RPM Fusion "
+    "driver. Easy Anti-Cheat refuses to run while it's there, so it needs to go. This works "
+    "like adding a key: create a one-time password, restart, and confirm on the blue screen."
+)
+REMOVE_MISSED = (
+    "The old security key is still there. Your computer probably started Fedora before "
+    "a key was pressed on the blue screen. Nothing broke. Create a one-time password "
+    "again to retry."
+)
+PASSWORD_WARNING = (
+    "On the blue screen nothing appears while you type, and the keyboard may use the US "
+    "layout, so stick to letters and numbers."
+)
+
+GUIDE_TITLE = {
+    "enroll": "Restart and add the security key",
+    "delete": "Restart and remove the old security key",
+}
+GUIDE_TEXT = (
+    "When your computer restarts, a blue screen appears before Fedora. Follow these steps "
+    "there. Have your one-time password ready."
+)
+GUIDE_MISSED_NOTE = (
+    "If your computer starts Fedora straight away, you missed the blue screen. Nothing "
+    "broke; NV Guardian will offer to try again."
+)
+# Quoted items are the exact words on the blue screen.
+GUIDE_STEPS = {
+    "enroll": [
+        "Press any key as soon as the blue screen appears (you have about 10 seconds).",
+        "Choose “Enroll MOK”.",
+        "Choose “Continue”.",
+        "Choose “Yes”.",
+        "Type your one-time password and press Enter. Nothing appears while you type.",
+        "Choose “Reboot”.",
+    ],
+    "delete": [
+        "Press any key as soon as the blue screen appears (you have about 10 seconds).",
+        "Choose “Delete MOK”.",
+        "Choose “Continue”.",
+        "Choose “Yes”.",
+        "Type your one-time password and press Enter. Nothing appears while you type.",
+        "Choose “Reboot”.",
+    ],
+}
+
+INSTALL_TITLE = "Install the signed driver"
+INSTALL_TEXT = (
+    "NV Guardian now downloads the NVIDIA driver signed by Universal Blue and installs it "
+    "in place of the RPM Fusion driver. This takes a few minutes. You'll be asked for your "
+    "password, and a restart is needed afterwards."
+)
+INSTALL_REBOOT_TITLE = "Restart to start using the new driver"
+INSTALL_REBOOT_TEXT = ("The signed driver is installed. Restart your computer to start "
+                       "using it.")
+
+FIRMWARE_TITLE = "Change a setting in your computer's firmware"
+FIRMWARE_TEXT = (
+    "These settings can only be changed in your computer's firmware (BIOS/UEFI) setup, "
+    "which you open by pressing a key such as Del, F2 or F12 right after switching on. "
+    "Change them, start Fedora again, then choose Check again."
+)
+UNSUPPORTED_TITLE = "NV Guardian can't set up this computer"
+ERROR_TITLE = "NV Guardian couldn't check your computer"
+OTHER_TITLE = "A few things still need attention"
+OTHER_TEXT = ("Your driver is set up, but these checks still fail. "
+              "Copy the details if you ask for help.")
+
+FINISH_ALREADY_TITLE = "Your NVIDIA driver is already set up for anti-cheat games"
+FINISH_ALREADY_TEXT = (
+    "NV Guardian found the signed Universal Blue driver on this computer{version}. There's "
+    "nothing to install. NV Guardian will sit in your system tray and let you know when a "
+    "new driver is available."
+)
+FINISH_FORTNITE = (" It will also take over keeping the driver up to date from "
+                   "fortnite-on-linux, so only one tool manages it.")
+FINISH_SWITCHED_TITLE = "You're ready for anti-cheat games"
+FINISH_SWITCHED_TEXT = (
+    "Everything checks out: the signed NVIDIA driver{version} is running and your computer "
+    "passes every check. You're ready for EAC games like Fortnite. NV Guardian will sit in "
+    "your system tray and let you know when a new driver is available."
+)
+DONE_TITLE = "Setup is complete"
+DONE_TEXT = ("Your computer passes every check. NV Guardian is in your system tray and "
+             "will let you know when a new driver is available.")
+
+CHECKBOX_AUTOSTART = f"Start {APP_NAME} when I sign in"
+CHECKBOX_TIMER = "Check for driver updates every day"
+
+CANCELLED_TEXT = "The password prompt was cancelled, so nothing was changed."
+FAILED_TEXT = "That didn't work. The details below show what happened."
+REBOOT_NOTE = f"{APP_NAME} will open again after the restart to continue."
+
+PHONE_HEADER = {
+    "enroll": "NV Guardian: blue screen steps (add the security key)",
+    "delete": "NV Guardian: blue screen steps (remove the old key)",
+}
+PHONE_FOOTER = "Missed it? Fedora starts normally. Open NV Guardian to try again."
+
+
+def phone_text(kind: str) -> str:
+    lines = [PHONE_HEADER[kind]]
+    lines += [f"{n}. {step}" for n, step in enumerate(GUIDE_STEPS[kind], 1)]
+    lines.append(PHONE_FOOTER)
+    return "\n".join(lines)
+
+
+def password_problem(first: str, second: str) -> str | None:
+    """Plain reason the password can't be used, or None if it's fine."""
+    if len(first) < PASSWORD_MIN:
+        return f"Use at least {PASSWORD_MIN} characters."
+    if len(first) > PASSWORD_MAX:
+        return f"Use at most {PASSWORD_MAX} characters."
+    if any(not 32 <= ord(c) <= 126 for c in first):
+        return "Use only letters, numbers and symbols found on a US keyboard."
+    if first != second:
+        return "The two passwords don't match."
+    return None
+
+
+def _title_font(widget: QWidget) -> QFont:
+    font = QFont(widget.font())
+    font.setPointSizeF(font.pointSizeF() * 1.4)
+    font.setBold(True)
+    return font
+
+
+class Page(QWidget):
+    """One screen: title, text, extra widgets, and a row of buttons."""
+
+    def __init__(self, name: str, title: str, text: str = "") -> None:
+        super().__init__()
+        self.name = name
+        self.layout_ = QVBoxLayout(self)
+        self.layout_.setContentsMargins(0, 0, 0, 0)
+        self.layout_.setSpacing(10)
+        self.title_label = QLabel(title)
+        self.title_label.setWordWrap(True)
+        self.title_label.setFont(_title_font(self.title_label))
+        self.layout_.addWidget(self.title_label)
+        self.text_label = self.add_text(text) if text else None
+        self.buttons: dict[str, QPushButton] = {}
+        self._button_row = QHBoxLayout()
+        self._button_row.addStretch()
+
+    def add_text(self, text: str, bold: bool = False) -> QLabel:
+        label = QLabel(text)
+        label.setWordWrap(True)
+        if bold:
+            f = QFont(label.font())
+            f.setBold(True)
+            label.setFont(f)
+        self.layout_.addWidget(label)
+        return label
+
+    def add_widget(self, widget: QWidget) -> QWidget:
+        self.layout_.addWidget(widget)
+        return widget
+
+    def add_button(self, key: str, text: str, slot: Callable, default: bool = False) -> QPushButton:
+        b = QPushButton(text)
+        b.clicked.connect(lambda _=False: slot())
+        if default:
+            b.setDefault(True)
+        self.buttons[key] = b
+        self._button_row.addWidget(b)
+        return b
+
+    def finish_layout(self) -> None:
+        self.layout_.addStretch()
+        self.layout_.addLayout(self._button_row)
+
+    def set_enabled_buttons(self, enabled: bool) -> None:
+        for b in self.buttons.values():
+            b.setEnabled(enabled)
+
+
+class SetupAssistant(QObject):
+    """``controller`` provides: ``run_action(action, stdin)``, ``runner``
+    (signals output/progress/finished), ``busy()``, ``settings``,
+    ``save()``, ``set_autostart(bool)``, ``autostart_on()``, ``reboot()``."""
+
+    completed = Signal()      # setup confirmed (final screen + helper succeeded)
+    page_changed = Signal(str)
+
+    def __init__(self, controller, loader, parent: QWidget | None = None, label: str = "") -> None:
+        super().__init__(parent)
+        self._controller = controller
+        self._loader = loader
+        self._parent = parent
+        self._label = label
+        self.window: QDialog | None = None
+        self.page: Page | None = None
+        self.facts: SetupFacts | None = None
+        self.result: StageResult | None = None
+        self._action: str | None = None
+        self._startup = False
+        self._intro_ok = False
+        self._guide_step = 0
+        self.status_label: QLabel | None = None
+        self.output_view: QPlainTextEdit | None = None
+        self.details_button: QToolButton | None = None
+        self.progress: ProgressPanel | None = None
+        self.password_fields: tuple[QLineEdit, QLineEdit] | None = None
+        self.autostart_box: QCheckBox | None = None
+        self.timer_box: QCheckBox | None = None
+        self.guide_image: QSvgWidget | None = None
+        self.guide_caption: QLabel | None = None
+        self.phone_dialog: QDialog | None = None
+        loader.loaded.connect(self._on_facts)
+        runner = controller.runner
+        runner.output.connect(self._on_output)
+        runner.progress.connect(self._on_progress)
+        runner.finished.connect(self._on_finished)
+
+    # ---- public ---------------------------------------------------------------
+
+    def is_visible(self) -> bool:
+        return self.window is not None and self.window.isVisible()
+
+    @property
+    def page_name(self) -> str | None:
+        return self.page.name if self.page is not None else None
+
+    def open(self) -> None:
+        """Show the assistant and work out the current step."""
+        self._startup = False
+        self._ensure_window()
+        self.window.show()
+        self.window.raise_()
+        self.window.activateWindow()
+        if self._action is None:
+            self.recheck()
+
+    def check_on_startup(self) -> None:
+        """Load the state quietly; open only if something still needs doing."""
+        self._startup = True
+        self._loader.load()
+
+    def recheck(self) -> None:
+        self._show(self._loading_page())
+        self._loader.load()
+
+    def output_text(self) -> str:
+        return self.output_view.toPlainText() if self.output_view is not None else ""
+
+    def details_visible(self) -> bool:
+        return self.output_view is not None and not self.output_view.isHidden()
+
+    def set_details_visible(self, visible: bool) -> None:
+        if self.output_view is None:
+            return
+        self.output_view.setVisible(visible)
+        self.details_button.setChecked(visible)
+        self.details_button.setText("Hide details" if visible else "Show details")
+        self._fit()
+
+    def status_text(self) -> str:
+        return self.status_label.text() if self.status_label is not None and \
+            not self.status_label.isHidden() else ""
+
+    # ---- state -> page ----------------------------------------------------------
+
+    def _on_facts(self, facts: SetupFacts) -> None:
+        if self._action is not None:
+            return
+        self.facts = facts
+        s = self._controller.settings
+        self.result = derive_stage(facts, setup_complete=s.setup_complete,
+                                   switched_here=s.switched_here)
+        log.info("setup stage: %s%s", self.result.stage, " (missed)" if self.result.missed else "")
+        if self._startup:
+            self._startup = False
+            if self.result.stage == STAGE_DONE:
+                return
+            self._ensure_window()
+            self.window.show()
+        if self.window is None:
+            return
+        if self.result.needs_intro and not self._intro_ok:
+            self._show(self._intro_page())
+        else:
+            self._show(self._page_for(self.result))
+
+    def _page_for(self, r: StageResult) -> Page:
+        builders = {
+            STAGE_ERROR: self._error_page,
+            STAGE_UNSUPPORTED: self._unsupported_page,
+            STAGE_FIRMWARE: self._firmware_page,
+            STAGE_KARGS: self._kargs_page,
+            STAGE_KARGS_REBOOT: lambda r: self._reboot_page(STAGE_KARGS_REBOOT, KARGS_REBOOT_TITLE,
+                                                            KARGS_REBOOT_TEXT),
+            STAGE_ENROLL: lambda r: self._password_page(STAGE_ENROLL, "setup", ENROLL_TITLE,
+                                                        ENROLL_TEXT, ENROLL_MISSED, r.missed),
+            STAGE_ENROLL_REBOOT: lambda r: self._guide_page(STAGE_ENROLL_REBOOT, "enroll"),
+            STAGE_INSTALL: self._install_page,
+            STAGE_INSTALL_REBOOT: lambda r: self._reboot_page(STAGE_INSTALL_REBOOT,
+                                                              INSTALL_REBOOT_TITLE,
+                                                              INSTALL_REBOOT_TEXT),
+            STAGE_REMOVE_KEY: lambda r: self._password_page(STAGE_REMOVE_KEY, "mok-cleanup",
+                                                            REMOVE_TITLE, REMOVE_TEXT,
+                                                            REMOVE_MISSED, r.missed),
+            STAGE_REMOVE_REBOOT: lambda r: self._guide_page(STAGE_REMOVE_REBOOT, "delete"),
+            STAGE_OTHER: self._other_page,
+            STAGE_FINISH: self._finish_page,
+            STAGE_DONE: self._done_page,
+        }
+        return builders[r.stage](r)
+
+    # ---- pages --------------------------------------------------------------------
+
+    def _loading_page(self) -> Page:
+        p = Page(PAGE_LOADING, "Checking your computer…")
+        p.finish_layout()
+        return p
+
+    def _intro_page(self) -> Page:
+        p = Page(PAGE_INTRO, INTRO_TITLE, INTRO_TEXT)
+        p.add_button("later", "Not now", self._close)
+        p.add_button("continue", "Continue", self._intro_continue, default=True)
+        p.finish_layout()
+        return p
+
+    def _problem_page(self, name: str, title: str, lines: list[str], text: str = "",
+                      recheck: bool = True) -> Page:
+        p = Page(name, title, text)
+        for line in lines:
+            p.add_text(f"•  {line}")
+        p.add_button("close", "Close", self._close)
+        if recheck:
+            p.add_button("recheck", "Check again", self.recheck, default=True)
+        p.finish_layout()
+        return p
+
+    def _error_page(self, r: StageResult) -> Page:
+        return self._problem_page(STAGE_ERROR, ERROR_TITLE, r.problems)
+
+    def _unsupported_page(self, r: StageResult) -> Page:
+        return self._problem_page(STAGE_UNSUPPORTED, UNSUPPORTED_TITLE, r.problems, recheck=False)
+
+    def _other_page(self, r: StageResult) -> Page:
+        return self._problem_page(STAGE_OTHER, OTHER_TITLE, r.problems, OTHER_TEXT)
+
+    def _firmware_page(self, r: StageResult) -> Page:
+        p = Page(STAGE_FIRMWARE, FIRMWARE_TITLE, FIRMWARE_TEXT)
+        for problem, fix in zip(r.problems, r.fixes):
+            p.add_text(problem, bold=True)
+            p.add_text(fix)
+        p.add_button("close", "Close", self._close)
+        p.add_button("recheck", "Check again", self.recheck, default=True)
+        p.finish_layout()
+        return p
+
+    def _kargs_page(self, r: StageResult) -> Page:
+        p = Page(STAGE_KARGS, KARGS_TITLE)
+        if r.missed:
+            p.add_text(KARGS_MISSED, bold=True)
+        p.add_text(KARGS_TEXT)
+        p.add_button("later", "Later", self._close)
+        p.add_button("apply", "Apply", lambda: self._run("kargs"), default=True)
+        p.finish_layout()
+        if self.facts is not None and self.facts.kargs is not None:
+            self._log("Startup settings needed: " + " ".join(self.facts.kargs.required))
+        return p
+
+    def _password_page(self, name: str, action: str, title: str, text: str, missed_text: str,
+                       missed: bool) -> Page:
+        p = Page(name, title)
+        if missed:
+            p.add_text(missed_text, bold=True)
+        p.add_text(text)
+        first, second = QLineEdit(), QLineEdit()
+        for f in (first, second):
+            f.setEchoMode(QLineEdit.EchoMode.Password)
+            f.setMaxLength(PASSWORD_MAX + 1)
+        form_widget = QWidget()
+        form = QFormLayout(form_widget)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("One-time password:", first)
+        form.addRow("Type it again:", second)
+        p.add_widget(form_widget)
+        p.add_text(PASSWORD_WARNING)
+        self.password_fields = (first, second)
+        p.add_button("later", "Later", self._close)
+        p.add_button("continue", "Continue", lambda: self._send_password(action), default=True)
+        p.finish_layout()
+        return p
+
+    def _guide_page(self, name: str, kind: str) -> Page:
+        p = Page(name, GUIDE_TITLE[kind], GUIDE_TEXT)
+        self._guide_kind = kind
+        self._guide_step = 0
+        self.guide_image = QSvgWidget()
+        self.guide_image.setFixedSize(480, 270)
+        p.layout_.addWidget(self.guide_image, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.guide_caption = QLabel()
+        self.guide_caption.setWordWrap(True)
+        f = QFont(self.guide_caption.font())
+        f.setBold(True)
+        self.guide_caption.setFont(f)
+        p.add_widget(self.guide_caption)
+        nav_widget = QWidget()
+        nav = QHBoxLayout(nav_widget)
+        nav.setContentsMargins(0, 0, 0, 0)
+        self.guide_prev, self.guide_next = QPushButton("‹ Previous step"), QPushButton("Next step ›")
+        self.guide_prev.clicked.connect(lambda: self._guide_go(-1))
+        self.guide_next.clicked.connect(lambda: self._guide_go(1))
+        nav.addWidget(self.guide_prev)
+        nav.addStretch()
+        nav.addWidget(self.guide_next)
+        p.add_widget(nav_widget)
+        p.add_text(GUIDE_MISSED_NOTE)
+        p.add_text(REBOOT_NOTE)
+        p.add_button("phone", "Show these steps on my phone", lambda: self.show_phone_steps(kind))
+        p.add_button("later", "Later", self._close)
+        p.add_button("reboot", "Reboot now", self._reboot, default=True)
+        p.finish_layout()
+        self._guide_go(0)
+        return p
+
+    def _guide_go(self, delta: int) -> None:
+        steps = GUIDE_STEPS[self._guide_kind]
+        self._guide_step = max(0, min(len(steps) - 1, self._guide_step + delta))
+        n = self._guide_step + 1
+        self.guide_image.load(str(asset_path(f"mok/{self._guide_kind}-{n}.svg")))
+        self.guide_caption.setText(f"Step {n} of {len(steps)}: {steps[self._guide_step]}")
+        self.guide_prev.setEnabled(n > 1)
+        self.guide_next.setEnabled(n < len(steps))
+
+    def guide_position(self) -> tuple[int, int]:
+        return self._guide_step + 1, len(GUIDE_STEPS[self._guide_kind])
+
+    def _install_page(self, r: StageResult) -> Page:
+        p = Page(STAGE_INSTALL, INSTALL_TITLE, INSTALL_TEXT)
+        self.progress = ProgressPanel()
+        self.progress.setVisible(False)
+        p.add_widget(self.progress)
+        p.add_button("later", "Later", self._close)
+        p.add_button("install", "Install", self._start_install, default=True)
+        p.finish_layout()
+        return p
+
+    def _reboot_page(self, name: str, title: str, text: str) -> Page:
+        p = Page(name, title, text)
+        p.add_text(REBOOT_NOTE)
+        p.add_button("later", "Later", self._close)
+        p.add_button("reboot", "Reboot now", self._reboot, default=True)
+        p.finish_layout()
+        return p
+
+    def _finish_page(self, r: StageResult) -> Page:
+        st = self.facts.status if self.facts else None
+        version = f" (NVIDIA {st.loaded_driver})" if st and st.loaded_driver else ""
+        if r.already_set_up:
+            text = FINISH_ALREADY_TEXT.format(version=version)
+            if r.via_fortnite:
+                text += FINISH_FORTNITE
+            p = Page(STAGE_FINISH, FINISH_ALREADY_TITLE, text)
+        else:
+            p = Page(STAGE_FINISH, FINISH_SWITCHED_TITLE,
+                     FINISH_SWITCHED_TEXT.format(version=version.replace(" (NVIDIA ", " (")))
+        self.autostart_box = QCheckBox(CHECKBOX_AUTOSTART)
+        self.autostart_box.setChecked(True)
+        self.timer_box = QCheckBox(CHECKBOX_TIMER)
+        self.timer_box.setChecked(True)
+        p.add_widget(self.autostart_box)
+        p.add_widget(self.timer_box)
+        p.add_button("continue", "Continue", self._confirm_finish, default=True)
+        p.finish_layout()
+        return p
+
+    def _done_page(self, r: StageResult) -> Page:
+        p = Page(STAGE_DONE, DONE_TITLE, DONE_TEXT)
+        p.add_button("close", "Close", self._close, default=True)
+        p.finish_layout()
+        return p
+
+    # ---- actions ----------------------------------------------------------------
+
+    def _intro_continue(self) -> None:
+        self._intro_ok = True
+        s = self._controller.settings
+        if not s.switched_here:
+            s.switched_here = True
+            self._controller.save()
+        if self.result is not None:
+            self.result.needs_intro = False
+            self._show(self._page_for(self.result))
+
+    def _send_password(self, action: str) -> None:
+        first, second = (f.text() for f in self.password_fields)
+        problem = password_problem(first, second)
+        if problem:
+            self._set_status(problem)
+            return
+        stdin = (first + "\n").encode("ascii")
+        for f in self.password_fields:
+            f.clear()
+        first = second = ""
+        self._run(action, stdin)
+
+    def _start_install(self) -> None:
+        if self.progress is not None:
+            self.progress.reset()
+            self.progress.setVisible(True)
+        self._run("update")
+
+    def _confirm_finish(self) -> None:
+        self._autostart_choice = self.autostart_box.isChecked()
+        self._run("adopt" if self.timer_box.isChecked() else "adopt-no-timer")
+
+    def _reboot(self) -> None:
+        # So the assistant comes back after the restart to show the next step.
+        self._controller.set_autostart(True)
+        self._run("reboot")
+
+    def _run(self, action: str, stdin: bytes | None = None) -> None:
+        if self._action is not None or self._controller.busy():
+            self._set_status("Please wait: another driver operation is still running.")
+            return
+        self._action = action
+        self._set_status("Waiting for your password…" if action != "reboot" else "Restarting…")
+        if self.page is not None:
+            self.page.set_enabled_buttons(False)
+        self._log(f"--- {action} ---")
+        if not self._controller.run_action(action, stdin):
+            self._action = None
+            if self.page is not None:
+                self.page.set_enabled_buttons(True)
+            self._set_status(FAILED_TEXT)
+
+    def _on_output(self, line: str) -> None:
+        if self._action is not None:
+            self._log(line)
+            if self.status_label is not None and self.status_label.text().startswith("Waiting"):
+                self._set_status("Working…")
+
+    def _on_progress(self, p) -> None:
+        if self._action is not None and self.progress is not None:
+            self.progress.on_progress(p)
+            self._fit()
+
+    def _on_finished(self, action: str, code: int) -> None:
+        if action != self._action:
+            return
+        self._action = None
+        self._log(f"(finished with exit code {code})")
+        ok = code in SUCCESS_EXITS
+        if self.progress is not None and action == "update" and code not in PKEXEC_CANCELLED_EXITS:
+            self.progress.finish(ok)
+        if code in PKEXEC_CANCELLED_EXITS:
+            self._set_status(CANCELLED_TEXT)
+        elif not ok:
+            self._set_status(FAILED_TEXT)
+            self.set_details_visible(True)
+        if not ok:
+            if self.page is not None:
+                self.page.set_enabled_buttons(True)
+                for key in ("apply", "install", "continue"):
+                    if key in self.page.buttons and code not in PKEXEC_CANCELLED_EXITS:
+                        self.page.buttons[key].setText("Try again")
+            return
+        if action == "reboot":
+            # A real restart ends this session. The fake backend only moves
+            # to the next state, so show it as if the computer had restarted.
+            if getattr(getattr(self._controller, "backend", None), "fake", False):
+                self.recheck()
+            return
+        if action in ("adopt", "adopt-no-timer"):
+            self._complete()
+            return
+        self.recheck()
+
+    def _complete(self) -> None:
+        s = self._controller.settings
+        s.setup_complete = True
+        self._controller.save()
+        self._controller.set_autostart(getattr(self, "_autostart_choice", True))
+        log.info("setup complete")
+        self._close()
+        self.completed.emit()
+
+    # ---- phone ----------------------------------------------------------------------
+
+    def show_phone_steps(self, kind: str) -> QDialog:
+        d = QDialog(self.window)
+        d.setWindowTitle(f"Blue screen steps — {APP_NAME}")
+        layout = QVBoxLayout(d)
+        text = phone_text(kind)
+        pix = qr_pixmap(text)
+        if pix is not None:
+            img = QLabel()
+            img.setPixmap(pix)
+            img.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(QLabel("Scan this with your phone's camera:"))
+            layout.addWidget(img)
+        else:
+            layout.addWidget(QLabel("Take a photo of these steps with your phone:"))
+            big = QLabel(text)
+            big.setWordWrap(True)
+            big.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            f = QFont(big.font())
+            f.setPointSizeF(f.pointSizeF() * 1.4)
+            big.setFont(f)
+            layout.addWidget(big)
+        close = QPushButton("Close")
+        close.clicked.connect(d.accept)
+        layout.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+        d.setProperty("has_qr", pix is not None)
+        if self.phone_dialog is not None:
+            self.phone_dialog.setParent(None)
+        self.phone_dialog = d
+        d.show()
+        return d
+
+    # ---- window -----------------------------------------------------------------------
+
+    def _ensure_window(self) -> None:
+        if self.window is not None:
+            return
+        self.window = QDialog(self._parent)
+        self.window.setModal(False)
+        title = f"Setup — {APP_NAME}" + (f" [{self._label}]" if self._label else "")
+        self.window.setWindowTitle(title)
+        self.window.setFixedWidth(WINDOW_WIDTH)
+        outer = QVBoxLayout(self.window)
+        outer.setSpacing(10)
+        self._page_holder = QVBoxLayout()
+        outer.addLayout(self._page_holder)
+        self.status_label = QLabel()
+        self.status_label.setWordWrap(True)
+        f = QFont(self.status_label.font())
+        f.setBold(True)
+        self.status_label.setFont(f)
+        self.status_label.setVisible(False)
+        outer.addWidget(self.status_label)
+        self.details_button = QToolButton()
+        self.details_button.setCheckable(True)
+        self.details_button.setAutoRaise(True)
+        self.details_button.toggled.connect(self.set_details_visible)
+        outer.addWidget(self.details_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.output_view = QPlainTextEdit()
+        self.output_view.setReadOnly(True)
+        self.output_view.setMinimumHeight(140)
+        outer.addWidget(self.output_view)
+        self.set_details_visible(False)
+
+    def _show(self, page: Page) -> None:
+        self._ensure_window()
+        if self.page is not None:
+            self._page_holder.removeWidget(self.page)
+            self.page.hide()
+            self.page.setParent(None)  # Python owns it now; dropped below
+        if page.name != STAGE_INSTALL:
+            self.progress = None
+        if page.name not in (STAGE_ENROLL, STAGE_REMOVE_KEY):
+            self.password_fields = None
+        self.page = page
+        self._page_holder.addWidget(page)
+        page.show()  # now, not on the next event loop pass: _fit() needs its size
+        self._set_status("")
+        self._fit()
+        self.page_changed.emit(page.name)
+
+    def _set_status(self, text: str) -> None:
+        if self.status_label is None:
+            return
+        self.status_label.setText(text)
+        self.status_label.setVisible(bool(text))
+        self._fit()
+
+    def _log(self, line: str) -> None:
+        self._ensure_window()
+        if line:
+            self.output_view.appendPlainText(line)
+
+    def _fit(self) -> None:
+        # Size to the content at a fixed width: word-wrapped labels need
+        # height-for-width, which adjustSize() alone gets wrong.
+        if self.window is None:
+            return
+        layout = self.window.layout()
+        layout.activate()
+        h = layout.heightForWidth(WINDOW_WIDTH) if layout.hasHeightForWidth() else \
+            layout.sizeHint().height()
+        self.window.setFixedHeight(max(h, layout.minimumSize().height()))
+
+    def _close(self) -> None:
+        if self.window is not None:
+            self.window.close()

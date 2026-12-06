@@ -9,7 +9,7 @@ needed, red = problem, blue = working.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtCore import QRectF, QSize
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
 from nvidia_guardian.icons import ICON_SIZES, asset_path, icon_file  # noqa: F401 (re-export)

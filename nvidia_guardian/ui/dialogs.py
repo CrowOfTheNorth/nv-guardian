@@ -1,11 +1,12 @@
 """Settings dialog and the read-only anti-cheat readiness view.
 
 The readiness view shows ``signed-nvidia check --json`` in plain words; the
-guided fixes (kernel arguments, key enrollment) are the Phase 3 wizard.
+guided fixes are in the setup assistant ("Open setup assistant").
 """
 
 from __future__ import annotations
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -36,6 +37,8 @@ class ReadinessDialog(QDialog):
     """Plain-language pass/fail list. The backend's own messages and the
     commands that fix each item are only under "Show details"."""
 
+    setup_requested = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Game compatibility check — {APP_NAME}")
@@ -46,8 +49,10 @@ class ReadinessDialog(QDialog):
         self.summary.setStyleSheet("font-weight: bold;")
         self.list = QListWidget()
         self.list.setWordWrap(True)
-        note = QLabel("Guided fixes arrive with the setup assistant in a later version.")
+        note = QLabel("The setup assistant walks you through fixing anything marked ✘.")
         note.setWordWrap(True)
+        self.setup_button = QPushButton("Open setup assistant")
+        self.setup_button.clicked.connect(self.setup_requested.emit)
         self.details_button = QToolButton()
         self.details_button.setCheckable(True)
         self.details = QTextEdit()
@@ -55,6 +60,7 @@ class ReadinessDialog(QDialog):
         self.details_button.toggled.connect(self._set_details_visible)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.reject)
+        close.addButton(self.setup_button, QDialogButtonBox.ButtonRole.ActionRole)
         for w in (self.summary, self.list, note, self.details_button, self.details, close):
             layout.addWidget(w)
         self._set_details_visible(False)

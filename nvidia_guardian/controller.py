@@ -6,6 +6,9 @@ Flow:
       → tray state + main window + maybe the update popup
     popup / tray menu / update window
       → ActionRunner (pkexec helper <action>) → refresh
+    setup assistant (opened on startup until setup is confirmed, or from the
+    game compatibility check)
+      → run_action() on the same runner; the assistant shows the results
 
 One helper action runs at a time. The popup is shown once per update per
 session unless the user snoozes it (then it returns after the snooze) or
@@ -80,6 +83,7 @@ class AppController(QObject):
         runner: ActionRunner | None = None,
         readiness_factory: Callable | None = None,
         settings_factory: Callable | None = None,
+        assistant_factory: Callable | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -97,6 +101,10 @@ class AppController(QObject):
         self.runner = runner or ActionRunner(self)
         self._readiness_factory = readiness_factory
         self._settings_factory = settings_factory
+        self._assistant_factory = assistant_factory
+        self.assistant = None
+        # The setup assistant started the running action and shows its result.
+        self._external_action = False
         self.snapshot: Snapshot | None = None
         self.gpu = ""
         self._prompted: set[tuple[str, str]] = set()
@@ -297,10 +305,48 @@ class AppController(QObject):
             self._readiness_factory = ReadinessDialog
         if self._readiness is None:
             self._readiness = self._readiness_factory()
+            if hasattr(self._readiness, "setup_requested"):
+                self._readiness.setup_requested.connect(self.open_setup)
         self._readiness.show_check(self.snapshot.check if self.snapshot else None)
         self._readiness.show()
         self._readiness.raise_()
         self.refresh()
+
+    def setup_assistant(self):
+        if self.assistant is None:
+            if self._assistant_factory is None:
+                from nvidia_guardian.ui.processes import SetupLoader
+                from nvidia_guardian.ui.setup_assistant import SetupAssistant
+
+                label = "FAKE BACKEND" if getattr(self.backend, "fake", False) else ""
+                self._assistant_factory = lambda c: SetupAssistant(
+                    c, SetupLoader(c.backend, c), label=label)
+            self.assistant = self._assistant_factory(self)
+            self.assistant.completed.connect(self._on_setup_completed)
+        return self.assistant
+
+    def open_setup(self) -> None:
+        self.setup_assistant().open()
+
+    def check_setup_on_startup(self) -> None:
+        self.setup_assistant().check_on_startup()
+
+    def _on_setup_completed(self) -> None:
+        self.message.emit(APP_NAME, f"{APP_NAME} is in your system tray and will let you "
+                          "know when a new driver is available.")
+        self.refresh()
+
+    def save(self) -> None:
+        self._save()
+
+    def autostart_on(self) -> bool:
+        return autostart_enabled(self._autostart_file)
+
+    def set_autostart(self, enabled: bool) -> None:
+        try:
+            set_autostart(enabled, self._autostart_file)
+        except OSError as exc:
+            log.error("could not change autostart: %s", exc)
 
     def open_settings(self) -> None:
         if self._settings_factory is None:
@@ -320,6 +366,14 @@ class AppController(QObject):
         self.update_tray()
 
     # ---- helper actions -----------------------------------------------------------
+
+    def run_action(self, action: str, stdin: bytes | None = None) -> bool:
+        """Run a helper action for the setup assistant, which shows its output
+        and result itself. ``stdin`` (one-time passwords) is never logged."""
+        if not self._run(action, stdin):
+            return False
+        self._external_action = True
+        return True
 
     def _run(self, action: str, stdin: bytes | None = None) -> bool:
         if self.busy():
@@ -351,6 +405,8 @@ class AppController(QObject):
         return self._run("reboot")
 
     def _on_output(self, line: str) -> None:
+        if self._external_action:
+            return  # shown in the setup assistant's details
         if self.update_window.running:
             self.update_window.append_output(line)
         else:
@@ -362,7 +418,10 @@ class AppController(QObject):
 
     def _on_action_finished(self, action: str, code: int) -> None:
         cancelled = code in PKEXEC_CANCELLED_EXITS
-        if action == "update":
+        if self._external_action:
+            self._external_action = False
+            log.info("setup action %s exited %s", action, code)
+        elif action == "update":
             self.update_window.finish(code)
             if not self.update_window.is_visible():
                 if code in SUCCESS_EXITS:

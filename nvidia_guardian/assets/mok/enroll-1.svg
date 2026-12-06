@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270" font-family="DejaVu Sans Mono, monospace" font-size="15">
+<rect width="480" height="270" fill="#0000aa"/>
+<text x="48" y="34" fill="#ffffff"></text>
+<text x="48" y="58" fill="#ffffff"></text>
+<text x="48" y="82" fill="#ffffff">Press any key to perform MOK management</text>
+<text x="48" y="106" fill="#ffffff"></text>
+<text x="48" y="130" fill="#ffffff">Booting in 10 seconds</text>
+<rect x="0" y="236" width="480" height="34" fill="#ffd54f"/>
+<text x="240" y="258" text-anchor="middle" fill="#000000" font-family="sans-serif" font-weight="bold">Press any key now (within 10 seconds)</text>
+</svg>
