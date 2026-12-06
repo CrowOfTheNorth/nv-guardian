@@ -1,0 +1,13 @@
+[Unit]
+Description=Update Universal Blue-signed NVIDIA driver and matching kernel
+Documentation=https://github.com/CrowOfTheNorth/signed-nvidia
+Wants=network-online.target
+After=network-online.target
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/signed-nvidia update --auto
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle

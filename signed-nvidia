@@ -1,0 +1,701 @@
+#!/usr/bin/env bash
+# signed-nvidia: run a well-known-signed NVIDIA driver on Fedora Workstation
+# so Easy Anti-Cheat Linux v2 games (Fortnite and others) can launch.
+#
+# It replaces RPM Fusion's locally built (MOK-signed) akmods driver with the
+# prebuilt driver from Universal Blue, which is signed with a key Epic accepts,
+# and keeps the Fedora kernel matched to that driver.
+#
+# SPDX-License-Identifier: MIT
+# https://github.com/CrowOfTheNorth/signed-nvidia
+
+set -Eeuo pipefail
+shopt -s nullglob
+
+readonly PROG_VERSION="0.1.0"
+readonly PROG="signed-nvidia"
+
+# ---------------------------------------------------------------------------
+# Settings (override in /etc/signed-nvidia.conf)
+# ---------------------------------------------------------------------------
+IMAGE_REPO="ghcr.io/ublue-os/akmods-nvidia-open"
+UBLUE_KEY_URL="https://raw.githubusercontent.com/ublue-os/akmods/main/certs/public_key.der"
+UBLUE_KEY_SHA256="4e5c68474cb133fd8984d9599762cece9100c3e6cd8a9709aeaabd85dd9e70d1"
+UBLUE_SIGNER_MATCH="ublue"
+COSIGN_PUB_URL="https://raw.githubusercontent.com/ublue-os/main/main/cosign.pub"
+# Image signature check: "warn" (verify if cosign is installed, log result),
+# "require" (refuse unverified images), or "off".
+VERIFY_IMAGE="warn"
+NEGATIVO_REPO_BASE="https://negativo17.org/repos/nvidia/fedora-%s/x86_64/"
+NEGATIVO_GPGKEY="https://negativo17.org/repos/RPM-GPG-KEY-slaanesh"
+# Kernel command-line arguments EAC v2 needs. Copied onto new kernels if missing.
+EAC_ARGS=(lockdown=integrity)
+NOTIFY=1
+
+readonly CONF_FILE="/etc/${PROG}.conf"
+readonly STATE_DIR="/var/lib/${PROG}"
+readonly KEY_DIR="/etc/pki/${PROG}"
+readonly KEY_PATH="${KEY_DIR}/ublue-akmods.der"
+readonly LOCK_FILE="/run/lock/${PROG}.lock"
+readonly DNF_CONF="/etc/dnf/dnf.conf"
+readonly MARK_BEGIN="# >>> ${PROG} managed block (do not edit) >>>"
+readonly MARK_END="# <<< ${PROG} managed block <<<"
+readonly REBOOT_FLAG="/run/${PROG}/reboot-required"
+readonly OLD_TOOL_OVERRIDE="/etc/dnf/repos.override.d/80-fortnite-on-linux.repo"
+readonly OLD_TOOL_TIMER="fortnite-on-linux-update.timer"
+
+readonly KERNEL_PKGS=(kernel kernel-core kernel-modules kernel-modules-core kernel-modules-extra)
+# Packages kept away from normal `dnf upgrade` / Discover so they only
+# change together, through this tool. Kept explicit on purpose: a broad
+# "*nvidia*" glob would also freeze Fedora's nvidia-gpu-firmware.
+readonly EXCLUDES=(
+  kernel kernel-core kernel-modules kernel-modules-core kernel-modules-extra
+  kernel-devel kernel-devel-matched
+  'kmod-nvidia*' 'akmod-nvidia*' 'nvidia-driver*' nvidia-kmod-common
+  nvidia-modprobe nvidia-persistenced nvidia-settings nvidia-xconfig
+  'nvidia-libXNVCtrl*' 'libnvidia-*' 'xorg-x11-nvidia*' 'xorg-x11-drv-nvidia*'
+)
+
+# shellcheck source=/dev/null
+[[ -r $CONF_FILE ]] && . "$CONF_FILE"
+
+DRY_RUN=0
+AUTO=0
+ASSUME_YES=0
+ALLOW_DOWNGRADE=0
+WORKDIR=""
+CONTAINER=""
+GRUB_RESTORE=""
+
+# ---------------------------------------------------------------------------
+# Output helpers
+# ---------------------------------------------------------------------------
+if [[ -t 1 ]]; then
+  C_R=$'\e[31m' C_G=$'\e[32m' C_Y=$'\e[33m' C_B=$'\e[1m' C_0=$'\e[0m'
+else
+  C_R="" C_G="" C_Y="" C_B="" C_0=""
+fi
+log()  { printf '%s\n' "${C_B}==>${C_0} $*"; }
+info() { printf '    %s\n' "$*"; }
+warn() { printf '%s\n' "${C_Y}warning:${C_0} $*" >&2; }
+die()  { printf '%s\n' "${C_R}error:${C_0} $*" >&2; exit 1; }
+pass() { printf '  %s %s\n' "${C_G}PASS${C_0}" "$*"; }
+fail() { printf '  %s %s\n' "${C_R}FAIL${C_0}" "$*"; CHECK_FAILS=$((CHECK_FAILS + 1)); }
+note() { printf '  %s %s\n' "${C_Y}WARN${C_0}" "$*"; CHECK_WARNS=$((CHECK_WARNS + 1)); }
+
+confirm() {
+  (( ASSUME_YES )) && return 0
+  (( AUTO )) && return 1
+  local reply
+  read -r -p "$1 [y/N] " reply
+  [[ $reply == [yY]* ]]
+}
+
+run() {
+  if (( DRY_RUN )); then
+    printf '    [dry-run] %s\n' "$*"
+  else
+    "$@"
+  fi
+}
+
+need_root() { (( EUID == 0 )) || die "run this as root: sudo $PROG $*"; }
+
+cleanup() {
+  local rc=$?
+  [[ -n $CONTAINER ]] && podman rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  [[ -n $WORKDIR && -d $WORKDIR ]] && rm -rf "$WORKDIR"
+  if [[ -n $GRUB_RESTORE && $rc -ne 0 ]]; then
+    warn "update failed; putting the boot default back to $GRUB_RESTORE"
+    grubby --set-default "$GRUB_RESTORE" >/dev/null 2>&1 || true
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+
+take_lock() {
+  mkdir -p "$(dirname "$LOCK_FILE")"
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || die "another $PROG run is in progress"
+}
+
+fedora_release() { rpm -E %fedora; }
+
+# ---------------------------------------------------------------------------
+# Preflight
+# ---------------------------------------------------------------------------
+preflight() {
+  [[ $(uname -m) == x86_64 ]] || die "only x86_64 is supported"
+  [[ -r /etc/os-release ]] || die "cannot read /etc/os-release"
+  local os_id
+  # shellcheck source=/dev/null
+  os_id=$(. /etc/os-release && printf '%s' "${ID:-}")
+  [[ $os_id == fedora ]] || die "this tool is for Fedora (found: ${os_id:-unknown})"
+  if [[ -e /run/ostree-booted ]]; then
+    die "Atomic Fedora (Silverblue/Kinoite) is not supported; use Bazzite or Aurora instead"
+  fi
+  local cmd
+  for cmd in podman rpm rpm2cpio cpio dnf grubby mokutil modinfo curl sha256sum flock; do
+    command -v "$cmd" >/dev/null || die "missing command: $cmd (try: sudo dnf install $cmd)"
+  done
+  lspci -d 10de::0300 2>/dev/null | grep -q . || lspci -d 10de::0302 2>/dev/null | grep -q . \
+    || die "no NVIDIA GPU found; AMD and Intel GPUs don't need this tool"
+}
+
+# ---------------------------------------------------------------------------
+# Universal Blue key
+# ---------------------------------------------------------------------------
+fetch_key() {
+  mkdir -p "$KEY_DIR"
+  local tmp
+  tmp=$(mktemp)
+  curl -fsSL --retry 3 -o "$tmp" "$UBLUE_KEY_URL" || { rm -f "$tmp"; die "could not download the Universal Blue key"; }
+  local got
+  got=$(sha256sum "$tmp" | cut -d' ' -f1)
+  if [[ $got != "$UBLUE_KEY_SHA256" ]]; then
+    rm -f "$tmp"
+    die "Universal Blue key checksum changed (got $got). Not trusting it. Check upstream before updating UBLUE_KEY_SHA256."
+  fi
+  install -m 0644 "$tmp" "$KEY_PATH"
+  rm -f "$tmp"
+}
+
+key_enrolled() {
+  [[ -r $KEY_PATH ]] || return 1
+  mokutil --test-key "$KEY_PATH" 2>&1 | grep -qi "already enrolled"
+}
+
+# ---------------------------------------------------------------------------
+# dnf exclude block (in dnf.conf so both dnf5 and PackageKit/Discover see it)
+# ---------------------------------------------------------------------------
+excludes_installed() { grep -qF "$MARK_BEGIN" "$DNF_CONF" 2>/dev/null; }
+
+write_excludes() {
+  excludes_installed && return 0
+  if grep -Eq '^[[:space:]]*(excludepkgs|exclude)[[:space:]]*=' "$DNF_CONF"; then
+    die "$DNF_CONF already has its own excludepkgs= line. Merge these into it by hand, then rerun: ${EXCLUDES[*]}"
+  fi
+  log "Holding kernel and NVIDIA packages back from normal updates"
+  if (( DRY_RUN )); then info "[dry-run] would add excludepkgs block to $DNF_CONF"; return; fi
+  cp -a "$DNF_CONF" "$STATE_DIR/dnf.conf.bak"
+  grep -q '^\[main\]' "$DNF_CONF" || printf '[main]\n' >> "$DNF_CONF"
+  # Insert right after [main] so it lands in that section.
+  local block
+  block="$MARK_BEGIN"$'\n'"excludepkgs=${EXCLUDES[*]}"$'\n'"$MARK_END"
+  awk -v blk="$block" '{print} /^\[main\]/ && !done {print blk; done=1}' "$DNF_CONF" > "$DNF_CONF.new"
+  mv "$DNF_CONF.new" "$DNF_CONF"
+}
+
+remove_excludes() {
+  excludes_installed || return 0
+  log "Releasing kernel and NVIDIA packages back to normal updates"
+  if (( DRY_RUN )); then info "[dry-run] would remove block from $DNF_CONF"; return; fi
+  sed -i "/^${MARK_BEGIN//\//\\/}\$/,/^${MARK_END//\//\\/}\$/d" "$DNF_CONF"
+}
+
+# dnf with our own excludes lifted for this one transaction.
+dnf_noexcl() { dnf --setopt=disable_excludes='*' "$@"; }
+
+# ---------------------------------------------------------------------------
+# Image handling
+# ---------------------------------------------------------------------------
+image_ref() { printf '%s:main-%s' "$IMAGE_REPO" "$(fedora_release)"; }
+
+verify_image() {
+  local ref=$1
+  [[ $VERIFY_IMAGE == off ]] && return 0
+  if ! command -v cosign >/dev/null; then
+    [[ $VERIFY_IMAGE == require ]] && die "VERIFY_IMAGE=require but cosign is not installed (sudo dnf install cosign)"
+    warn "cosign not installed; skipping image signature check (sudo dnf install cosign to enable)"
+    return 0
+  fi
+  local pub="$WORKDIR/cosign.pub"
+  curl -fsSL --retry 3 -o "$pub" "$COSIGN_PUB_URL" || die "could not download Universal Blue cosign key"
+  if cosign verify --key "$pub" "$ref" >/dev/null 2>&1; then
+    info "image signature verified with Universal Blue cosign key"
+  elif [[ $VERIFY_IMAGE == require ]]; then
+    die "image signature did NOT verify; refusing to continue"
+  else
+    warn "image signature did not verify (set VERIFY_IMAGE=require to make this fatal)"
+  fi
+}
+
+# Pulls the image and extracts its RPMs. Sets IMG_DIGEST and RPMDIR.
+fetch_image() {
+  local ref
+  ref=$(image_ref)
+  log "Pulling $ref"
+  podman pull -q "$ref" >/dev/null || die "podman pull failed"
+  IMG_DIGEST=$(podman image inspect --format '{{.Digest}}' "$ref")
+  info "digest $IMG_DIGEST"
+  verify_image "${IMAGE_REPO}@${IMG_DIGEST}"
+  CONTAINER=$(podman create "$ref" /bin/true)
+  podman cp "$CONTAINER:/rpms" "$WORKDIR/" || die "image has no /rpms directory; the image layout may have changed"
+  podman rm -f "$CONTAINER" >/dev/null; CONTAINER=""
+  RPMDIR="$WORKDIR/rpms"
+}
+
+# Reads kernel version and driver version from the kmod RPM, and checks
+# the module inside really is signed by Universal Blue. Sets KMOD_RPM,
+# KVER, DRIVER_VER.
+inspect_kmod() {
+  local kmods=("$RPMDIR"/kmods/kmod-nvidia-*.rpm)
+  (( ${#kmods[@]} == 1 )) || die "expected one kmod-nvidia RPM in the image, found ${#kmods[@]}"
+  KMOD_RPM=${kmods[0]}
+  local ko
+  ko=$(rpm -qpl "$KMOD_RPM" 2>/dev/null | grep -E '/lib/modules/[^/]+/.*/nvidia\.ko(\.xz|\.zst)?$' | head -n1)
+  [[ -n $ko ]] || die "no nvidia.ko inside $KMOD_RPM"
+  KVER=$(sed -E 's#.*/lib/modules/([^/]+)/.*#\1#' <<<"$ko")
+  [[ $KVER =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.fc[0-9]+\.x86_64$ ]] || die "unexpected kernel version '$KVER' in kmod RPM"
+  DRIVER_VER=$(rpm -qp --qf '%{VERSION}' "$KMOD_RPM" 2>/dev/null)
+
+  mkdir -p "$WORKDIR/ko"
+  ( cd "$WORKDIR/ko" && rpm2cpio "$KMOD_RPM" | cpio -idm --quiet ".$ko" )
+  local signer
+  signer=$(modinfo -F signer "$WORKDIR/ko$ko" 2>/dev/null || true)
+  [[ ${signer,,} == *"${UBLUE_SIGNER_MATCH,,}"* ]] \
+    || die "nvidia.ko in the image is signed by '${signer:-nobody}', not Universal Blue; refusing"
+  info "kernel $KVER, NVIDIA $DRIVER_VER, module signer: $signer"
+}
+
+newest_installed_kernel() {
+  rpm -q kernel-core --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' 2>/dev/null | sort -V | tail -n1
+}
+
+kernel_args_have() { grubby --info="/boot/vmlinuz-$1" 2>/dev/null | grep -q -- "$2"; }
+
+# Copy EAC args to the new kernel if they are on the running kernel but
+# didn't carry over.
+carry_kernel_args() {
+  local kver=$1 arg missing=()
+  for arg in "${EAC_ARGS[@]}"; do
+    grep -qw -- "$arg" /proc/cmdline || continue
+    kernel_args_have "$kver" "$arg" || missing+=("$arg")
+  done
+  if (( ${#missing[@]} )); then
+    info "adding missing kernel args to $kver: ${missing[*]}"
+    run grubby --update-kernel="/boot/vmlinuz-$kver" --args="${missing[*]}"
+  fi
+}
+
+notify_desktop() {
+  (( NOTIFY )) || return 0
+  local title=$1 body=$2 user uid
+  while read -r _ uid user _; do
+    [[ -S /run/user/$uid/bus ]] || continue
+    command -v notify-send >/dev/null || return 0
+    sudo -u "$user" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+      notify-send -a "$PROG" -i system-software-update "$title" "$body" >/dev/null 2>&1 || true
+  done < <(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1, $2, $3}')
+}
+
+save_state() {
+  mkdir -p "$STATE_DIR"
+  cat > "$STATE_DIR/state" <<EOF
+IMG_DIGEST=$IMG_DIGEST
+KVER=$KVER
+DRIVER_VER=$DRIVER_VER
+UPDATED=$(date -Is)
+EOF
+}
+
+load_state() {
+  IMG_DIGEST_OLD="" KVER_OLD="" DRIVER_VER_OLD="" UPDATED_OLD=""
+  [[ -r $STATE_DIR/state ]] || return 0
+  local k v
+  while IFS='=' read -r k v; do
+    case $k in
+      IMG_DIGEST) IMG_DIGEST_OLD=$v ;; KVER) KVER_OLD=$v ;;
+      DRIVER_VER) DRIVER_VER_OLD=$v ;; UPDATED) UPDATED_OLD=$v ;;
+    esac
+  done < "$STATE_DIR/state"
+}
+
+# ---------------------------------------------------------------------------
+# update: install the image's kernel + signed driver
+# ---------------------------------------------------------------------------
+cmd_update() {
+  need_root update
+  preflight
+  take_lock
+  mkdir -p "$STATE_DIR"
+  [[ -r $KEY_PATH ]] || fetch_key
+  key_enrolled || die "the Universal Blue key is not enrolled yet. Run: sudo $PROG setup"
+
+  WORKDIR=$(mktemp -d /var/tmp/${PROG}.XXXXXXXX)
+  load_state
+  fetch_image
+  inspect_kmod
+
+  if [[ $IMG_DIGEST == "$IMG_DIGEST_OLD" ]] && rpm -q "kernel-core-${KVER%.x86_64}" >/dev/null 2>&1 \
+     && rpm -qa 'kmod-nvidia*' | grep -qF "$KVER"; then
+    log "Already up to date (kernel $KVER, NVIDIA $DRIVER_VER)"
+    return 0
+  fi
+
+  local newest
+  newest=$(newest_installed_kernel)
+  if [[ -n $newest && $newest != "$KVER" ]] \
+     && [[ $(printf '%s\n%s\n' "$newest" "$KVER" | sort -V | tail -n1) == "$newest" ]] \
+     && (( ! ALLOW_DOWNGRADE )); then
+    warn "image kernel $KVER is older than installed kernel $newest."
+    warn "Universal Blue usually catches up within a few days. Nothing changed. (--allow-downgrade to force)"
+    return 0
+  fi
+
+  # Is RPM Fusion's akmods driver still here? Switching is a one-time,
+  # interactive step; the timer never does it.
+  local akmods=()
+  mapfile -t akmods < <(rpm -qa --qf '%{NAME}\n' 'akmod-nvidia*' 'xorg-x11-drv-nvidia*' 2>/dev/null | sort -u)
+  if (( ${#akmods[@]} )); then
+    (( AUTO )) && die "RPM Fusion NVIDIA packages are installed; the switch must be run by hand: sudo $PROG update"
+    log "These RPM Fusion packages will be removed: ${akmods[*]}"
+    (( DRY_RUN )) || confirm "Switch to the Universal Blue signed driver?" || die "cancelled"
+  fi
+
+  local ver=${KVER%.x86_64} pkgs=() p
+  for p in "${KERNEL_PKGS[@]}"; do
+    [[ $p == kernel-modules-extra ]] && ! rpm -q kernel-modules-extra >/dev/null 2>&1 && continue
+    pkgs+=("$p-$ver")
+  done
+  local nvrpms=("$RPMDIR"/nvidia/*.rpm)
+  (( ${#nvrpms[@]} )) || die "image has no driver RPMs in /rpms/nvidia"
+
+  local fed neg_repo
+  fed=$(fedora_release)
+  # shellcheck disable=SC2059
+  neg_repo=$(printf "$NEGATIVO_REPO_BASE" "$fed")
+
+  log "Plan"
+  info "kernel:  $KVER  (newest installed: ${newest:-none})"
+  info "driver:  NVIDIA $DRIVER_VER  (was: ${DRIVER_VER_OLD:-unknown})"
+  info "packages: ${pkgs[*]} + $(basename "$KMOD_RPM") + ${#nvrpms[@]} driver RPMs"
+  if (( ${#akmods[@]} )); then info "remove:  ${akmods[*]}"; fi
+
+  if (( DRY_RUN )); then
+    log "Dry run: resolving the transaction without installing"
+    dnf_noexcl install --assumeno --allowerasing \
+      --repofrompath="signed-nvidia-negativo17,$neg_repo" \
+      --setopt=signed-nvidia-negativo17.gpgkey="$NEGATIVO_GPGKEY" \
+      --setopt=signed-nvidia-negativo17.includepkgs=nvidia-driver-selinux \
+      "${pkgs[@]}" "$KMOD_RPM" "${nvrpms[@]}" || true
+    return 0
+  fi
+
+  GRUB_RESTORE=$(grubby --default-kernel)
+  write_excludes
+
+  # Install first (with --allowerasing so conflicting RPM Fusion packages
+  # are swapped in the same transaction). If this fails, nothing changed.
+  log "Installing"
+  dnf_noexcl install -y --allowerasing \
+    --repofrompath="signed-nvidia-negativo17,$neg_repo" \
+    --setopt=signed-nvidia-negativo17.gpgcheck=1 \
+    --setopt=signed-nvidia-negativo17.gpgkey="$NEGATIVO_GPGKEY" \
+    --setopt=signed-nvidia-negativo17.includepkgs=nvidia-driver-selinux \
+    "${pkgs[@]}" "$KMOD_RPM" "${nvrpms[@]}"
+
+  # Anything left from RPM Fusion that didn't conflict (akmod-nvidia itself).
+  local leftover
+  mapfile -t leftover < <(rpm -qa --qf '%{NAME}\n' 'akmod-nvidia*' 2>/dev/null | sort -u)
+  if (( ${#leftover[@]} )); then
+    dnf_noexcl remove -y --noautoremove "${leftover[@]}"
+  fi
+
+  # kmod-nvidia builds for other kernels would load against the wrong
+  # userspace version; drop them.
+  local stale
+  mapfile -t stale < <(rpm -qa --qf '%{NAME}\n' 'kmod-nvidia-[0-9]*' | grep -vF "$KVER" || true)
+  if (( ${#stale[@]} )); then
+    dnf_noexcl remove -y --noautoremove "${stale[@]}"
+  fi
+
+  log "Rebuilding initramfs for $KVER"
+  depmod -a "$KVER"
+  dracut --force --kver "$KVER"
+
+  local ko
+  ko=$(find "/lib/modules/$KVER" -name 'nvidia.ko*' -print -quit)
+  [[ -n $ko ]] || die "nvidia.ko missing for $KVER after install"
+  [[ $(modinfo -F signer "$ko" 2>/dev/null) == *"$UBLUE_SIGNER_MATCH"* ]] || die "installed nvidia.ko is not Universal Blue-signed"
+
+  carry_kernel_args "$KVER"
+  grubby --set-default "/boot/vmlinuz-$KVER" >/dev/null
+  GRUB_RESTORE=""
+
+  save_state
+  if [[ $(uname -r) != "$KVER" || $DRIVER_VER != "$DRIVER_VER_OLD" ]]; then
+    mkdir -p "$(dirname "$REBOOT_FLAG")"
+    echo "$KVER $DRIVER_VER" > "$REBOOT_FLAG"
+    log "Done. Reboot to use kernel $KVER with NVIDIA $DRIVER_VER."
+    notify_desktop "NVIDIA driver updated" "Kernel $KVER with NVIDIA $DRIVER_VER is installed. Reboot when convenient; games may fail to start until you do."
+  else
+    log "Done."
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# setup: first-time key enrollment and migration
+# ---------------------------------------------------------------------------
+cmd_setup() {
+  need_root setup
+  preflight
+  mkdir -p "$STATE_DIR"
+  fetch_key
+  info "Universal Blue key verified ($UBLUE_KEY_SHA256)"
+
+  [[ $(mokutil --sb-state 2>/dev/null) == *enabled* ]] \
+    || warn "Secure Boot looks disabled. EAC v2 needs it on; turn it on in firmware after setup."
+
+  if ! key_enrolled; then
+    log "Queuing the Universal Blue key for enrollment"
+    info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
+    run mokutil --import "$KEY_PATH"
+    log "Reboot, choose Enroll MOK > Continue > Yes, enter the password, then run: sudo $PROG update"
+    return 0
+  fi
+  info "Universal Blue key is already enrolled"
+  cmd_adopt_quiet
+  log "Ready. Next: sudo $PROG update   (add --dry-run to preview)"
+}
+
+# Take over from deandark's fortnite-on-linux, if present, so two tools
+# don't fight over the same packages.
+cmd_adopt_quiet() {
+  local found=0
+  if systemctl list-unit-files "$OLD_TOOL_TIMER" >/dev/null 2>&1 \
+     && systemctl list-unit-files "$OLD_TOOL_TIMER" | grep -q "$OLD_TOOL_TIMER"; then
+    found=1
+    log "Found fortnite-on-linux; disabling its timer so only one tool manages the driver"
+    run systemctl disable --now "$OLD_TOOL_TIMER" || true
+  fi
+  if [[ -e $OLD_TOOL_OVERRIDE ]]; then
+    found=1
+    write_excludes
+    log "Moving its dnf override aside to $STATE_DIR/"
+    run mv "$OLD_TOOL_OVERRIDE" "$STATE_DIR/80-fortnite-on-linux.repo.bak"
+  fi
+  (( found == 0 )) || info "Its script is left in /usr/local/sbin; remove it yourself if you like."
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# restore: back to RPM Fusion akmods
+# ---------------------------------------------------------------------------
+cmd_restore() {
+  need_root restore
+  preflight
+  take_lock
+  dnf repolist --enabled 2>/dev/null | grep -q rpmfusion-nonfree \
+    || die "enable RPM Fusion nonfree first: https://rpmfusion.org/Configuration"
+  log "This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again."
+  confirm "Continue?" || die "cancelled"
+
+  remove_excludes
+  local ub
+  mapfile -t ub < <(rpm -qa --qf '%{NAME}\n' 'kmod-nvidia*' | sort -u)
+  (( ${#ub[@]} == 0 )) || run dnf remove -y --noautoremove "${ub[@]}"
+  run dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda "kernel-devel-$(uname -r)"
+
+  if [[ ! -r /etc/pki/akmods/certs/public_key.der ]]; then
+    run kmodgenca -a
+  fi
+  if ! mokutil --test-key /etc/pki/akmods/certs/public_key.der 2>&1 | grep -qi "already enrolled"; then
+    log "Queuing the akmods key; set a password and enroll it on the blue screen at next boot"
+    run mokutil --import /etc/pki/akmods/certs/public_key.der
+  fi
+  run akmods --force
+  run systemctl disable --now "${PROG}-update.timer" 2>/dev/null || true
+  run rm -f "$STATE_DIR/state"
+  log "Restored. Reboot. Normal kernel and driver updates are back on."
+}
+
+# ---------------------------------------------------------------------------
+# check: EAC v2 readiness report (no root needed for most of it)
+# ---------------------------------------------------------------------------
+CHECK_FAILS=0
+CHECK_WARNS=0
+# shellcheck disable=SC2015  # pass/fail/note always return 0
+cmd_check() {
+  printf '%s\n' "${C_B}EAC Linux v2 readiness$C_0  ($(uname -r))"
+
+  local sb
+  sb=$(mokutil --sb-state 2>/dev/null || true)
+  [[ $sb == *enabled* ]] && pass "Secure Boot enabled" || fail "Secure Boot not enabled"
+
+  local tpm
+  tpm=$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null || true)
+  [[ $tpm == 2 ]] && pass "TPM 2.0 present" || fail "TPM 2.0 not found"
+
+  local iommu=(/sys/class/iommu/*)
+  (( ${#iommu[@]} )) && pass "IOMMU active" || fail "IOMMU not active (enable SVM/IOMMU or VT-d in firmware)"
+
+  local lock
+  lock=$(cat /sys/kernel/security/lockdown 2>/dev/null || true)
+  [[ $lock == *"[integrity]"* || $lock == *"[confidentiality]"* ]] \
+    && pass "Kernel lockdown: ${lock}" || fail "Kernel lockdown not in integrity mode (${lock:-unavailable})"
+
+  local kx
+  kx=$(cat /proc/sys/kernel/kexec_load_disabled 2>/dev/null || echo "?")
+  [[ $kx == 1 ]] && pass "kexec disabled" || note "kexec_load_disabled=$kx (lockdown usually covers this)"
+
+  local lsm
+  lsm=$(cat /sys/kernel/security/lsm 2>/dev/null || true)
+  [[ ,$lsm, == *,bpf,* ]] && pass "BPF LSM active" || fail "BPF LSM not in active list ($lsm)"
+
+  # Unsigned modules set taint bit 13 (E).
+  local taint
+  taint=$(cat /proc/sys/kernel/tainted 2>/dev/null || echo 0)
+  if (( taint & 8192 )); then
+    fail "an unsigned kernel module has been loaded this boot (taint flag E)"
+  else
+    pass "no unsigned modules loaded"
+  fi
+
+  # Out-of-tree modules and who signed them.
+  local m signer bad=0
+  for m in /sys/module/*/taint; do
+    grep -q O "$m" 2>/dev/null || continue
+    m=${m%/taint}; m=${m##*/}
+    signer=$(modinfo -F signer "$m" 2>/dev/null || true)
+    if [[ ${signer,,} == *"${UBLUE_SIGNER_MATCH,,}"* || ${signer,,} == *fedora* ]]; then
+      pass "out-of-tree module $m signed by: $signer"
+    else
+      fail "out-of-tree module $m signed by: ${signer:-nobody}"; bad=1
+    fi
+  done
+  if (( bad )); then info "      (a module signed with your own MOK is what EAC rejects)"; fi
+
+  # Enrolled MOKs: anything not Fedora/Universal Blue is suspicious to EAC.
+  if command -v mokutil >/dev/null; then
+    local subj unknown=0
+    while read -r subj; do
+      [[ -z $subj ]] && continue
+      if [[ ${subj,,} == *fedora* || ${subj,,} == *ublue* || ${subj,,} == *"universal blue"* ]]; then
+        pass "MOK: $subj"
+      else
+        fail "MOK not on Epic's well-known list: $subj"; unknown=1
+      fi
+    done < <(mokutil --list-enrolled 2>/dev/null | sed -n 's/^ *Subject: *//p')
+    if (( unknown )); then info "      remove it with: sudo mokutil --export; sudo mokutil --delete MOK-000N.der"; fi
+  fi
+
+  if rpm -q akmod-nvidia >/dev/null 2>&1; then
+    fail "akmod-nvidia (RPM Fusion) is installed; its locally signed module will fail EAC"
+  fi
+
+  echo
+  if (( CHECK_FAILS )); then
+    printf '%s\n' "${C_R}$CHECK_FAILS problem(s)$C_0, $CHECK_WARNS warning(s). EAC v2 games will likely refuse to start."
+    return 1
+  fi
+  printf '%s\n' "${C_G}All checks passed$C_0 ($CHECK_WARNS warning(s))."
+}
+
+# ---------------------------------------------------------------------------
+# status
+# ---------------------------------------------------------------------------
+cmd_status() {
+  load_state
+  local running drv timer
+  running=$(uname -r)
+  drv=$(cat /sys/module/nvidia/version 2>/dev/null || echo "not loaded")
+  timer=$(systemctl is-enabled "${PROG}-update.timer" 2>/dev/null || true)
+  [[ -z $timer || $timer == not-found ]] && timer="not installed"
+  printf '%-22s %s\n' "$PROG" "$PROG_VERSION"
+  printf '%-22s %s\n' "Running kernel" "$running"
+  printf '%-22s %s\n' "Loaded NVIDIA module" "$drv"
+  printf '%-22s %s\n' "Module signer" "$(modinfo -F signer nvidia 2>/dev/null || echo '?')"
+  printf '%-22s %s\n' "Managed kernel" "${KVER_OLD:-none yet}"
+  printf '%-22s %s\n' "Managed driver" "${DRIVER_VER_OLD:-none yet}"
+  printf '%-22s %s\n' "Image digest" "${IMG_DIGEST_OLD:-none yet}"
+  printf '%-22s %s\n' "Last update" "${UPDATED_OLD:-never}"
+  printf '%-22s %s\n' "Daily timer" "$timer"
+  printf '%-22s %s\n' "Update hold in dnf" "$(excludes_installed && echo yes || echo no)"
+  if [[ -e $REBOOT_FLAG ]]; then
+    printf '%s\n' "${C_Y}Reboot required$C_0 to finish the last update."
+  elif [[ -n $KVER_OLD && $running != "$KVER_OLD" ]]; then
+    printf '%s\n' "${C_Y}Running kernel differs from the managed kernel$C_0; reboot or check GRUB default."
+  fi
+  if command -v nvidia-smi >/dev/null && ! nvidia-smi >/dev/null 2>&1; then
+    printf '%s\n' "${C_Y}nvidia-smi fails$C_0 (driver/library mismatch until reboot is normal after an update)."
+  fi
+}
+
+# Confirms Discover/PackageKit honours the hold, the open question with
+# the dnf5-only repos.override.d approach.
+cmd_doctor() {
+  log "dnf view of kernel updates (should be empty while held):"
+  dnf -q check-upgrade 'kernel*' 2>/dev/null | grep -E '^kernel' || info "none offered"
+  if command -v pkcon >/dev/null; then
+    log "PackageKit/Discover view (should also be empty):"
+    pkcon -p get-updates 2>/dev/null | grep -Ei '\bkernel(-core|-modules)?-[0-9]' || info "none offered"
+  fi
+}
+
+cmd_timer() {
+  need_root timer
+  case ${1:-} in
+    on)  run systemctl enable --now "${PROG}-update.timer"; systemctl list-timers "${PROG}-update.timer" --no-pager ;;
+    off) run systemctl disable --now "${PROG}-update.timer" ;;
+    *)   die "usage: $PROG timer on|off" ;;
+  esac
+}
+
+usage() {
+  cat <<EOF
+$PROG $PROG_VERSION: Universal Blue-signed NVIDIA driver for Fedora, for EAC Linux v2 games
+
+Usage: $PROG <command> [options]
+
+Commands:
+  check            EAC v2 readiness report (Secure Boot, TPM, lockdown, MOKs, module signers)
+  status           What's installed, what's running, whether a reboot is pending
+  setup            First run: fetch + verify the Universal Blue key and queue it for enrollment;
+                   takes over from fortnite-on-linux if that was used before
+  update           Install the latest signed driver and its matching Fedora kernel
+  restore          Go back to RPM Fusion's akmods driver
+  timer on|off     Daily automatic updates (off by default)
+  doctor           Check that dnf AND Discover respect the kernel/driver hold
+  version
+
+Options:
+  -n, --dry-run          Show and resolve what would happen; change nothing
+  -y, --yes              Don't ask for confirmation
+      --auto             Unattended mode used by the timer (never switches drivers)
+      --allow-downgrade  Install the image kernel even if a newer one is installed
+
+Settings live in $CONF_FILE (e.g. VERIFY_IMAGE=require, NOTIFY=0).
+EOF
+}
+
+main() {
+  local cmd=${1:-}
+  [[ $# -gt 0 ]] && shift
+  local args=()
+  while (( $# )); do
+    case $1 in
+      -n|--dry-run) DRY_RUN=1 ;;
+      -y|--yes) ASSUME_YES=1 ;;
+      --auto) AUTO=1 ;;
+      --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
+      -h|--help) usage; exit 0 ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+  case $cmd in
+    check)   cmd_check ;;
+    status)  cmd_status ;;
+    setup)   cmd_setup ;;
+    update)  cmd_update ;;
+    restore) cmd_restore ;;
+    timer)   cmd_timer "${args[@]:-}" ;;
+    doctor)  cmd_doctor ;;
+    version|--version) echo "$PROG $PROG_VERSION" ;;
+    ""|help|-h|--help) usage ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"
