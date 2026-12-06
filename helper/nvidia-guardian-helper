@@ -17,7 +17,8 @@ signed-nvidia: it removes whichever of the fixed PACKAGE_NAMES are installed
 as RPMs, with dnf.
 
 signed-nvidia must be root-owned and not writable by anyone else
-(/usr/local/sbin or /usr/sbin). A development checkout is accepted only when
+(/usr/bin from the RPM, /usr/sbin, or /usr/local/sbin from "make install").
+A development checkout is accepted only when
 this helper itself is not the installed copy, with a warning.
 
 Exit codes: signed-nvidia's own (0, 1, 10, 20, 30), or 2 for a bad action,
@@ -29,7 +30,9 @@ import stat
 import sys
 
 INSTALLED_HELPER = "/usr/libexec/nvidia-guardian/helper"
-SIGNED_NVIDIA_PATHS = ("/usr/local/sbin/signed-nvidia", "/usr/sbin/signed-nvidia")
+# The RPM's copy first (/usr/bin on Fedora 45), then a "make install" copy.
+SIGNED_NVIDIA_PATHS = ("/usr/bin/signed-nvidia", "/usr/sbin/signed-nvidia",
+                       "/usr/local/sbin/signed-nvidia")
 
 # action -> argv after "signed-nvidia". Keep HELPER_ACTIONS in
 # nvidia_guardian/backend.py in step with this.
@@ -55,7 +58,7 @@ ACTIONS = {
 # Done here, not by signed-nvidia (see remove_packages).
 PACKAGE_ACTIONS = ("remove-packages",)
 # The RPMs that make up NV Guardian (Phase 4B part 2 builds them).
-PACKAGE_NAMES = ("nvidia-guardian", "signed-nvidia")
+PACKAGE_NAMES = ("nv-guardian", "signed-nvidia")
 RPM = "/usr/bin/rpm"
 DNF = "/usr/bin/dnf"
 # Actions that don't go through signed-nvidia.

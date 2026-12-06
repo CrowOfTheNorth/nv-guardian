@@ -23,6 +23,8 @@ KERNEL = "7.3.6-300.fc45.x86_64"
 DRIVER = "620.85.02"
 EAC_ARGS = ["lockdown=integrity", "sysctl.kernel.kexec_load_disabled=1",
             "iommu.passthrough=0", "intel_iommu=on"]
+VM_GPU = ("00:01.0 VGA compatible controller [0300]: Red Hat, Inc. Virtio 1.0 GPU "
+          "[1af4:1050] (rev 01)\n")
 GTX_1080 = ("01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GP104 "
             "[GeForce GTX 1080] [10de:1b80] (rev a1)\n")
 
@@ -247,6 +249,14 @@ def main() -> None:
         old_tool_backups=["80-fortnite-on-linux.repo.bak", "nvidia-flatpak-sync.actions.bak"]),
         check(), kargs(False))
 
+    # 10. A test VM: no NVIDIA card, TEST_NO_GPU=1, no NVIDIA driver at all.
+    d = fixture("setup-test-no-gpu")
+    write_state(d, rpmfusion("boot-1", test_no_gpu=True, loaded_driver=None,
+                             module_signer=None, akmod_installed=False,
+                             akmods_mok_enrolled=False, foreign_moks=[]),
+                check("kargs", "module_signer"), kargs(True))
+    (d / "lspci.txt").write_text(VM_GPU, encoding="utf-8")
+
     phase4b_fixtures()
 
     common_actions()
@@ -289,7 +299,7 @@ def phase4b_fixtures() -> None:
                                                       "nvidia-flatpak-sync.actions.bak"]),
                 check(), kargs(False))
     write_available(d, update=False)
-    (d / "packages.txt").write_text("nvidia-guardian\nsigned-nvidia\n", encoding="utf-8")
+    (d / "packages.txt").write_text("nv-guardian\nsigned-nvidia\n", encoding="utf-8")
 
     # The same, but RPM Fusion's non-free source is off: restore stops at once.
     d = fixture("uninstall-no-rpmfusion")
@@ -373,8 +383,8 @@ def uninstall_actions(d: Path) -> None:
         "    put back: /etc/dnf/repos.override.d/80-fortnite-on-linux.repo",
         "    put back: /etc/dnf/libdnf5-plugins/actions.d/nvidia-flatpak-sync.actions", *purge])
     write_action(d, "remove-packages", [
-        "Removing: nvidia-guardian signed-nvidia",
-        "[FAKE BACKEND] (dnf remove -y --noautoremove nvidia-guardian signed-nvidia)",
+        "Removing: nv-guardian signed-nvidia",
+        "[FAKE BACKEND] (dnf remove -y --noautoremove nv-guardian signed-nvidia)",
         "Complete!"])
 
 

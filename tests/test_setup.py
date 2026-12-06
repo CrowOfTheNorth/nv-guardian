@@ -108,6 +108,7 @@ def test_fresh_install_chain(after, stage):
     ("setup-already-fortnite", STAGE_FINISH, False),
     ("setup-already-signed-nvidia", STAGE_FINISH, False),
     ("setup-unsupported-gpu", STAGE_UNSUPPORTED, False),
+    ("setup-test-no-gpu", STAGE_KARGS, False),
     ("setup-firmware", STAGE_FIRMWARE, False),
     ("setup-atomic", STAGE_UNSUPPORTED, False),
     ("setup-incomplete", STAGE_KARGS, False),

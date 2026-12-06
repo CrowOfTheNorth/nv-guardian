@@ -59,6 +59,8 @@ PAGES = (
 BOTTOM_PAGES = ((PAGE_ABOUT, "About"),)
 HIDDEN_PAGES = (PAGE_UNINSTALL,)
 
+TEST_MODE_TAG = "TEST MODE\n(no NVIDIA graphics card)"
+
 WINDOW_SIZE = QSize(940, 720)
 WINDOW_MIN_SIZE = QSize(820, 600)
 COLUMN_MAX_WIDTH = 680
@@ -150,6 +152,12 @@ class MainWindow(QMainWindow):
             tag.setAlignment(Qt.AlignmentFlag.AlignHCenter)
             tag.setStyleSheet(f"color: {status_colour('fail')}; font-weight: bold;")
             side.addWidget(tag)
+        self.test_tag = QLabel(TEST_MODE_TAG)
+        self.test_tag.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.test_tag.setWordWrap(True)
+        self.test_tag.setStyleSheet(f"color: {status_colour('fail')}; font-weight: bold;")
+        self.test_tag.setVisible(False)
+        side.addWidget(self.test_tag)
         self.nav = self._nav_list(PAGES)
         side.addWidget(self.nav, 1)
         self.nav_bottom = self._nav_list(BOTTOM_PAGES)
@@ -236,6 +244,10 @@ class MainWindow(QMainWindow):
         self.show()
         self.raise_()
         self.activateWindow()
+
+    def set_test_mode(self, on: bool) -> None:
+        """signed-nvidia's TEST_NO_GPU=1 is set: say so on every page."""
+        self.test_tag.setVisible(on)
 
     def set_nav_enabled(self, enabled: bool) -> None:
         self.nav.setEnabled(enabled)

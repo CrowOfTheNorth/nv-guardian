@@ -277,6 +277,7 @@ class AppController(QObject):
 
     def on_snapshot(self, snap: Snapshot) -> None:
         self.snapshot = snap
+        self.main.set_test_mode(bool(snap.status is not None and snap.status.test_no_gpu))
         self.update_tray()
         self._bus.publish(TOPIC_SNAPSHOT_CHANGED, snap)
         self.snapshot_changed.emit(snap)

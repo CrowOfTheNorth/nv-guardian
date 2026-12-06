@@ -145,7 +145,7 @@ def keys(steps):
 
 def test_plan_order_rpmfusion_with_everything():
     steps = un.plan_steps(un.Choices(un.DRIVER_RPMFUSION, remove_key=True, put_back_old_tools=True),
-                          ["nvidia-guardian"])
+                          ["nv-guardian"])
     assert keys(steps) == [("driver", "restore"), ("key", "remove-key"),
                            ("system-files", "purge-put-back"), ("user-files", None),
                            ("packages", "remove-packages")]
@@ -538,3 +538,47 @@ def test_about_page_says_gpl():
 
     assert LICENSE_TEXT == "License: GPL-3.0-or-later"
     assert COPYRIGHT_TEXT == "Copyright (C) 2026 CrowOfTheNorth"
+
+
+# ---- TEST_NO_GPU ------------------------------------------------------------------------------
+
+def test_no_gpu_without_override_is_unsupported():
+    from test_setup import facts_from
+
+    from nvidia_guardian.setup_stage import STAGE_UNSUPPORTED, derive_stage
+
+    facts = facts_from("setup-test-no-gpu")
+    facts.status.test_no_gpu = False
+    assert derive_stage(facts).stage == STAGE_UNSUPPORTED
+
+
+def test_test_mode_tag_shows(qapp, started):
+    from nvidia_guardian.ui.main_window import TEST_MODE_TAG
+
+    ctl, _ = started("setup-test-no-gpu")
+    assert ctl.snapshot.status.test_no_gpu
+    assert ctl.main.test_tag.isVisibleTo(ctl.main)
+    assert ctl.main.test_tag.text() == TEST_MODE_TAG
+    ctl2, _ = started("up-to-date")
+    assert not ctl2.main.test_tag.isVisibleTo(ctl2.main)
+
+
+# ---- packaging --------------------------------------------------------------------------------
+
+def test_autostart_uses_installed_command_and_theme_icon(tmp_path, monkeypatch):
+    from nvidia_guardian import icons, settings
+
+    theme = tmp_path / "nvidia-guardian.png"
+    assert icons.desktop_icon(theme).endswith("nv-guardian-256.png")  # a checkout
+    theme.write_bytes(b"png")
+    assert icons.desktop_icon(theme) == "nvidia-guardian"              # the RPM's theme icon
+    monkeypatch.setattr(settings.shutil, "which", lambda name: "/usr/bin/nvidia-guardian")
+    assert settings.launch_command() == "/usr/bin/nvidia-guardian"
+
+
+def test_rpm_copy_of_signed_nvidia_comes_first():
+    from nvidia_guardian.constants import SIGNED_NVIDIA_PATHS
+
+    h = load_helper()
+    assert tuple(str(p) for p in SIGNED_NVIDIA_PATHS) == h.SIGNED_NVIDIA_PATHS
+    assert h.SIGNED_NVIDIA_PATHS[0] == "/usr/bin/signed-nvidia"

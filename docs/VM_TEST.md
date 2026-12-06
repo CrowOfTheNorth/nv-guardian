@@ -1,0 +1,190 @@
+# Testing the RPMs in a virtual machine
+
+This walks through testing both RPMs in a virt-manager VM: a fresh Fedora 45
+KDE install with Secure Boot and TPM. It covers installing by double-click,
+setup up to the blue key screen, and the guided uninstall. The VM has no
+NVIDIA card, so it uses signed-nvidia's `TEST_NO_GPU=1` override. Nothing here
+touches the host's driver, keys or boot settings.
+
+Write down anything that differs from what's described here; that's what the
+test is for.
+
+## 1. Build the RPMs (host)
+
+Once (root, so run it yourself):
+
+```bash
+sudo dnf install mock
+sudo usermod -aG mock $USER      # then log out and back in
+```
+
+Then:
+
+```bash
+cd ~/nvidia-guardian-v2
+make rpm                          # builds both, from the last commit
+ls dist/*.noarch.rpm
+```
+
+You should get `nv-guardian-0.2.0~dev0-1.fc45.noarch.rpm` and
+`signed-nvidia-0.4.0-1.fc45.noarch.rpm`. Without mock, `make rpm-local` builds
+the same two files with this machine's rpmbuild.
+
+## 2. Create the VM (host)
+
+Needs (root, once): `sudo dnf install virt-manager swtpm swtpm-tools edk2-ovmf`.
+
+1. Download the Fedora 45 KDE Plasma Desktop live ISO.
+2. virt-manager → **Create a new virtual machine** → Local install media →
+   pick the ISO. Give it 4 GB of memory or more, 2+ CPUs and a 30 GB disk.
+3. On the last page, tick **Customize configuration before install**, then
+   **Finish**.
+4. **Overview:** Chipset **Q35**. Firmware: the Secure Boot one,
+   `UEFI x86_64: /usr/share/edk2/ovmf/OVMF_CODE.secboot.fd` (the name may
+   differ slightly; it ends in `secboot`). Apply.
+5. **Add Hardware → TPM:** Type *Emulated*, Model *CRB*, Version *2.0*. Finish.
+6. **IOMMU:** setup's firmware check needs one. Turn on XML editing
+   (Edit → Preferences → General → *Enable XML editing*). Then, in Overview →
+   XML:
+   - inside `<features>`, add `<ioapic driver="qemu"/>`;
+   - inside `<devices>`, add:
+     ```xml
+     <iommu model="intel">
+       <driver intremap="on"/>
+     </iommu>
+     ```
+
+   Apply. This works on AMD hosts too; it's an emulated Intel IOMMU.
+7. **Begin Installation** and install Fedora as usual: the "Install to Hard
+   Drive" icon, then reboot into the installed system.
+
+## 3. Check the VM is ready (in the VM's Konsole)
+
+```bash
+mokutil --sb-state                            # expect: SecureBoot enabled
+cat /sys/class/tpm/tpm0/tpm_version_major     # expect: 2
+ls /sys/class/iommu                           # expect: dmar0 (anything, not empty)
+```
+
+If Secure Boot shows disabled, the VM was created with non-Secure-Boot
+firmware or without enrolled keys. Recreate it with the `secboot` firmware.
+
+Optional: in virt-manager, take a snapshot now ("fresh") so you can repeat the
+test from here.
+
+Turn on the test override (root, in the VM):
+
+```bash
+echo 'TEST_NO_GPU=1' | sudo tee /etc/signed-nvidia.conf
+```
+
+## 4. Copy the RPMs into the VM
+
+On the host:
+
+```bash
+sudo firewall-cmd --zone=libvirt --add-port=8000/tcp     # until the host's next reboot
+/usr/bin/python3 -m http.server 8000 --directory ~/nvidia-guardian-v2/dist
+```
+
+In the VM's browser, open `http://192.168.122.1:8000/` and download both
+`.rpm` files to Downloads. Stop the server with Ctrl+C afterwards; the
+firewall port closes when the host reboots (or now, with
+`sudo firewall-cmd --zone=libvirt --remove-port=8000/tcp`).
+
+## 5. Install by double-click
+
+signed-nvidia isn't in any repository yet, so install it **first**:
+
+1. In Dolphin → Downloads, double-click `signed-nvidia-…rpm`. Discover should
+   open it; click **Install** and type your password.
+2. Then double-click `nv-guardian-…rpm` → **Install**.
+
+What to note:
+- Does Discover open the files at all? Does it refuse them because they're
+  unsigned? Signing comes in part 2b, so a refusal is a finding, not a
+  failure. The fallback, in Konsole:
+  `sudo dnf install ~/Downloads/signed-nvidia-*.rpm ~/Downloads/nv-guardian-*.rpm`
+- Does Discover show the name, summary, description and icon for
+  nv-guardian?
+
+Check:
+
+```bash
+rpm -q nv-guardian signed-nvidia
+systemctl is-enabled signed-nvidia-check.timer signed-nvidia-flatpak.service
+                                  # expect: disabled, enabled
+signed-nvidia status --json | grep -o '"test_no_gpu":[a-z]*'    # expect: true
+```
+
+The app menu should now have **NV Guardian** and **Uninstall NV Guardian**,
+both with the NV Guardian icon.
+
+## 6. Setup, up to the blue screen
+
+1. Open **NV Guardian** from the app menu. The sidebar shows a red
+   **TEST MODE (no NVIDIA graphics card)** tag. If the window doesn't open on
+   Setup, click **Setup**.
+2. The firmware checks (Secure Boot, TPM, IOMMU) should pass without a
+   screen of their own. If you get firmware instructions instead, go back to
+   step 3.
+3. Follow the steps: the overview, then the **startup settings** for
+   anti-cheat games (password prompt), then **Restart**.
+4. After the restart, open NV Guardian again (or let autostart open it, if
+   you turned that on). Setup continues at the **security key** step. Choose
+   a one-time password (write it down), and it queues the key. The VM needs
+   internet here, since it downloads the Universal Blue key. Then
+   **Restart**.
+5. **Blue screen** (in the VM window, within about 10 seconds): press a key →
+   **Enroll MOK** → **Continue** → **Yes** → type the one-time password →
+   **Reboot**. Compare it with the drawings of the blue screen that setup
+   showed before the restart.
+6. After the reboot, setup should say the key was added and move on to
+   installing the driver. **Stop here.** The driver install needs RPM Fusion
+   and a real card, so it can't succeed in this VM.
+
+Check:
+
+```bash
+mokutil --list-enrolled | grep -i -A2 'universal\|ublue'   # the key is listed
+cat /proc/cmdline                                          # the anti-cheat arguments are there
+```
+
+Note anything confusing in the wording, missing icons, or windows that open
+in odd places.
+
+## 7. The guided uninstall
+
+1. App menu → **Uninstall NV Guardian**.
+2. Choose **nouveau** as the driver (RPM Fusion would need its repository and
+   a real card). Tick **Also remove the Universal Blue security key**, so the
+   blue-screen Delete step gets tested too.
+3. Read the summary, then start. Enter a one-time password when asked (for
+   removing the key).
+4. Watch the checklist: switch to nouveau → remove key → remove what NV
+   Guardian added (including the startup settings) → your files → remove the
+   programs. Each step should show real "removed: …" / "changed: …" lines.
+5. **Restart to finish.** Blue screen: press a key → **Delete MOK** →
+   **Continue** → **Yes** → the password → **Reboot**.
+
+Check for leftovers:
+
+```bash
+rpm -qa | grep -E 'nv-guardian|signed-nvidia'      # expect: nothing
+grep -n exclude /etc/dnf/dnf.conf                  # expect: no kernel/nvidia hold
+systemctl list-timers --all | grep -i nvidia       # expect: nothing
+ls /etc/dnf/protected.d/ /var/lib/signed-nvidia 2>&1
+mokutil --list-enrolled | grep -i 'universal\|ublue'   # expect: nothing
+cat /proc/cmdline                                  # anti-cheat arguments gone
+ls ~/.config/autostart ~/.config/nvidia-guardian 2>&1
+```
+
+`/etc/signed-nvidia.conf` stays, because you created it yourself. Remove it
+with `sudo rm /etc/signed-nvidia.conf`.
+
+## Not covered here
+
+- Package protection (dnf refusing to remove signed-nvidia) only starts once
+  the driver is installed, so it needs real hardware.
+- Updates, Flatpak runtime sync and anything needing a working NVIDIA driver.
+- Signed packages, the repository and self-update (part 2b).

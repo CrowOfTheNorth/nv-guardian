@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 CrowOfTheNorth -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<component type="desktop-application">
+  <id>io.github.CrowOfTheNorth.NVGuardian</id>
+  <name>NV Guardian</name>
+  <summary>Keep the signed NVIDIA driver up to date for anti-cheat games</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.crowofthenorth">
+    <name>CrowOfTheNorth</name>
+  </developer>
+  <description>
+    <p>
+      NV Guardian sets up and updates the NVIDIA driver built and signed by
+      Universal Blue, so Secure Boot stays on and anti-cheat games such as
+      Fortnite can start on Fedora. It checks for new drivers, asks before
+      installing anything and walks you through setup, including the blue
+      security-key screen at startup.
+    </p>
+    <p>
+      Open NV Guardian from your app menu. To remove it completely and put
+      another NVIDIA or open-source driver back, use "Uninstall NV Guardian"
+      in the app menu, not your software center.
+    </p>
+  </description>
+  <launchable type="desktop-id">nvidia-guardian.desktop</launchable>
+  <url type="homepage">https://github.com/CrowOfTheNorth/nv-guardian</url>
+  <url type="bugtracker">https://github.com/CrowOfTheNorth/nv-guardian/issues</url>
+  <url type="donation">https://github.com/sponsors/CrowOfTheNorth</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.2.0~dev0" date="2026-12-06"/>
+  </releases>
+</component>

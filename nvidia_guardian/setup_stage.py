@@ -123,7 +123,9 @@ def _derive(facts: SetupFacts, *, setup_complete: bool = False,
         return StageResult(STAGE_UNSUPPORTED, problems=[
             "This is an Atomic edition of Fedora (Silverblue, Kinoite, Bazzite…). "
             "Those get the signed driver from their own system image, so NV Guardian isn't needed."])
-    if sysf.lspci_ok and not nv:
+    # A test machine (signed-nvidia's TEST_NO_GPU=1) may have no NVIDIA card.
+    test_no_gpu = facts.status is not None and facts.status.test_no_gpu
+    if sysf.lspci_ok and not nv and not test_no_gpu:
         return StageResult(STAGE_UNSUPPORTED, problems=["No NVIDIA graphics card was found."])
     if nv and all(g.supported is False for g in nv):
         names = ", ".join(g.name for g in nv)

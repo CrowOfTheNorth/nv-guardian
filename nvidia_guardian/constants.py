@@ -16,7 +16,10 @@ DRIVER_IMAGE_TEMPLATE = "ghcr.io/ublue-os/akmods-nvidia-open:main-{fedora}"
 
 # Backend (signed-nvidia) locations.
 AVAILABLE_JSON = Path("/var/lib/signed-nvidia/available.json")
-SIGNED_NVIDIA_PATHS = (Path("/usr/local/sbin/signed-nvidia"), Path("/usr/sbin/signed-nvidia"))
+# The RPM's copy first (/usr/bin on Fedora 45, where /usr/sbin links to it),
+# then a "make install" copy. Keep in step with the helper's list.
+SIGNED_NVIDIA_PATHS = (Path("/usr/bin/signed-nvidia"), Path("/usr/sbin/signed-nvidia"),
+                       Path("/usr/local/sbin/signed-nvidia"))
 HELPER_PATH = Path("/usr/libexec/nvidia-guardian/helper")
 
 # signed-nvidia exit codes.

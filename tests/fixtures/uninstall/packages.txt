@@ -1,2 +1,2 @@
-nvidia-guardian
+nv-guardian
 signed-nvidia

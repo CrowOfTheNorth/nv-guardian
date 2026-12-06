@@ -38,7 +38,7 @@ HELPER_ACTIONS = ("check-update", "update", "setup", "mok-cleanup", "kargs", "ad
                   "remove-old-flatpak-sync", "flatpak-sync", "restore-nouveau", "remove-key",
                   "purge", "purge-put-back", "remove-packages", "reboot")
 # The RPMs that make up NV Guardian; keep in step with the helper's PACKAGE_NAMES.
-PACKAGE_NAMES = ("nvidia-guardian", "signed-nvidia")
+PACKAGE_NAMES = ("nv-guardian", "signed-nvidia")
 READ_COMMANDS = ("status", "check", "kargs")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -81,10 +81,11 @@ def find_signed_nvidia(explicit: str | None = None) -> Path | None:
     candidates: list[Path] = []
     if explicit:
         candidates.append(Path(explicit))
+    candidates += list(SIGNED_NVIDIA_PATHS)
     which = shutil.which("signed-nvidia")
     if which:
         candidates.append(Path(which))
-    candidates += [*SIGNED_NVIDIA_PATHS, DEV_SIGNED_NVIDIA]
+    candidates.append(DEV_SIGNED_NVIDIA)
     for c in candidates:
         if c.is_file() and os.access(c, os.X_OK):
             if c == DEV_SIGNED_NVIDIA:
