@@ -14,7 +14,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.4.5"
+readonly PROG_VERSION="0.4.6"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -39,6 +39,11 @@ NEGATIVO_REPO_BASE="https://negativo17.org/repos/nvidia/fedora-%s/x86_64/"
 NEGATIVO_GPGKEY="https://negativo17.org/repos/RPM-GPG-KEY-slaanesh"
 readonly NEGATIVO_REPO_ID="signed-nvidia-negativo17"   # only on dnf's command line, never a repo file
 DNF_CACHE="/var/cache/libdnf5"
+# Downloads are tried again after these many seconds (so five tries in all). If
+# they still fail, NET_PROBE_URL tells a broken server from a missing connection.
+DOWNLOAD_WAITS=(2 5 10 20)
+LOOKUP_WAITS=(2 5)
+NET_PROBE_URL="https://ghcr.io/v2/"
 # Kernel command-line arguments EAC v2 needs. `kargs --apply` adds them to
 # every boot entry; `update` copies them onto new kernels if they're missing.
 # Epic requires lockdown in integrity mode and kexec disabled, both set at
@@ -81,6 +86,10 @@ AKMODS_CERT="/etc/pki/akmods/certs/public_key.der"
 OSTREE_FLAG="/run/ostree-booted"
 FEDORA_KEY_DIRS=(/usr/share/pki/rpm-gpg /etc/pki/rpm-gpg)
 WORK_BASE="/var/tmp"
+CACHE_DIR="/var/cache/${PROG}"     # root only: kernel packages, kept until an install succeeds
+BOOT_DIR="/boot"
+MODPROBE_DIRS=(/etc/modprobe.d /usr/lib/modprobe.d)
+AKMODS_CACHE="/var/cache/akmods"   # where akmods keeps the driver packages it built
 
 readonly MARK_BEGIN="# >>> ${PROG} managed block (do not edit) >>>"
 readonly MARK_END="# <<< ${PROG} managed block <<<"
@@ -97,6 +106,11 @@ readonly EX_SETUP_INCOMPLETE=30
 readonly EX_UNAVAILABLE=40    # the driver image or its exact kernel can't be had right now
 readonly EX_UNVERIFIED=41     # a signature is missing or wrong, or couldn't be checked
 readonly EX_NOT_FETCHED=42    # a download or the test run of the install failed
+readonly EX_UPDATES_FIRST=45  # Fedora's own updates have to be installed first
+readonly EX_SERVER=46         # Fedora's download server failed (the network is fine)
+# update failed part way:
+readonly EX_UNDONE=43         # a first install, and everything is as it was before
+readonly EX_LEFTOVERS=44      # something couldn't be put back (the @@LEFT lines)
 readonly EX_BUSY=50           # check-update, update: another run was still going after the wait
 
 readonly KERNEL_PKGS=(kernel kernel-core kernel-modules kernel-modules-core kernel-modules-extra)
@@ -135,6 +149,10 @@ WORKDIR=""
 NEGATIVO_USED=0
 KEYS_BEFORE=""
 GRUB_RESTORE=""
+UNDO_ACTIVE=0
+UNDO_LEFT=()
+UNDO_ALIVE_PID=""
+UPDATING_FROM=""        # the kernel of the Universal Blue driver that's installed
 HASH_FILE=""
 MOK_PW=""
 
@@ -192,13 +210,17 @@ cleanup() {
   local rc=$?
   if (( TX_ACTIVE && rc != 0 )); then tx_rollback; fi
   wipe_password
+  if (( UNDO_ACTIVE && rc != 0 )); then
+    trap '' INT TERM HUP
+    if undo_install now; then rc=$EX_UNDONE; else rc=$EX_LEFTOVERS; fi
+  fi
+  if [[ -n $GRUB_RESTORE && $rc -ne 0 ]]; then
+    failed_update_default || rc=$EX_LEFTOVERS
+  fi
+  if [[ -n $UNDO_ALIVE_PID ]]; then kill "$UNDO_ALIVE_PID" 2>/dev/null || true; fi
   if (( NEGATIVO_USED )); then negativo_cleanup || true; fi
   [[ -n $EXCL_STAGE && -d $EXCL_STAGE ]] && rm -rf "$EXCL_STAGE"
   [[ -n $WORKDIR && -d $WORKDIR ]] && rm -rf "$WORKDIR"
-  if [[ -n $GRUB_RESTORE && $rc -ne 0 ]]; then
-    warn "update failed; putting the boot default back to $GRUB_RESTORE"
-    grubby --set-default "$GRUB_RESTORE" >/dev/null 2>&1 || true
-  fi
   exit "$rc"
 }
 trap cleanup EXIT
@@ -806,6 +828,23 @@ tx_rollback() {
 # dnf with our own excludes lifted for this one transaction.
 dnf_noexcl() { dnf --setopt=disable_excludes='*' "$@"; }
 
+# Runs a dnf command that changes packages, and fails if dnf does or if any
+# package's install script did: dnf calls most of those "non-critical" and can
+# still exit 0, but then the kernel may have no startup files. In English, so
+# the messages can be recognized.
+dnf_tx() {  # COMMAND ARGS...
+  local out rc=0 failed
+  out=$(mktemp)
+  LC_ALL=C.UTF-8 "$@" </dev/null 2>&1 | tee "$out" || rc=${PIPESTATUS[0]}
+  failed=$(grep -iE 'scriptlet failed|error in .*scriptlet' "$out" || true)
+  rm -f "${out:?}"
+  if [[ -n $failed ]]; then
+    warn "package scripts failed ($(grep -ci 'scriptlet failed' <<<"$failed") of them), so this counts as a failure"
+    return 1
+  fi
+  return "$rc"
+}
+
 # ---------------------------------------------------------------------------
 # Image handling
 # ---------------------------------------------------------------------------
@@ -859,6 +898,8 @@ fetch_image() {
   while read -r layer; do
     f="$WORKDIR/image/$layer"
     [[ -f $f ]] || continue
+    [[ $(sha256sum < "$f") == "$layer "* ]] \
+      || die_code "$EX_UNVERIFIED" "a layer of the driver image doesn't match the signed image; refusing to use it"
     tar -tf "$f" > "$WORKDIR/layer.list" || die "can't read a layer of the driver image"
     grep -q '^rpms/' "$WORKDIR/layer.list" || continue
     tar -xf "$f" -C "$WORKDIR" --no-same-owner rpms || die "can't unpack the driver image"
@@ -867,6 +908,7 @@ fetch_image() {
   rm -rf "$WORKDIR/image" "$WORKDIR/layer.list"
   RPMDIR="$WORKDIR/rpms"
   [[ -d $RPMDIR ]] || die "image has no /rpms directory; the image layout may have changed"
+  find "$RPMDIR" -type f -name '*.rpm' -exec sha256sum {} + > "$WORKDIR/verified-image"
 }
 
 # ---------------------------------------------------------------------------
@@ -922,10 +964,47 @@ kernel_url() {  # archive|koji NVRA KVER KEYID
 
 # 0 it's there, 1 it isn't, 2 couldn't find out.
 url_exists() {
-  local code
-  code=$(curl -sIL --retry 2 --max-time 60 -o /dev/null -w '%{http_code}' "$1") || return 2
-  case $code in 200) return 0 ;; 403|404|410) return 1 ;; *) return 2 ;; esac
+  local code wait
+  for wait in "${LOOKUP_WAITS[@]}" ""; do
+    if code=$(curl -sIL --connect-timeout 20 --max-time 60 -o /dev/null -w '%{http_code}' "$1"); then
+      case $code in 200) return 0 ;; 403|404|410) return 1 ;; esac
+    fi
+    [[ -z $wait ]] || sleep "$wait"
+  done
+  return 2
 }
+
+# Downloads URL to FILE, trying again after a pause and carrying on where the
+# last try stopped (also in an earlier run, if it was the same address).
+# 1: failed. FETCH_RESUMED: 1 if FILE was put together from several tries.
+FETCH_RESUMED=0
+fetch_file() {  # URL FILE
+  local url=$1 part="$2.part" wait rc code n=0 total=$(( ${#DOWNLOAD_WAITS[@]} + 1 ))
+  if [[ $(cat "$part.url" 2>/dev/null) != "$url" ]]; then rm -f "${part:?}"; fi
+  printf '%s\n' "$url" > "$part.url"
+  for wait in "${DOWNLOAD_WAITS[@]}" ""; do
+    n=$((n + 1)) rc=0 FETCH_RESUMED=0
+    if [[ -s $part ]]; then
+      FETCH_RESUMED=1
+      info "carrying on with ${2##*/} after $(stat -c %s "$part") bytes"
+    fi
+    code=$(curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 30 -C - \
+             -w '%{http_code}' -o "$part" "$url") || rc=$?
+    if (( rc == 0 )) && [[ -s $part ]]; then
+      mv -f "$part" "$2"; rm -f "${part:?}.url"
+      return 0
+    fi
+    # The server can't carry on from there: start over.
+    if [[ $rc == 33 || $code == 416 ]]; then rm -f "${part:?}"; fi
+    [[ -n $wait ]] || break
+    info "downloading ${2##*/} failed (try $n of $total); trying again in $wait seconds"
+    sleep "$wait"
+  done
+  return 1
+}
+
+# Does anything outside Fedora answer? Any reply counts.
+network_works() { curl -sI --connect-timeout 10 --max-time 20 -o /dev/null "$NET_PROBE_URL"; }
 
 # Is NVRA in SOURCE? Same answers as url_exists; sets KERNEL_URL for archive/koji.
 kernel_in() {  # SOURCE NVRA KVER
@@ -980,40 +1059,75 @@ kernel_rpm_ok() {  # FILE NVRA
   [[ $(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}' "$1" 2>/dev/null) == "$2" ]]
 }
 
+# One kernel package from SOURCE into FILE, checked. 0 good, 1 couldn't be
+# downloaded, 2 downloaded but not a good copy.
+fetch_kernel_rpm() {  # SOURCE NVRA FILE
+  while :; do
+    rm -f "${3:?}"
+    if [[ $1 == repos ]]; then
+      FETCH_RESUMED=0
+      dnf_noexcl -q -y download --destdir="$(dirname "$3")" "$2" </dev/null >&2 || return 1
+    else
+      fetch_file "$KERNEL_URL" "$3" || return 1
+    fi
+    if [[ -f $3 ]] && kernel_rpm_ok "$3" "$2"; then return 0; fi
+    rm -f "${3:?}"
+    (( FETCH_RESUMED )) || return 2
+    # Put together from several tries, so it may just be damaged: once more, whole.
+    info "$2 isn't intact after resuming; downloading all of it again"
+    DOWNLOAD_WAITS=()   # a single try can't be a resumed one
+  done
+}
+
 # Downloads the missing kernel packages and checks them. Sets KERNEL_FILES.
+# They're kept in CACHE_DIR until an install succeeds, so after a failure only
+# what's missing is downloaded. Signatures are checked again every time.
 fetch_kernel() {  # KVER
-  local nvra src rc f got bad unknown dir="$WORKDIR/kernel"
+  local nvra src rc f got bad unknown dir="$CACHE_DIR/kernel" waits=("${DOWNLOAD_WAITS[@]}")
   KERNEL_FILES=()
+  : > "$WORKDIR/verified-kernel"
   kernel_wanted "$1"
   if (( ! ${#KERNEL_WANTED[@]} )); then info "kernel $1 is already installed"; return 0; fi
   load_fedora_key "$1" \
     || die_code "$EX_UNVERIFIED" "Fedora's signing key can't be loaded, so kernel $1 can't be checked; refusing to continue"
+  if (( DRY_RUN )); then
+    dir="$WORKDIR/kernel"
+  else
+    mkdir -p "$CACHE_DIR"; chmod 0700 "$CACHE_DIR"
+  fi
   mkdir -p "$dir"
+  find "$dir" -type f ! -name "*-$1.rpm*" -delete   # another kernel's
   for nvra in "${KERNEL_WANTED[@]}"; do
     f="$dir/$nvra.rpm" got=0 bad=0 unknown=0
-    for src in repos archive koji; do
-      rc=0; kernel_in "$src" "$nvra" "$1" || rc=$?
-      if (( rc )); then
-        if (( rc == 2 )); then unknown=1; fi
-        continue
-      fi
-      rm -f "$f"
-      if [[ $src == repos ]]; then
-        dnf_noexcl -q -y download --destdir="$dir" "$nvra" </dev/null >&2 || { unknown=1; continue; }
-      else
-        curl -fsSL --retry 3 -o "$f" "$KERNEL_URL" || { unknown=1; continue; }
-      fi
-      if [[ -f $f ]] && kernel_rpm_ok "$f" "$nvra"; then got=1; break; fi
-      warn "$nvra from $src isn't signed by Fedora or is damaged; not using it"
-      rm -f "$f"; bad=1
-    done
+    if [[ -f $f ]] && kernel_rpm_ok "$f" "$nvra"; then
+      got=1 src="an earlier download"
+    else
+      for src in repos archive koji; do
+        rc=0; kernel_in "$src" "$nvra" "$1" || rc=$?
+        if (( rc )); then
+          if (( rc == 2 )); then unknown=1; fi
+          continue
+        fi
+        rc=0; fetch_kernel_rpm "$src" "$nvra" "$f" || rc=$?
+        DOWNLOAD_WAITS=("${waits[@]}")
+        case $rc in
+          0) got=1; break ;;
+          1) unknown=1 ;;
+          *) warn "$nvra from $src isn't signed by Fedora or is damaged; not using it"; bad=1 ;;
+        esac
+      done
+    fi
     if (( got )); then
       info "$nvra: from $src, Fedora's signature is good"
+      sha256sum "$f" >> "$WORKDIR/verified-kernel"
       KERNEL_FILES+=("$f")
     elif (( bad )); then
       die_code "$EX_UNVERIFIED" "no copy of $nvra with a good Fedora signature was found; refusing to install it"
     elif (( unknown )); then
-      die_code "$EX_NOT_FETCHED" "couldn't download $nvra"
+      if network_works; then
+        die_code "$EX_SERVER" "Fedora's download server had a problem while sending $nvra. That's usually temporary: try again in a few minutes. Nothing was changed, and finished downloads are kept."
+      fi
+      die_code "$EX_NOT_FETCHED" "couldn't download $nvra: no internet connection. Nothing was changed."
     else
       die_code "$EX_UNAVAILABLE" "Fedora no longer (or doesn't yet) offer $nvra, which this driver needs"
     fi
@@ -1125,7 +1239,7 @@ carry_kernel_args() {
 }
 
 # When NV Guardian is installed, its notifications carry its name and logo.
-GUARDIAN_ICON="/usr/share/icons/hicolor/128x128/apps/nvidia-guardian.png"
+GUARDIAN_ICON="/usr/share/icons/hicolor/128x128/apps/nv-guardian.png"
 
 notify_desktop() {
   (( NOTIFY )) || return 0
@@ -1436,6 +1550,7 @@ cmd_can_install() {
 # a failed update keeps the one that was there.
 # ---------------------------------------------------------------------------
 readonly UPDATE_STEPS=10
+UNDO_GRACE=60   # seconds a package script may go on after its dnf was killed
 
 # One package comes from negativo17. To check it, dnf imports negativo17's
 # signing key into the system's key store and leaves it there, along with a
@@ -1447,7 +1562,7 @@ system_keys() { rpm -qa gpg-pubkey --qf '%{VERSION}\n'; }  # exit 0 and nothing 
 
 negativo_prepare() {
   local key="$WORKDIR/negativo17.key" db="$WORKDIR/negativo17-db" id ids=""
-  curl -fsSL --retry 3 -o "$key" "$NEGATIVO_GPGKEY" \
+  fetch_file "$NEGATIVO_GPGKEY" "$key" \
     || die_code "$EX_NOT_FETCHED" "couldn't download negativo17's signing key"
   mkdir -p "$db"
   if rpmkeys --dbpath "$db" --import "$key"; then
@@ -1487,30 +1602,386 @@ negativo_cleanup() {
   done
 }
 
-# The driver's 32-bit libraries can pull in a newer libzstd, and the zstd
-# program refuses to run with one that isn't its own version. dracut needs it
-# for the startup image, so on a machine without all updates it must come
-# along. ("dnf install zstd" leaves an older one as it is; the version does it.)
-zstd_update() {  # sets ZSTD_PKG to zstd-VERSION, or nothing if it's current
-  local have new
-  ZSTD_PKG=()
-  have=$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' zstd 2>/dev/null | tail -n1) || return 0
-  new=$(dnf_noexcl -q -y repoquery --available --latest-limit=1 --arch=x86_64 \
-          --qf '%{version}-%{release}\n' zstd </dev/null 2>/dev/null | tail -n1) || return 0
-  if [[ -n $have && -n $new ]] && ver_lt "$have" "$new"; then ZSTD_PKG=("zstd-$new"); fi
-}
-
 # The one dnf transaction, with the user's and our excludes lifted for it.
+# Only what the driver needs: no recommended packages. A first install also
+# keeps every installed kernel, so undoing it only means removing packages.
 dnf_install_driver() {  # extra dnf options... (after negativo_prepare)
-  local neg_repo
+  local neg_repo kernels=()
   # shellcheck disable=SC2059
   neg_repo=$(printf "$NEGATIVO_REPO_BASE" "$(fedora_release)")
-  dnf_noexcl install --allowerasing \
+  if [[ -z $UPDATING_FROM ]]; then kernels=(--setopt=installonly_limit=0); fi
+  dnf_noexcl install --allowerasing --setopt=install_weak_deps=False "${kernels[@]}" \
     --repofrompath="$NEGATIVO_REPO_ID,$neg_repo" \
     --setopt="$NEGATIVO_REPO_ID.gpgcheck=1" \
     --setopt="$NEGATIVO_REPO_ID.gpgkey=file://$WORKDIR/negativo17.key" \
     --setopt="$NEGATIVO_REPO_ID.includepkgs=nvidia-driver-selinux" \
-    "$@" "${ZSTD_PKG[@]}" "${KERNEL_FILES[@]}" "$KMOD_RPM" "${NVRPMS[@]}"
+    "$@" "${KERNEL_FILES[@]}" "$KMOD_RPM" "${NVRPMS[@]}"
+}
+
+# ---------------------------------------------------------------------------
+# The plan: what dnf would do, as it writes it down with --store (which changes
+# nothing). One line per package: ACTION<TAB>REPO<TAB>NAME-[EPOCH:]VERSION-RELEASE.ARCH
+# ---------------------------------------------------------------------------
+read_plan() {  # DIR
+  [[ -f $1/transaction.json ]] || return 1
+  sed -E 's/([{},])/\n\1\n/g' "$1/transaction.json" | awk '
+    function val(s) { sub(/^[^:]*:[ \t]*"/, "", s); sub(/"[ \t]*$/, "", s); return s }
+    /^[ \t]*"nevra"[ \t]*:/   { n = val($0) }
+    /^[ \t]*"action"[ \t]*:/  { a = val($0) }
+    /^[ \t]*"repo_id"[ \t]*:/ { r = val($0); if (sub(/^@stored_transaction\(/, "", r)) sub(/\)$/, "", r) }
+    /^}/ { if (n != "" && a != "") print a "\t" r "\t" n; n = a = r = "" }'
+}
+
+# Packages already on the system that PLAN would change, other than the driver's own.
+plan_system_changes() {  # PLAN
+  awk -F'\t' '($1 == "Upgrade" || $1 == "Downgrade" || $1 == "Reinstall") \
+              && $2 != "@commandline" && $3 !~ /^nvidia-driver-selinux-/ { print $3 }' "$1"
+}
+
+updates_first() {  # PLAN
+  local list n
+  list=$(plan_system_changes "$1")
+  [[ -n $list ]] || return 0
+  info "packages that would have to change first:"
+  while read -r n; do info "  $n"; done <<<"$list"
+  n=$(wc -l <<<"$list")
+  die_code "$EX_UPDATES_FIRST" "this driver needs newer versions of packages that are already on this computer ($n of them). Install Fedora's updates first (in Discover, or with: sudo dnf upgrade --refresh), restart, then try again. Nothing was changed."
+}
+
+# On a computer that's missing updates, say so before the big download: the
+# driver's 32-bit libraries need these, in step with the 64-bit ones. Only an
+# early hint; the real plan is always checked too.
+early_updates_check() {
+  local d="$WORKDIR/early"
+  dnf_noexcl install -y --refresh --setopt=install_weak_deps=False --store="$d" \
+    libglvnd-glx.i686 libglvnd-egl.i686 libglvnd-gles.i686 </dev/null >"$d.log" 2>&1 || return 0
+  read_plan "$d" > "$d.plan" || return 0
+  updates_first "$d.plan"
+}
+
+# dnf doesn't check the signature of package files it's given by path ("skipped
+# OpenPGP checks for N packages from repository: @commandline"). So right
+# before it gets them: is each one still the file that was verified, and does
+# dnf plan to install only those?
+verify_local_packages() {  # PLAN
+  local f files=("${KERNEL_FILES[@]}" "$KMOD_RPM" "${NVRPMS[@]}") sums="$WORKDIR/verified" other
+  cat "$WORKDIR/verified-kernel" "$WORKDIR/verified-image" > "$sums"
+  for f in "${files[@]}"; do
+    awk -v f="$f" 'substr($0, 67) == f { ok = 1 } END { exit !ok }' "$sums" \
+      || die_code "$EX_UNVERIFIED" "${f##*/} was never verified; refusing to install it"
+  done
+  sha256sum --status --strict -c "$sums" \
+    || die_code "$EX_UNVERIFIED" "a package changed after it was verified; refusing to install it"
+  for f in "${files[@]}"; do rpm -qp --qf '%{NEVRA}\n' "$f" 2>/dev/null; done | sed 's/-0:/-/' | LC_ALL=C sort > "$WORKDIR/have"
+  awk -F'\t' '$2 == "@commandline" { print $3 }' "$1" | LC_ALL=C sort > "$WORKDIR/want"
+  other=$(LC_ALL=C comm -13 "$WORKDIR/have" "$WORKDIR/want")
+  [[ -z $other ]] || die_code "$EX_UNVERIFIED" "dnf would install files that weren't verified: $(paste -sd' ' <<<"$other")"
+  log "All ${#files[@]} package files were verified by $PROG before dnf gets them"
+  for f in "${KERNEL_FILES[@]}"; do info "${f##*/}: signed by Fedora"; done
+  for f in "$KMOD_RPM" "${NVRPMS[@]}"; do info "${f##*/}: from the image signed by Universal Blue"; done
+  info "dnf will install $(wc -l < "$WORKDIR/want") of them, and say it \"skipped OpenPGP checks\" for those: it doesn't check files given to it directly, which is why they're checked here."
+}
+
+# ---------------------------------------------------------------------------
+# Undoing a failed first install. Before dnf changes anything, $STATE_DIR/undo
+# gets the list of packages, dnf's plan, checksums of the files that decide how
+# the computer starts, and copies of those that could change. If anything fails
+# after that, the packages the install added are removed, replaced ones (RPM
+# Fusion's driver) are put back, and everything is compared with that record.
+# If the run was cut off (power, kill), the next update does it. The time the
+# cut-off run was last alive ($STATE_DIR/undo/alive) then tells its changes from
+# later ones.
+#
+# Copies are needed because the packages' own uninstall doesn't restore the
+# kernel arguments: the driver's script has grub2-mkconfig rebuild the options of
+# every boot entry, and takes out some arguments for good (nomodeset, ...).
+#
+# An update of a working driver can't be undone like this: the old packages
+# aren't available any more. See failed_update_default.
+# ---------------------------------------------------------------------------
+installed_packages() { rpm -qa --qf '%{NEVRA}\n' | grep -v '^gpg-pubkey-' | sed 's/-0:/-/' | LC_ALL=C sort -u; }
+
+# "CHECKSUM  PATH" (or "link:TARGET  PATH") of everything in /boot, the modprobe
+# folders and the kernel command line files.
+watched_files() {
+  local d dirs=()
+  for d in "$BOOT_DIR" "${MODPROBE_DIRS[@]}" "$GRUB_DEFAULTS" "$KERNEL_CMDLINE"; do
+    if [[ -e $d ]]; then dirs+=("$d"); fi
+  done
+  (( ${#dirs[@]} )) || return 0
+  { find "${dirs[@]}" -type f -exec sha256sum {} + && find "${dirs[@]}" -type l -printf 'link:%l  %p\n'; } | LC_ALL=C sort
+}
+path_of() { sed -E 's/^[^ ]+  //' | LC_ALL=C sort -u; }
+
+# From the next start on? (modprobe -c also shows what this start was told to.)
+nouveau_off() {
+  grep -rqsE '^[[:space:]]*blacklist[[:space:]]+nouveau[[:space:]]*$' "${MODPROBE_DIRS[@]}" \
+    || grep -qE '(rd\.driver|modprobe)\.blacklist=[^ ]*nouveau' <<<"$(grubby_entries)"
+}
+kernel_has_nvidia() { [[ -n $1 && -n $(find "$MODULES_DIR/$1" -name 'nvidia.ko*' -print -quit 2>/dev/null) ]]; }
+
+# Firmware's files: only compared, never written (boot entries there are ours to undo).
+on_esp() { [[ $1 == "$BOOT_DIR"/efi/* && $1 != */loader/entries/*.conf ]]; }
+
+# Keeps the time in $STATE_DIR/undo/alive current for as long as this run, or a
+# dnf it started, holds the lock.
+undo_keep_alive() {
+  local alive="$STATE_DIR/undo/alive"
+  touch "$alive" || return 1
+  ( trap - EXIT
+    while [[ -e $alive ]] && ! flock -n "$LOCK_FILE" true; do touch -c "$alive"; sleep 1; done
+  ) 9>&- </dev/null >/dev/null 2>&1 &
+  UNDO_ALIVE_PID=$!
+}
+
+undo_prepare() {  # PLAN
+  local d="${STATE_DIR:?}/undo.new" f nevra old=()
+  rm -rf "${d:?}"
+  mkdir -p "$d/files" "$d/old-rpms" && chmod 0700 "$d" || return 1
+  installed_packages > "$d/packages" && [[ -s $d/packages ]] || return 1
+  watched_files > "$d/checksums" || return 1
+  cp "$1" "$d/plan" && printf '%s\n' "$KVER" > "$d/kver" || return 1
+  grubby --default-kernel > "$d/default" || return 1
+  if [[ -d $MODULES_DIR/$KVER ]]; then touch "$d/had-modules" || return 1; fi
+  if nouveau_off; then touch "$d/nouveau-off" || return 1; fi
+  # Copies of the small files and of every normal startup image.
+  while IFS= read -r f; do
+    if on_esp "$f"; then continue; fi
+    if [[ -L $f || $(stat -c %s "$f") -lt 1048576 || ( ${f##*/} == initramfs-* && $f != *-0-rescue-* ) ]]; then
+      mkdir -p "$d/files$(dirname "$f")" && cp -a "$f" "$d/files$f" || return 1
+    fi
+  done < <(path_of < "$d/checksums")
+  # Packages the install replaces or removes: exactly the installed builds.
+  mapfile -t old < <( { awk -F'\t' '$1 == "Remove" || $1 == "Replaced" { print $3 }' "$1"
+                        rpm -qa --qf '%{NEVRA}\n' 'akmod-nvidia*' 'kmod-nvidia*' | sed 's/-0:/-/'; } | sort -u)
+  for nevra in "${old[@]}"; do
+    [[ -n $nevra ]] || continue
+    save_old_rpm "$nevra" "$d/old-rpms" \
+      || warn "$nevra can't be downloaded any more, so it can't be put back if the install fails"
+  done
+  sync
+  rm -rf "${STATE_DIR:?}/undo" && mv "$d" "$STATE_DIR/undo"
+}
+
+# A copy of the same build as the installed one, from the repos or akmods' folder.
+save_old_rpm() {  # NEVRA DIR
+  local want f t
+  want=$(rpm -q --qf '%{SHA256HEADER}\n' "$1" 2>/dev/null | head -n1)
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || return 1
+  t=$(mktemp -d "$WORKDIR/old.XXXXXX") || return 1
+  dnf_noexcl -q -y download --destdir="$t" "$1" </dev/null >/dev/null 2>&1 || true
+  while IFS= read -r f; do
+    if [[ $(rpm -qp --qf '%{SHA256HEADER}' "$f" 2>/dev/null) == "$want" ]]; then cp "$f" "$2/"; return; fi
+  done < <(find "$t" "$AKMODS_CACHE" -type f -name '*.rpm' 2>/dev/null)
+  return 1
+}
+
+# Removes exactly these packages. 2: others would have to go too; nothing done.
+undo_remove() {  # NEVRA...
+  local d p extra="" still=()
+  (( $# )) || return 0
+  d=$(mktemp -d) || return 1
+  if dnf_noexcl remove -y --noautoremove --store="$d/plan" "$@" </dev/null >/dev/null 2>&1 && read_plan "$d/plan" > "$d/list"; then
+    extra=$(awk -F'\t' '$1 != "Reason Change" { print $3 }' "$d/list" | LC_ALL=C sort -u | LC_ALL=C comm -23 - <(printf '%s\n' "$@" | LC_ALL=C sort -u))
+  fi
+  rm -rf "${d:?}"
+  [[ -z $extra ]] || return 2
+  if dnf_tx dnf_noexcl remove -y --noautoremove "$@"; then return 0; fi
+  # Package scripts don't work here, or dnf doesn't. undo_install does what the scripts would have.
+  for p in "$@"; do if rpm -q "$p" >/dev/null 2>&1; then still+=("$p"); fi; done
+  (( ${#still[@]} )) || return 0
+  info "removing ${#still[@]} packages without their scripts instead"
+  rpm -e --noscripts --notriggers "${still[@]}"
+}
+
+# Installs the saved old packages that are missing now.
+undo_put_back() {
+  local f files=()
+  for f in "$STATE_DIR"/undo/old-rpms/*.rpm; do
+    rpm -q "$(rpm -qp --qf '%{NEVRA}' "$f" 2>/dev/null)" >/dev/null 2>&1 || files+=("$f")
+  done
+  (( ${#files[@]} )) || return 0
+  log "Putting ${#files[@]} replaced packages back"
+  dnf_tx dnf_noexcl install -y --allowerasing --setopt=install_weak_deps=False --setopt=installonly_limit=0 "${files[@]}"
+}
+
+# Takes the driver's arguments out of one file, unless they were there before.
+undo_args() {  # FILE
+  local a drop=() before
+  before=" $(cat "$STATE_DIR/undo/files$KERNEL_CMDLINE" "$STATE_DIR/undo/files$1" 2>/dev/null | tr '\n"' '  ') "
+  for a in "${NOUVEAU_OFF_ARGS[@]}"; do [[ $before == *" $a "* ]] || drop+=("$a"); done
+  (( ${#drop[@]} == 0 )) || drop_cmdline_tokens "$1" "${drop[@]}"
+}
+
+# The default entry in grubenv, after the computer was started again (which
+# writes to it): every setting as recorded, but the boot counters as they are.
+undo_grubenv() {  # FILE COPY KVER
+  local cur old k v now
+  cur=$(grub2-editenv "$1" list) && old=$(grub2-editenv "$2" list) || return 1
+  while IFS='=' read -r k v; do
+    if [[ -z $k || $k == boot_* || $k == menu_* || $k == env_block ]] || grep -qxF "$k=$v" <<<"$cur"; then continue; fi
+    if [[ $k == saved_entry ]]; then   # somebody chose another kernel since? Then it stays.
+      now=$(sed -n 's/^saved_entry=//p' <<<"$cur")
+      if [[ -n $now && $now != *"-$3" && -e $BOOT_DIR/loader/entries/$now.conf ]]; then continue; fi
+    fi
+    grub2-editenv "$1" set "$k=$v" || return 1
+  done <<<"$old"
+  while IFS='=' read -r k v; do
+    if [[ -z $k || $k == boot_* || $k == menu_* || $k == env_block ]] || grep -q "^$k=" <<<"$old"; then continue; fi
+    grub2-editenv "$1" unset "$k" || return 1
+  done <<<"$cur"
+  chmod --reference="$2" "$1"
+}
+
+# now:  right after the failure. Every file goes back to exactly how it was.
+# late: an earlier run was cut off. The same, except for files that something
+#       else changed after that run ended: those only lose the driver's settings.
+# 0: as it was before. 1: UNDO_LEFT says what isn't (also printed).
+undo_install() {  # now|late
+  local mode=$1 d="${STATE_DIR:?}/undo" t kver skip='^$' mine=() f v def until
+  UNDO_ACTIVE=0 GRUB_RESTORE="" UNDO_LEFT=()
+  if [[ ! -s $d/kver ]] || ! t=$(mktemp -d); then
+    UNDO_LEFT=("The record of how it was before can't be read, so nothing was undone.")
+    undo_report; return 1
+  fi
+  kver=$(cat "$d/kver") def=$(cat "$d/default")
+  if [[ $mode == now ]]; then
+    warn "the install failed, so it's being undone"
+    progress 5 "$UPDATE_STEPS" "The install failed; putting everything back"
+  else
+    log "An earlier install was cut off; undoing it first"
+    progress 1 "$UPDATE_STEPS" "Undoing an earlier install that was cut off"
+    # Running on its kernel by now? That's an ordinary Fedora kernel; it can stay.
+    if [[ $(uname -r) == "$kver" ]]; then skip='^kernel'; fi
+  fi
+  # What the install meant to add: everything, and only the driver and kernel.
+  awk -F'\t' '$1 == "Install" || $1 == "Upgrade" { print $3 }' "$d/plan" | grep -vE "$skip" | LC_ALL=C sort -u > "$t/plan"
+  awk -F'\t' '($1 == "Install" || $1 == "Upgrade") && ($2 == "@commandline" || $3 ~ /^nvidia-driver-selinux-/) { print $3 }' \
+    "$d/plan" | grep -vE "$skip" | LC_ALL=C sort -u > "$t/own"
+
+  # Which files did something else change since? Their state now is kept aside:
+  # the driver's own uninstall script is about to rewrite them.
+  mkdir -p "$t/files"; : > "$t/later"
+  if [[ $mode == late ]]; then
+    until=$(stat -c %Y "$d/alive" 2>/dev/null || stat -c %Y "$d/kver")
+    until=$((until + UNDO_GRACE))
+    while IFS= read -r f; do
+      if on_esp "$f" || (( $(stat -c %Y "$f") <= until )); then continue; fi
+      printf '%s\n' "$f" >> "$t/later"
+      if [[ $(stat -c %s "$f") -lt 1048576 ]]; then mkdir -p "$t/files$(dirname "$f")"; cp -a "$f" "$t/files$f"; fi
+    done < <(watched_files | path_of)
+  fi
+
+  # 1. Packages.
+  undo_put_back || true
+  mapfile -t mine < <(installed_packages | LC_ALL=C comm -13 "$d/packages" - | LC_ALL=C comm -12 - "$t/plan")
+  if (( ${#mine[@]} )); then
+    log "Removing the ${#mine[@]} packages the install added"
+    if ! undo_remove "${mine[@]}"; then   # something else needs one of the libraries by now
+      mapfile -t mine < <(installed_packages | LC_ALL=C comm -13 "$d/packages" - | LC_ALL=C comm -12 - "$t/own")
+      undo_remove "${mine[@]}" || true
+    fi
+  fi
+  undo_put_back || true
+
+  # 2. What the new kernel's scripts put outside its package.
+  if [[ $kver =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.fc[0-9]+\.x86_64$ ]] \
+     && ! rpm -q "kernel-core-$kver" >/dev/null 2>&1 && ! grep -qxF "kernel-core-$kver" "$d/packages"; then
+    if command -v kernel-install >/dev/null; then kernel-install remove "$kver" >/dev/null 2>&1 || true; fi
+    find "$BOOT_DIR" -path "$BOOT_DIR/efi" -prune -o \
+      \( -type f -o -type l \) \( -name "*-$kver" -o -name "*-$kver.*" \) -exec rm -f {} + || true
+    if [[ ! -e $d/had-modules && -d $MODULES_DIR/$kver ]]; then rm -rf --one-file-system "${MODULES_DIR:?}/${kver:?}"; fi
+  fi
+
+  # 3. Startup files, kernel arguments and module settings.
+  undo_put() {  # COPY FILE
+    mkdir -p "$(dirname "$2")"; cp -a "$1" "$2.$PROG.tmp" && mv -fT "$2.$PROG.tmp" "$2"
+  }
+  while IFS= read -r f; do   # changed since the install was cut off
+    if [[ -e $t/files$f ]] && ! cmp -s "$t/files$f" "$f"; then undo_put "$t/files$f" "$f" || true; fi
+    case $f in
+      */grubenv) if [[ -e $d/files$f ]]; then undo_grubenv "$f" "$d/files$f" "$kver" || UNDO_LEFT+=("The file $f couldn't be put back."); fi ;;
+      */loader/entries/*.conf|"$GRUB_DEFAULTS"|"$KERNEL_CMDLINE")
+        if [[ -e $f ]]; then undo_args "$f"; info "$f was changed after the install was cut off: only the driver's arguments were taken out"; fi ;;
+      "$BOOT_DIR"/initramfs-*)   # maybe made with the driver's settings
+        v=${f##*/initramfs-}; v=${v%.img}
+        if [[ $v != "$kver" && -d $MODULES_DIR/$v ]]; then dracut --force --kver "$v" || UNDO_LEFT+=("The startup image $f couldn't be rebuilt."); fi ;;
+    esac
+  done < "$t/later"
+  watched_files > "$t/checksums"
+  while IFS= read -r f; do   # changed or gone
+    if grep -qxF "$f" "$t/later"; then continue; fi
+    if [[ -e $d/files$f || -L $d/files$f ]]; then
+      if undo_put "$d/files$f" "$f"; then info "put back: $f"; fi
+    fi
+  done < <(LC_ALL=C comm -23 "$d/checksums" "$t/checksums" | path_of)
+  while IFS= read -r f; do   # wasn't there before
+    if grep -qxF "$f" "$t/later"; then continue; fi
+    if [[ $skip == "^kernel" && $f == *"-$kver"* ]]; then   # the kernel that's running stays, without the driver's settings
+      printf '%s\n' "$f" >> "$t/later"
+      if [[ $f == */loader/entries/*.conf ]]; then undo_args "$f"; fi
+    elif ! on_esp "$f" && ! owned_by_rpm "$f"; then
+      rm -f "${f:?}"; info "removed: $f"
+    fi
+  done < <(LC_ALL=C comm -13 <(path_of < "$d/checksums") <(path_of < "$t/checksums"))
+  if [[ $skip == "^kernel" ]]; then dracut --force --kver "$kver" || UNDO_LEFT+=("The startup image of kernel $kver couldn't be rebuilt."); fi
+
+  # 4. The kernel that starts by default.
+  v=$(grubby --default-kernel 2>/dev/null) || v=""
+  if [[ $v != "$def" ]] && [[ $mode == now || -z $v || ! -e $BOOT_DIR/${v##*/} ]]; then
+    grubby --set-default "$def" >/dev/null 2>&1 || true
+  fi
+
+  # 5. Is it really as it was?
+  installed_packages > "$t/packages"
+  LC_ALL=C comm -13 "$d/packages" "$t/packages" > "$t/extra"
+  if [[ $mode == late ]]; then LC_ALL=C comm -12 "$t/extra" "$t/own" > "$t/extra-own"; mv "$t/extra-own" "$t/extra"; fi
+  while IFS= read -r f; do UNDO_LEFT+=("The package $f is still installed."); done < "$t/extra"
+  if [[ $mode == now ]]; then
+    while IFS= read -r f; do UNDO_LEFT+=("The package $f was removed and couldn't be put back."); done \
+      < <(LC_ALL=C comm -23 "$d/packages" "$t/packages")
+    if [[ $(grubby --default-kernel 2>/dev/null) != "$def" ]]; then UNDO_LEFT+=("The computer doesn't start $def by default any more."); fi
+  fi
+  watched_files > "$t/checksums"
+  while IFS= read -r f; do UNDO_LEFT+=("The file $f isn't as it was."); done \
+    < <(LC_ALL=C comm -3 "$d/checksums" "$t/checksums" | sed 's/^\t//' | path_of | LC_ALL=C comm -23 - <(LC_ALL=C sort -u "$t/later"))
+  if [[ ! -e $d/nouveau-off ]] && nouveau_off; then
+    UNDO_LEFT+=("Fedora's built-in graphics driver (nouveau) is still turned off.")
+  fi
+  rm -rf "${t:?}"
+  # The record is only kept if there's more to undo, for one more try by the next update.
+  if (( ${#UNDO_LEFT[@]} == 0 )) || [[ $mode == late ]]; then rm -rf "${d:?}"; fi
+  undo_report
+}
+
+undo_report() {
+  local line
+  if (( ${#UNDO_LEFT[@]} == 0 )); then
+    log "Undone. Packages, startup files, module settings and the default kernel were compared with the state before the install."
+    return 0
+  fi
+  warn "some of it couldn't be put back:"
+  for line in "${UNDO_LEFT[@]}"; do
+    printf '    %s\n' "$line" >&2
+    if (( PROGRESS )); then printf '@@LEFT %s\n' "$line"; fi
+  done
+  return 1
+}
+
+# A failed update of a working driver: start the kernel that has the NVIDIA
+# module. 1: none has, and nouveau is off (reported like a failed undo).
+failed_update_default() {
+  local was=${GRUB_RESTORE##*/vmlinuz-}
+  if ! kernel_has_nvidia "$was" && kernel_has_nvidia "$KVER" && [[ -e $BOOT_DIR/vmlinuz-$KVER && -e $BOOT_DIR/initramfs-$KVER.img ]]; then
+    warn "update failed; kernel $KVER starts by default, because it's the one with the NVIDIA module"
+    grubby --set-default "$BOOT_DIR/vmlinuz-$KVER" >/dev/null 2>&1 || true
+    return 0
+  fi
+  warn "update failed; putting the boot default back to $GRUB_RESTORE"
+  grubby --set-default "$GRUB_RESTORE" >/dev/null 2>&1 || true
+  if kernel_has_nvidia "$was" || ! nouveau_off; then return 0; fi
+  UNDO_LEFT=("Fedora's built-in graphics driver (nouveau) is turned off, and kernel $was has no NVIDIA driver.")
+  undo_report
 }
 
 cmd_update() {
@@ -1526,7 +1997,10 @@ cmd_update() {
   key_enrolled || die "the Universal Blue key is not enrolled yet. Run: sudo $PROG setup"
 
   WORKDIR=$(mktemp -d "$WORK_BASE/${PROG}.XXXXXXXX")
+  if (( ! DRY_RUN )) && [[ -d $STATE_DIR/undo ]]; then undo_install late || true; fi
   load_state
+  installed_kmod_info
+  if installed_is_ublue; then UPDATING_FROM=$INST_KERNEL; fi
   progress 2 "$UPDATE_STEPS" "Downloading the new driver"
   # Don't download 800 MB first if its kernel can't be had anyway.
   local hint
@@ -1535,6 +2009,7 @@ cmd_update() {
     [[ $KERNEL_AVAILABLE != 0 ]] \
       || die_code "$EX_UNAVAILABLE" "this driver needs kernel $hint, which Fedora doesn't offer right now. Nothing was changed."
   fi
+  if [[ -z $UPDATING_FROM ]]; then early_updates_check; fi
   fetch_image
   progress 3 "$UPDATE_STEPS" "Checking the download"
   inspect_kmod
@@ -1546,10 +2021,8 @@ cmd_update() {
     return 0
   fi
 
-  local newest cur=""
+  local newest cur=$UPDATING_FROM
   newest=$(newest_installed_kernel)
-  installed_kmod_info
-  if installed_is_ublue; then cur=$INST_KERNEL; fi
   # A first install takes the driver's kernel even if a newer one is
   # installed (Fedora keeps both). A working setup never goes back.
   if [[ -n $cur ]] && ver_lt "$KVER" "$cur" && (( ! ALLOW_DOWNGRADE )); then
@@ -1575,7 +2048,6 @@ cmd_update() {
   progress 4 "$UPDATE_STEPS" "Getting the matching Fedora kernel"
   log "Getting kernel $KVER"
   fetch_kernel "$KVER"
-  zstd_update
   negativo_prepare
 
   log "Plan"
@@ -1584,34 +2056,57 @@ cmd_update() {
   info "packages: ${#KERNEL_FILES[@]} kernel RPMs + $(basename "$KMOD_RPM") + ${#NVRPMS[@]} driver RPMs"
   if (( ${#akmods[@]} )); then info "remove:  ${akmods[*]}"; fi
 
+  # Nothing changes before all of this passed: dnf can resolve and download the
+  # whole transaction, it leaves the rest of the system alone, every file was
+  # verified, and dnf.conf can take the hold.
+  log "Checking that everything can be installed"
+  local plan="$WORKDIR/plan.list"
+  if (( ! DRY_RUN )); then
+    dnf_install_driver -y --refresh --downloadonly </dev/null \
+      || die_code "$EX_NOT_FETCHED" "dnf can't get everything this driver needs. Nothing was changed."
+  fi
+  dnf_install_driver -y --store="$WORKDIR/plan" </dev/null >"$WORKDIR/plan.log" 2>&1 \
+    || { cat "$WORKDIR/plan.log" >&2; die_code "$EX_NOT_FETCHED" "dnf can't work out how to install this driver. Nothing was changed."; }
+  if [[ -e $WORKDIR/plan/transaction.json ]]; then
+    read_plan "$WORKDIR/plan" > "$plan"
+    [[ -s $plan ]] || die_code "$EX_NOT_FETCHED" "dnf's plan for the install can't be read. Nothing was changed."
+  else
+    : > "$plan"   # nothing to do: an earlier update got this far
+  fi
+  updates_first "$plan"
+  verify_local_packages "$plan"
   if (( DRY_RUN )); then
-    log "Dry run: resolving the transaction without installing"
-    dnf_install_driver --assumeno || true
+    log "Dry run: dnf would do this"
+    awk -F'\t' '$1 != "Replaced" { printf "    %-10s %s\n", tolower($1), $3 }' "$plan"
     progress "$UPDATE_STEPS" "$UPDATE_STEPS" "Dry run finished; nothing was installed"
     return 0
   fi
-
-  # Last checks before anything changes: dnf.conf can take the hold, and dnf
-  # can resolve and download the whole transaction.
   excludes_prepare
-  log "Checking that everything can be installed"
-  dnf_install_driver -y --downloadonly \
-    || die_code "$EX_NOT_FETCHED" "dnf can't get everything this driver needs. Nothing was changed."
 
-  GRUB_RESTORE=$(grubby --default-kernel)
-
-  # Install first (with --allowerasing so conflicting RPM Fusion packages
-  # are swapped in the same transaction). If this fails, nothing changed.
   progress 5 "$UPDATE_STEPS" "Installing the new kernel and driver"
+  if [[ -z $UPDATING_FROM ]]; then
+    undo_prepare "$plan" \
+      || die_code "$EX_NOT_FETCHED" "couldn't save what's needed to undo a failed install (is the disk full?). Nothing was changed."
+    undo_keep_alive || die_code "$EX_NOT_FETCHED" "couldn't write to $STATE_DIR. Nothing was changed."
+    UNDO_ACTIVE=1
+  else
+    GRUB_RESTORE=$(grubby --default-kernel)
+  fi
+  # With --allowerasing, so conflicting RPM Fusion packages are swapped in the
+  # same transaction.
   log "Installing"
-  dnf_install_driver -y || die "dnf couldn't install the new kernel and driver"
+  dnf_tx dnf_install_driver -y || die "dnf couldn't install the new kernel and driver"
+  # The kernel was installed before, but its startup files never made it.
+  if [[ ! -e $BOOT_DIR/vmlinuz-$KVER && -e $MODULES_DIR/$KVER/vmlinuz ]]; then
+    kernel-install add "$KVER" "$MODULES_DIR/$KVER/vmlinuz" || die "couldn't add kernel $KVER to the boot menu"
+  fi
 
   # Anything left from RPM Fusion that didn't conflict (akmod-nvidia itself).
   progress 6 "$UPDATE_STEPS" "Removing the old driver"
   local leftover
   mapfile -t leftover < <(rpm -qa --qf '%{NAME}\n' 'akmod-nvidia*' 2>/dev/null | sort -u)
   if (( ${#leftover[@]} )); then
-    dnf_noexcl remove -y --noautoremove "${leftover[@]}"
+    dnf_tx dnf_noexcl remove -y --noautoremove "${leftover[@]}" || die "couldn't remove the old driver"
   fi
 
   # kmod-nvidia builds for other kernels would load against the wrong
@@ -1619,7 +2114,7 @@ cmd_update() {
   local stale
   mapfile -t stale < <(rpm -qa --qf '%{NAME}\n' 'kmod-nvidia-[0-9]*' | grep -vF "$KVER" || true)
   if (( ${#stale[@]} )); then
-    dnf_noexcl remove -y --noautoremove "${stale[@]}"
+    dnf_tx dnf_noexcl remove -y --noautoremove "${stale[@]}" || die "couldn't remove the old driver's modules"
   fi
 
   progress 7 "$UPDATE_STEPS" "Preparing the system to start with the new driver"
@@ -1633,6 +2128,8 @@ cmd_update() {
   [[ -n $ko ]] || die "nvidia.ko missing for $KVER after install"
   [[ $(modinfo -F signer "$ko" 2>/dev/null) == *"$UBLUE_SIGNER_MATCH"* ]] || die "installed nvidia.ko is not Universal Blue-signed"
 
+  [[ -e $BOOT_DIR/vmlinuz-$KVER && -e $BOOT_DIR/initramfs-$KVER.img ]] || die "kernel $KVER has no startup files in $BOOT_DIR"
+
   progress 9 "$UPDATE_STEPS" "Setting the new kernel as the default"
   carry_kernel_args "$KVER"
   grubby --set-default "/boot/vmlinuz-$KVER" >/dev/null
@@ -1644,7 +2141,8 @@ cmd_update() {
   protect_backend
   save_state
   tx_commit
-  GRUB_RESTORE=""
+  GRUB_RESTORE="" UNDO_ACTIVE=0
+  rm -rf "${STATE_DIR:?}/undo" "${CACHE_DIR:?}/kernel"
   progress 10 "$UPDATE_STEPS" "Updating the graphics runtime for Flatpak apps"
   if [[ $DRIVER_VER != "$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null || true)" ]]; then
     fp_prepare "$DRIVER_VER" || warn "the Flatpak graphics runtime couldn't be updated yet; the driver update itself is fine"
@@ -2516,32 +3014,34 @@ readonly NVIDIA_PKG_GLOBS=(
   'xorg-x11-nvidia*' 'xorg-x11-drv-nvidia*' 'nvidia-kmod-*'
 )
 # Kernel arguments the NVIDIA packages (or guides) add to keep nouveau off.
-readonly NOUVEAU_OFF_ARGS=(rd.driver.blacklist=nouveau modprobe.blacklist=nouveau
+readonly NOUVEAU_OFF_ARGS=("rd.driver.blacklist=nouveau,nova-core" rd.driver.blacklist=nouveau modprobe.blacklist=nouveau
                            rd.driver.blacklist=nova_core modprobe.blacklist=nova_core
                            nvidia-drm.modeset=1 nvidia-drm.fbdev=1)
 GRUB_DEFAULTS="/etc/default/grub"
 KERNEL_CMDLINE="/etc/kernel/cmdline"
 
 # Drops whole tokens from a kernel command line file (GRUB_CMDLINE_LINUX in
-# /etc/default/grub, or /etc/kernel/cmdline). Nothing else in it changes.
+# /etc/default/grub, the options of a boot entry, or /etc/kernel/cmdline).
+# Lines without any of them stay exactly as they are.
 drop_cmdline_tokens() {
   local f=$1; shift
   [[ -f $f ]] || return 0
-  local grub=0 tmp
-  [[ $f == "$GRUB_DEFAULTS" ]] && grub=1
+  local kind=plain tmp
+  if [[ $f == "$GRUB_DEFAULTS" ]]; then kind=grub; elif [[ $f == */loader/entries/*.conf ]]; then kind=entry; fi
   tmp=$(mktemp)
-  awk -v drop="$*" -v grub="$grub" '
+  awk -v drop="$*" -v kind="$kind" '
     BEGIN { n = split(drop, a, " "); for (i = 1; i <= n; i++) D[a[i]] = 1 }
     function filt(s,   n, t, i, o) {
-      n = split(s, t, /[ \t]+/); o = ""
-      for (i = 1; i <= n; i++) if (t[i] != "" && !(t[i] in D)) o = o (o == "" ? "" : " ") t[i]
+      n = split(s, t, /[ \t]+/); o = ""; hit = 0
+      for (i = 1; i <= n; i++) if (t[i] in D) hit = 1; else if (t[i] != "") o = o (o == "" ? "" : " ") t[i]
       return o
     }
-    grub && /^GRUB_CMDLINE_LINUX="/ {
+    kind == "grub" && /^GRUB_CMDLINE_LINUX="/ {
       v = $0; sub(/^GRUB_CMDLINE_LINUX="/, "", v); sub(/"[ \t]*$/, "", v)
-      print "GRUB_CMDLINE_LINUX=\"" filt(v) "\""; next
+      v = "GRUB_CMDLINE_LINUX=\"" filt(v) "\""; print hit ? v : $0; next
     }
-    !grub { print filt($0); next }
+    kind == "entry" && /^options[ \t]/ { v = $0; sub(/^options[ \t]+/, "", v); v = "options " filt(v); print hit ? v : $0; next }
+    kind == "plain" { v = filt($0); print hit ? v : $0; next }
     { print }' "$f" > "$tmp"
   if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 0; fi
   if (( DRY_RUN )); then info "[dry-run] would drop $* from $f"; rm -f "$tmp"; return 0; fi
@@ -2587,7 +3087,7 @@ restore_to_nouveau() {
   mapfile -t pkgs < <(nvidia_packages)
   if (( ${#pkgs[@]} )); then
     log "Removing the NVIDIA driver packages: ${pkgs[*]}"
-    run dnf_noexcl remove -y --noautoremove "${pkgs[@]}"
+    run dnf_tx dnf_noexcl remove -y --noautoremove "${pkgs[@]}" || die "couldn't remove the NVIDIA driver packages cleanly"
   else
     info "no NVIDIA driver packages are installed"
   fi
@@ -2616,8 +3116,9 @@ restore_to_rpmfusion() {
   remove_excludes
   local ub
   mapfile -t ub < <(rpm -qa --qf '%{NAME}\n' 'kmod-nvidia*' | sort -u)
-  (( ${#ub[@]} == 0 )) || run dnf remove -y --noautoremove "${ub[@]}"
-  run dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda "kernel-devel-$(uname -r)"
+  (( ${#ub[@]} == 0 )) || run dnf_tx dnf remove -y --noautoremove "${ub[@]}" || die "couldn't remove the signed driver's modules cleanly"
+  run dnf_tx dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda "kernel-devel-$(uname -r)" \
+    || die "couldn't install RPM Fusion's driver cleanly"
 
   if [[ ! -r $AKMODS_CERT ]]; then
     run kmodgenca -a
@@ -2702,9 +3203,13 @@ cmd_remove_key() {
 # install of NV Guardian) added. Files that belong to an RPM are left to
 # the package removal. Every removed path is printed as "removed: <path>".
 # ---------------------------------------------------------------------------
-GUARDIAN_HELPER="/usr/libexec/nvidia-guardian/helper"
-GUARDIAN_CHECK_HELPER="/usr/libexec/nvidia-guardian/check-helper"
-GUARDIAN_POLICY="/usr/share/polkit-1/actions/org.katahdin.nvidia-guardian.policy"
+GUARDIAN_HELPER="/usr/libexec/nv-guardian/helper"
+GUARDIAN_CHECK_HELPER="/usr/libexec/nv-guardian/check-helper"
+GUARDIAN_POLICY="/usr/share/polkit-1/actions/org.katahdin.nv-guardian.policy"
+# The same files under the names used up to 0.4.5.
+OLD_GUARDIAN_HELPER="/usr/libexec/nvidia-guardian/helper"
+OLD_GUARDIAN_CHECK_HELPER="/usr/libexec/nvidia-guardian/check-helper"
+OLD_GUARDIAN_POLICY="/usr/share/polkit-1/actions/org.katahdin.nvidia-guardian.policy"
 UNIT_DIR="/etc/systemd/system"
 SELF_PATH=""
 SELF_DIRS="/usr/local/sbin /usr/sbin /usr/local/bin"
@@ -2732,10 +3237,12 @@ cmd_purge() {
     f="$UNIT_DIR/$u"
     if [[ -f $f ]] && ! owned_by_rpm "$f"; then files+=("$f"); fi
   done
-  for f in "$GUARDIAN_HELPER" "$GUARDIAN_CHECK_HELPER" "$GUARDIAN_POLICY"; do
+  for f in "$GUARDIAN_HELPER" "$GUARDIAN_CHECK_HELPER" "$GUARDIAN_POLICY" \
+           "$OLD_GUARDIAN_HELPER" "$OLD_GUARDIAN_CHECK_HELPER" "$OLD_GUARDIAN_POLICY"; do
     if [[ -f $f ]] && ! owned_by_rpm "$f"; then files+=("$f"); fi
   done
   if [[ -d $KEY_DIR ]]; then dirs+=("$KEY_DIR"); fi
+  if [[ -d $CACHE_DIR ]]; then dirs+=("$CACHE_DIR"); fi
   # /run/signed-nvidia only (never a shared parent folder).
   local rdir
   rdir=$(dirname "$REBOOT_FLAG")
@@ -2769,8 +3276,9 @@ cmd_purge() {
   for f in "${files[@]}"; do run rm -f "$f"; (( DRY_RUN )) || info "removed: $f"; done
   for d in "${dirs[@]}"; do run rm -rf --one-file-system "$d"; (( DRY_RUN )) || info "removed: $d/"; done
   local helper_dir
-  helper_dir=$(dirname "$GUARDIAN_HELPER")
-  if [[ -d $helper_dir ]] && ! owned_by_rpm "$helper_dir"; then rmdir "$helper_dir" 2>/dev/null || true; fi
+  for helper_dir in "$(dirname "$GUARDIAN_HELPER")" "$(dirname "$OLD_GUARDIAN_HELPER")"; do
+    if [[ -d $helper_dir ]] && ! owned_by_rpm "$helper_dir"; then rmdir "$helper_dir" 2>/dev/null || true; fi
+  done
   run systemctl daemon-reload || true
 
   # The script itself last, unless a package owns it (then the package removal does it).
@@ -3240,6 +3748,10 @@ Exit codes:
   41  a signature is missing, wrong or can't be checked (update, check-update);
       nothing was changed
   42  a download or the test run of the install failed (update); nothing was changed
+  43  a first install failed part way and was undone; everything is as it was before
+  44  it failed part way and something couldn't be put back (update lists it)
+  45  Fedora's updates have to be installed first (update); nothing was changed
+  46  Fedora's download server had a problem, the network is fine (update); nothing was changed
   50  another run is still in progress (check-update after waiting a minute,
       update after 30 minutes); nothing was changed
 
