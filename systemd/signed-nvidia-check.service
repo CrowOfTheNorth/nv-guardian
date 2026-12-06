@@ -9,8 +9,9 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/signed-nvidia check-update
-# 10 = update available; that's a successful check, not a failure.
-SuccessExitStatus=10
+# 10 = update available; 50 = another check or an update is already running.
+# Neither is a failure.
+SuccessExitStatus=10 50
 TimeoutStartSec=30min
 Nice=10
 IOSchedulingClass=idle

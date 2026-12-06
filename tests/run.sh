@@ -99,6 +99,7 @@ GRUB_DEFAULTS="$SN_T/grub"
 KERNEL_CMDLINE="$SN_T/kernel_cmdline"
 UNIT_DIR="$SN_T/units"
 GUARDIAN_HELPER="$SN_T/libexec/nvidia-guardian/helper"
+GUARDIAN_CHECK_HELPER="$SN_T/libexec/nvidia-guardian/check-helper"
 GUARDIAN_POLICY="$SN_T/polkit/org.katahdin.nvidia-guardian.policy"
 SELF_PATH="$SN_T/self/signed-nvidia"
 SELF_DIRS="$SN_T/self"
@@ -281,6 +282,34 @@ expect "kernel not obtainable: note explains" grep -q "isn't available from Fedo
 rm -f "$T/state/available.state" "$AV"
 sn "$T/cu.sh" check-update --dry-run --json
 expect "dry run writes nothing" test ! -e "$AV"
+
+# Two checks at once (the daily one and NV Guardian's button).
+hold_lock() { # SECONDS: another run holds the lock until then
+  rm -f "$T/held"
+  ( exec 8>"$T/lock"; flock 8; : > "$T/held"; sleep "$1" ) & HOLDER=$!
+  until [[ -e $T/held ]]; do sleep 0.05; done
+}
+cat > "$T/cu-wait.sh" <<'EOF'
+source "$SN_T/cu.sh"
+LOCK_WAIT=30
+EOF
+hold_lock 1
+sn "$T/cu-wait.sh" check-update --json
+wait "$HOLDER"
+expect "overlapping checks: the second waits, then checks" test "$RC" = 10 -a -e "$AV"
+expect "overlapping checks: says it's waiting, on stderr only" grep -q 'waiting up to 30 seconds' <<<"$ERR"
+expect "overlapping checks: stdout is still one JSON object" test "$(jq -s length <<<"$OUT")" = 1
+rm -f "$T/state/available.state" "$AV"; calls=$(resolves)
+cat > "$T/cu-busy.sh" <<'EOF'
+source "$SN_T/cu.sh"
+LOCK_WAIT=0.2
+EOF
+hold_lock 3
+sn "$T/cu-busy.sh" check-update --json
+wait "$HOLDER"
+expect "other run takes too long: exit 50" test "$RC" = 50
+expect "other run takes too long: nothing checked or written" test ! -e "$AV" -a "$(resolves)" = "$calls" -a -z "$OUT"
+expect "the daily check treats 50 as fine" grep -qx 'SuccessExitStatus=10 50' "$HERE/../systemd/signed-nvidia-check.service"
 
 # ---------------------------------------------------------------------------
 echo "# setup --password-stdin"
@@ -1115,7 +1144,7 @@ purge_reset() {
   mkdir -p "$T/units" "$T/libexec/nvidia-guardian" "$T/polkit" "$T/self" "$T/pki"
   for u in signed-nvidia-check.timer signed-nvidia-check.service signed-nvidia-flatpak.service; do echo "[Unit]" > "$T/units/$u"; done
   echo "[Unit]" > "$T/units/other.service"
-  echo helper > "$T/libexec/nvidia-guardian/helper"; echo policy > "$T/polkit/org.katahdin.nvidia-guardian.policy"
+  echo helper > "$T/libexec/nvidia-guardian/helper"; echo check > "$T/libexec/nvidia-guardian/check-helper"; echo policy > "$T/polkit/org.katahdin.nvidia-guardian.policy"
   echo script > "$T/self/signed-nvidia"
   echo "[x]" > "$T/state/80-fortnite-on-linux.repo.bak"
   echo "[hook]" > "$T/state/nvidia-flatpak-sync.actions.bak"
@@ -1137,7 +1166,7 @@ purge_reset
 sn "$T/purge.sh" purge --yes
 expect "purge: exit 0" test "$RC" = 0
 expect "purge: our units removed, others kept" test ! -e "$T/units/signed-nvidia-check.timer" -a ! -e "$T/units/signed-nvidia-flatpak.service" -a -e "$T/units/other.service"
-expect "purge: helper and polkit policy removed" test ! -e "$T/libexec/nvidia-guardian/helper" -a ! -e "$T/polkit/org.katahdin.nvidia-guardian.policy"
+expect "purge: both helpers and the polkit policy removed" test ! -e "$T/libexec/nvidia-guardian" -a ! -e "$T/polkit/org.katahdin.nvidia-guardian.policy"
 expect "purge: state dir (with the old tools' backups) removed" test ! -e "$T/state"
 expect "purge: key copy removed" test ! -e "$T/pki"
 expect "purge: only the kernel arguments it added removed" test "$(cat "$T/grub")" = 'GRUB_CMDLINE_LINUX="rhgb quiet"'

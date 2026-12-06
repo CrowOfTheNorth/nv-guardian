@@ -14,7 +14,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.4.2"
+readonly PROG_VERSION="0.4.3"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -56,6 +56,7 @@ STATE_DIR="/var/lib/${PROG}"
 KEY_DIR="/etc/pki/${PROG}"
 KEY_PATH="${KEY_DIR}/ublue-akmods.der"
 LOCK_FILE="/run/lock/${PROG}.lock"
+LOCK_WAIT=60   # seconds check-update waits for another run
 DNF_CONF="/etc/dnf/dnf.conf"
 REBOOT_FLAG="/run/${PROG}/reboot-required"
 HASH_DIR="/run"
@@ -93,6 +94,7 @@ readonly EX_SETUP_INCOMPLETE=30
 readonly EX_UNAVAILABLE=40    # the driver image or its exact kernel can't be had right now
 readonly EX_UNVERIFIED=41     # a signature is missing or wrong, or couldn't be checked
 readonly EX_NOT_FETCHED=42    # a download or the test run of the install failed
+readonly EX_BUSY=50           # check-update: another run was still going after LOCK_WAIT seconds
 
 readonly KERNEL_PKGS=(kernel kernel-core kernel-modules kernel-modules-core kernel-modules-extra)
 # Packages kept away from normal `dnf upgrade` / Discover so they only
@@ -199,6 +201,19 @@ take_lock() {
   mkdir -p "$(dirname "$LOCK_FILE")"
   exec 9>"$LOCK_FILE"
   flock -n 9 || die "another $PROG run is in progress"
+}
+
+# For check-update: the daily check and a check from NV Guardian may overlap.
+# The later one waits for the first, then checks again (cheap when the image
+# didn't change). Exits with EX_BUSY if the other run takes too long.
+wait_for_lock() {
+  mkdir -p "$(dirname "$LOCK_FILE")"
+  exec 9>"$LOCK_FILE"
+  if flock -n 9; then return 0; fi
+  printf '%s\n' "Another $PROG run is in progress; waiting up to $LOCK_WAIT seconds" >&2
+  if flock -w "$LOCK_WAIT" 9; then return 0; fi
+  printf '%s\n' "${C_R}error:${C_0} another $PROG run is still in progress" >&2
+  exit "$EX_BUSY"
 }
 
 fedora_release() {
@@ -1282,7 +1297,7 @@ cmd_check_update() {
   need_root check-update
   mkdir -p "$STATE_DIR"
   chmod 0755 "$STATE_DIR"
-  take_lock
+  wait_for_lock
   load_state
   load_available
   WORKDIR=$(mktemp -d "$WORK_BASE/${PROG}.XXXXXXXX")
@@ -2619,6 +2634,7 @@ cmd_remove_key() {
 # the package removal. Every removed path is printed as "removed: <path>".
 # ---------------------------------------------------------------------------
 GUARDIAN_HELPER="/usr/libexec/nvidia-guardian/helper"
+GUARDIAN_CHECK_HELPER="/usr/libexec/nvidia-guardian/check-helper"
 GUARDIAN_POLICY="/usr/share/polkit-1/actions/org.katahdin.nvidia-guardian.policy"
 UNIT_DIR="/etc/systemd/system"
 SELF_PATH=""
@@ -2645,7 +2661,7 @@ cmd_purge() {
     f="$UNIT_DIR/$u"
     if [[ -f $f ]] && ! owned_by_rpm "$f"; then files+=("$f"); fi
   done
-  for f in "$GUARDIAN_HELPER" "$GUARDIAN_POLICY"; do
+  for f in "$GUARDIAN_HELPER" "$GUARDIAN_CHECK_HELPER" "$GUARDIAN_POLICY"; do
     if [[ -f $f ]] && ! owned_by_rpm "$f"; then files+=("$f"); fi
   done
   if [[ -d $KEY_DIR ]]; then dirs+=("$KEY_DIR"); fi
@@ -3152,6 +3168,7 @@ Exit codes:
       kernel (update, can-install); nothing was changed
   41  a signature is missing, wrong or can't be checked (update); nothing was changed
   42  a download or the test run of the install failed (update); nothing was changed
+  50  another run is still in progress (check-update, after waiting a minute)
 
 Settings live in $CONF_FILE (e.g. NOTIFY=0, EAC_ARGS=(...)).
 EOF
