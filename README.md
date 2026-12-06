@@ -73,13 +73,40 @@ installed by default.
 sudo signed-nvidia restore   # RPM Fusion akmods driver, normal updates resume
 ```
 
+### Your own dnf excludes
+
+dnf only honours one `exclude`/`excludepkgs` value per key in `[main]` (a
+repeated key replaces the earlier one), so `signed-nvidia` merges instead of
+adding a second line. If `[main]` already has `exclude=` or `excludepkgs=`
+(either spelling, commas or spaces, several lines, indented continuations):
+
+- your entries come first on one `excludepkgs=` line inside the managed
+  block, in your order, and the kernel/NVIDIA packages are added after them;
+- your original line(s) are saved byte for byte in
+  `/var/lib/signed-nvidia/dnf-excludes/` (a later line's place is marked
+  with a one-line comment);
+- running it again changes nothing; if you edit your entries on that line
+  (or add a new exclude line), they're kept the next time it's rewritten;
+- `restore` puts your original line(s) back exactly. If you changed your
+  entries in the meantime, it writes your current ones back instead (with
+  your original key) and says so. With no line of your own, no exclude line
+  is left.
+
+Before anything changes, the merged file is checked with dnf itself
+(`dnf --dump-main-config` in an empty install root). `adopt` and `setup`
+are all-or-nothing: every check runs first, and if a step still fails
+afterwards, the changes already made (fortnite-on-linux's timer, `dnf.conf`,
+its override file, the saved state, the daily check) are undone, and the
+output says what was put back. Other files in `/etc/dnf/repos.override.d/`
+are never touched; only `80-fortnite-on-linux.repo` is moved aside.
+
 ## What it does differently
 
 | | |
 |---|---|
 | **Checks before it trusts** | Pins the Universal Blue key by SHA-256, verifies the container image with cosign when available (`VERIFY_IMAGE=require` to enforce), and refuses any `nvidia.ko` not signed by Universal Blue, both before and after install. |
 | **Only touches the kernel and driver** | Doesn't run a full-system `dnf upgrade` unattended. Everything else keeps updating through Discover / `dnf` as normal. |
-| **Discover-safe hold** | Writes the hold into `/etc/dnf/dnf.conf`, which both dnf5 and PackageKit read, rather than a dnf5-only override file. `signed-nvidia doctor` shows whether Discover is really holding back kernels. |
+| **Discover-safe hold** | Writes the hold into `/etc/dnf/dnf.conf`, which both dnf5 and PackageKit read, rather than a dnf5-only override file. Your own `exclude=`/`excludepkgs=` entries are merged in, never dropped (see "Your own dnf excludes"). `sudo signed-nvidia doctor` checks that dnf and Discover both see the full list. |
 | **Never leaves you without a driver** | New packages are installed in one transaction before RPM Fusion leftovers are removed; if anything fails, the GRUB default goes back to your previous kernel. |
 | **Keeps EAC kernel args** | If `lockdown=integrity` etc. didn't carry over to the new kernel's boot entry, it adds them. |
 | **Checks, never surprises** | The daily timer only checks for updates; installing is always your call. |

@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.2.0"
+readonly PROG_VERSION="0.2.1"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -139,6 +139,7 @@ need_root() { is_root || die "run this as root: sudo $PROG $*"; }
 
 cleanup() {
   local rc=$?
+  if (( TX_ACTIVE && rc != 0 )); then tx_rollback; fi
   wipe_password
   [[ -n $CONTAINER ]] && podman rm -f "$CONTAINER" >/dev/null 2>&1 || true
   [[ -n $WORKDIR && -d $WORKDIR ]] && rm -rf "$WORKDIR"
@@ -347,30 +348,343 @@ key_pending() {
 
 # ---------------------------------------------------------------------------
 # dnf exclude block (in dnf.conf so both dnf5 and PackageKit/Discover see it)
+#
+# dnf honours one exclude list per key in [main], and a repeated key replaces
+# the earlier one, so ours can't simply be added next to the user's. Instead
+# the user's own exclude=/excludepkgs= line(s) in [main] are merged with ours
+# into ONE excludepkgs= line inside our markers:
+#   - user entries first, in their order, never dropped; ours appended
+#     (each entry written once);
+#   - the user's original lines are saved verbatim, one file per line group
+#     (key line + indented continuation lines), in $EXCL_STATE/<n>; the first
+#     group's place is taken by our block, any later group's place by the
+#     $EXCL_PLACEHOLDER comment, so restore can put every byte back;
+#   - $EXCL_STATE/user-entries lists the entries that are the user's, so a
+#     later rewrite keeps entries the user edited or added on our line, and
+#     exclude lines the user adds outside the block later are merged too.
 # ---------------------------------------------------------------------------
-excludes_installed() { grep -qF "$MARK_BEGIN" "$DNF_CONF" 2>/dev/null; }
+EXCL_STATE_NAME="dnf-excludes"
+EXCL_PLACEHOLDER="# ${PROG}: an exclude line from here was merged into the managed block above"
+EXCL_NOTE="# Your own exclude entries are kept on this line, first; ${PROG} restore puts your original line(s) back."
 
-write_excludes() {
-  excludes_installed && return 0
-  if grep -Eq '^[[:space:]]*(excludepkgs|exclude)[[:space:]]*=' "$DNF_CONF"; then
-    die "$DNF_CONF already has its own excludepkgs= line. Merge these into it by hand, then rerun: ${EXCLUDES[*]}"
-  fi
-  log "Holding kernel and NVIDIA packages back from normal updates"
-  if (( DRY_RUN )); then info "[dry-run] would add excludepkgs block to $DNF_CONF"; return; fi
-  cp -a "$DNF_CONF" "$STATE_DIR/dnf.conf.bak"
-  grep -q '^\[main\]' "$DNF_CONF" || printf '[main]\n' >> "$DNF_CONF"
-  # Insert right after [main] so it lands in that section.
-  local block
-  block="$MARK_BEGIN"$'\n'"excludepkgs=${EXCLUDES[*]}"$'\n'"$MARK_END"
-  awk -v blk="$block" '{print} /^\[main\]/ && !done {print blk; done=1}' "$DNF_CONF" > "$DNF_CONF.new"
-  mv "$DNF_CONF.new" "$DNF_CONF"
+excludes_installed() { grep -qF "$MARK_BEGIN" "$DNF_CONF" 2>/dev/null; }
+excl_state() { printf '%s/%s' "$STATE_DIR" "$EXCL_STATE_NAME"; }
+
+# awk program shared by apply and restore. Reads the file twice (pass 1
+# collects, pass 2 writes). Variables: mode, mb, me, ph, note, ours,
+# userlist (file), sdir (chunk dir), nchunks (existing chunk files).
+excl_awk() {
+  cat <<'AWK'
+function tokens(s, arr,   n, i, parts, k) {
+  sub(/^[ \t]*(excludepkgs|exclude)[ \t]*=/, "", s)
+  gsub(/\r/, "", s)
+  gsub(/,/, " ", s)
+  n = split(s, parts, /[ \t]+/)
+  k = 0
+  for (i = 1; i <= n; i++) if (parts[i] != "") arr[++k] = parts[i]
+  return k
+}
+function iskey(l) { return l ~ /^[ \t]*(excludepkgs|exclude)[ \t]*=/ }
+function iscont(l) { return l ~ /^[ \t]+[^ \t#;\r]/ }
+function readfile(f,   line, out, first) {
+  out = ""; first = 1
+  while ((getline line < f) > 0) { out = out (first ? "" : "\n") line; first = 0 }
+  close(f)
+  return out
+}
+BEGIN {
+  n = split(ours, o, " "); for (i = 1; i <= n; i++) isours[o[i]] = 1
+  while ((getline l < userlist) > 0) if (l != "") wasuser[l] = 1
+  close(userlist)
+}
+NR == FNR {
+  line = $0
+  if (line == mb) { inblock = 1; bstart = FNR; next }
+  if (inblock) {
+    if (line == me) { inblock = 0; bend = FNR; next }
+    if (iskey(line) || (bkey && iscont(line))) {
+      bkey = 1; k = tokens(line, t)
+      for (i = 1; i <= k; i++) btok[++nb] = t[i]
+    } else bkey = 0
+    next
+  }
+  if (line ~ /^[ \t]*\[/) {
+    sect = (line ~ /^[ \t]*\[main\][ \t]*\r?$/) ? "main" : "other"
+    if (sect == "main" && !mainline) mainline = FNR
+    inchunk = 0; next
+  }
+  if (sect != "main") { inchunk = 0; next }
+  if (line == ph) { nph++; inchunk = 0; next }
+  if (iskey(line)) {
+    nc++; role[FNR] = "c" nc; cstart[nc] = FNR; ctext[nc] = line; inchunk = 1
+    k = tokens(line, t); for (i = 1; i <= k; i++) ctok[nc, ++cn[nc]] = t[i]
+    next
+  }
+  if (inchunk && iscont(line)) {
+    role[FNR] = "k"; ctext[nc] = ctext[nc] "\n" line
+    k = tokens(line, t); for (i = 1; i <= k; i++) ctok[nc, ++cn[nc]] = t[i]
+    next
+  }
+  inchunk = 0
+  next
+}
+FNR == 1 && !prepared {
+  prepared = 1
+  # The user's entries: on our line, those that aren't ours or were the
+  # user's before; then entries from lines outside the block (new ones).
+  for (i = 1; i <= nb; i++) {
+    e = btok[i]
+    if ((!isours[e] || wasuser[e]) && !seenu[e]) { seenu[e] = 1; utok[++nu] = e }
+  }
+  for (c = 1; c <= nc; c++) for (i = 1; i <= cn[c]; i++) {
+    e = ctok[c, i]; if (!seenu[e]) { seenu[e] = 1; utok[++nu] = e }
+  }
+  if (mode == "apply") {
+    merged = ""
+    for (i = 1; i <= nu; i++) { merged = merged (merged == "" ? "" : " ") utok[i]; seenm[utok[i]] = 1 }
+    for (i = 1; i <= n; i++) if (!seenm[o[i]]) { merged = merged (merged == "" ? "" : " ") o[i]; seenm[o[i]] = 1 }
+    block = mb "\n" note "\n" "excludepkgs=" merged "\n" me
+    for (c = 1; c <= nc; c++) printf "%s\n", ctext[c] > (sdir "/" (nchunks + c))
+    printf "" > (sdir "/user-entries")
+    for (i = 1; i <= nu; i++) print utok[i] >> (sdir "/user-entries")
+    close(sdir "/user-entries")
+  } else {
+    # restore: original lines verbatim if the user's entries are unchanged.
+    for (c = 1; c <= nchunks; c++) orig[c] = readfile(sdir "/" c)
+    norig = nchunks
+    otn = 0
+    for (c = 1; c <= norig; c++) {
+      m = split(orig[c], ol, "\n")
+      for (j = 1; j <= m; j++) { k = tokens(ol[j], t); for (i = 1; i <= k; i++) otok[++otn] = t[i] }
+    }
+    same = (otn == nu)
+    for (i = 1; same && i <= nu; i++) if (otok[i] != utok[i]) same = 0
+    if (!same) {
+      key = "excludepkgs"
+      if (norig >= 1 && match(orig[1], /^[ \t]*(excludepkgs|exclude)/)) {
+        key = substr(orig[1], RSTART, RLENGTH); sub(/^[ \t]*/, "", key)
+      }
+      line = ""
+      for (i = 1; i <= nu; i++) line = line (line == "" ? "" : " ") utok[i]
+      repl = (nu ? key "=" line : "")
+      print "changed" > (sdir "/restore-note")
+    }
+  }
+}
+{
+  line = $0
+  if (bstart && FNR >= bstart && FNR <= bend) {
+    if (FNR == bstart) {
+      if (mode == "apply") print block
+      else if (same) { if (norig >= 1) print orig[1] }
+      else if (repl != "") print repl
+    }
+    next
+  }
+  if (mode == "apply") {
+    if (role[FNR] == "k") next
+    if (role[FNR] ~ /^c/) {
+      if (!bstart && role[FNR] == "c1") print block; else print ph
+      next
+    }
+    print line
+    if (!bstart && !nc && FNR == mainline) print block
+    next
+  }
+  # restore: each placeholder gets its own original group back
+  if (line == ph) {
+    phn++
+    if (same && phn + 1 <= norig) print orig[phn + 1]
+    next
+  }
+  print line
+}
+END {
+  if (mode == "apply" && !bstart && !nc && !mainline) { print "[main]"; print block; print "1" > (sdir "/added-main") }
+}
+AWK
 }
 
+# Runs excl_awk on FILE with the chunk dir SDIR; prints the result.
+excl_run_awk() {
+  local mode=$1 file=$2 sdir=$3 n=0
+  while [[ -e $sdir/$((n + 1)) ]]; do n=$((n + 1)); done
+  awk -v mode="$mode" -v mb="$MARK_BEGIN" -v me="$MARK_END" -v ph="$EXCL_PLACEHOLDER" \
+      -v note="$EXCL_NOTE" -v ours="${EXCLUDES[*]}" -v userlist="$sdir/user-entries" \
+      -v sdir="$sdir" -v nchunks="$n" "$(excl_awk)" "$file" "$file"
+}
+
+# Checks a candidate dnf.conf with dnf itself, in an empty install root (no
+# root needed, nothing on the system read or changed): it must parse, and the
+# effective excludepkgs must hold every entry of ours and every user entry.
+excludes_validate() {
+  local file=$1 userlist=$2 root dump line e
+  if ! command -v dnf >/dev/null; then info "dnf not found; skipping the config check"; return 0; fi
+  root=$(mktemp -d)
+  dump=$(dnf --installroot="$root" --config="$file" --dump-main-config 2>&1)
+  rm -rf "$root"
+  line=$(grep -E '^excludepkgs = ' <<<"$dump" || true)
+  [[ -n $line ]] || die "dnf couldn't read the merged $DNF_CONF, so nothing was changed: ${dump:0:300}"
+  line=",${line#excludepkgs = },"
+  for e in "${EXCLUDES[@]}"; do
+    [[ $line == *",$e,"* ]] || die "dnf didn't pick up the package hold ($e), so nothing was changed"
+  done
+  if [[ -r $userlist ]]; then
+    while IFS= read -r e; do
+      [[ -z $e || $line == *",$e,"* ]] || die "dnf would lose your own exclude entry $e, so nothing was changed"
+    done < "$userlist"
+  fi
+}
+
+# Copies NEW over DST keeping DST's owner, mode and SELinux label.
+install_over() {
+  local new=$1 dst=$2 tmp="$2.$PROG.tmp"
+  cp "$new" "$tmp"
+  chown --reference="$dst" "$tmp" 2>/dev/null || true
+  chmod --reference="$dst" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$dst"
+  command -v restorecon >/dev/null && restorecon "$dst" >/dev/null 2>&1 || true
+}
+
+EXCL_STAGE="" EXCL_NEW=""
+
+# Works out the new dnf.conf (merged excludes) and checks it. Changes nothing.
+excludes_prepare() {
+  if [[ -n $EXCL_STAGE ]]; then rm -rf "$EXCL_STAGE"; fi
+  EXCL_STAGE="" EXCL_NEW=""
+  [[ -f $DNF_CONF ]] || die "$DNF_CONF is missing"
+  [[ -r $DNF_CONF && -w $DNF_CONF ]] || die "can't read or write $DNF_CONF"
+  local sdir src
+  sdir=$(excl_state)
+  EXCL_STAGE=$(mktemp -d)
+  if [[ -d $sdir ]]; then cp -a "$sdir/." "$EXCL_STAGE/"; fi
+  src="$EXCL_STAGE/.in"
+  cp "$DNF_CONF" "$src"
+  # Remember a missing final newline so restore can be byte-exact.
+  if [[ -s $src && -n $(tail -c1 "$src") ]]; then
+    printf '\n' >> "$src"
+    excludes_installed || : > "$EXCL_STAGE/noeol"
+  fi
+  EXCL_NEW="$EXCL_STAGE/.out"
+  excl_run_awk apply "$src" "$EXCL_STAGE" > "$EXCL_NEW" || die "couldn't merge the excludes in $DNF_CONF"
+  rm -f "$src"
+  excludes_validate "$EXCL_NEW" "$EXCL_STAGE/user-entries"
+}
+
+# Puts the prepared dnf.conf in place (registers undo steps in a transaction).
+excludes_commit() {
+  [[ -n $EXCL_NEW ]] || return 0
+  local sdir
+  sdir=$(excl_state)
+  if cmp -s "$EXCL_NEW" "$DNF_CONF"; then
+    rm -rf "$EXCL_STAGE"; EXCL_STAGE="" EXCL_NEW=""
+    return 0
+  fi
+  log "Holding kernel and NVIDIA packages back from normal updates"
+  if (( DRY_RUN )); then
+    info "[dry-run] would write the merged exclude line to $DNF_CONF:"
+    grep -E '^excludepkgs=' "$EXCL_NEW" | sed 's/^/      /'
+    rm -rf "$EXCL_STAGE"; EXCL_STAGE="" EXCL_NEW=""
+    return 0
+  fi
+  if [[ -s $EXCL_STAGE/user-entries ]]; then
+    info "Your own exclude entries are kept: $(paste -sd' ' "$EXCL_STAGE/user-entries")"
+  fi
+  mkdir -p "$STATE_DIR"
+  tx_save_file "$DNF_CONF" "put $DNF_CONF back as it was"
+  tx_save_dir "$sdir"
+  install_over "$EXCL_NEW" "$DNF_CONF"
+  rm -f "$EXCL_NEW"
+  rm -rf "$sdir"
+  cp -a "$EXCL_STAGE" "$sdir"
+  chmod 0755 "$sdir"
+  rm -rf "$EXCL_STAGE"; EXCL_STAGE="" EXCL_NEW=""
+}
+
+write_excludes() { excludes_prepare; excludes_commit; }
+
+# Takes our block out and puts the user's original exclude line(s) back,
+# byte for byte; if they edited their entries since, writes those instead.
 remove_excludes() {
   excludes_installed || return 0
   log "Releasing kernel and NVIDIA packages back to normal updates"
-  if (( DRY_RUN )); then info "[dry-run] would remove block from $DNF_CONF"; return; fi
-  sed -i "/^${MARK_BEGIN//\//\\/}\$/,/^${MARK_END//\//\\/}\$/d" "$DNF_CONF"
+  if (( DRY_RUN )); then info "[dry-run] would remove the block from $DNF_CONF"; return; fi
+  local sdir work out
+  sdir=$(excl_state)
+  work=$(mktemp -d)
+  if [[ -d $sdir ]]; then cp -a "$sdir/." "$work/"; fi
+  rm -f "$work/restore-note"
+  out="$work/.out"
+  excl_run_awk restore "$DNF_CONF" "$work" > "$out" || die "couldn't take the block out of $DNF_CONF"
+  if [[ -e $work/added-main && $(tail -n1 "$out") == "[main]" ]]; then
+    sed -i '$d' "$out"
+  fi
+  if [[ -e $work/noeol && -s $out ]]; then truncate -s -1 "$out"; fi
+  if [[ -e $work/restore-note ]]; then
+    warn "your own exclude entries changed since $PROG merged them; wrote your current ones back: $(grep -E '^[ \t]*(exclude|excludepkgs)[ \t]*=' "$out" | head -n1)"
+  fi
+  install_over "$out" "$DNF_CONF"
+  rm -rf "$work" "$sdir"
+}
+
+# ---------------------------------------------------------------------------
+# All-or-nothing changes: adopt/setup register an undo step for every change
+# they make; if the run then fails (die, any non-zero exit), cleanup() undoes
+# them newest-first and says what it put back.
+# ---------------------------------------------------------------------------
+TX_ACTIVE=0
+TX_UNDO=()
+TX_DIR=""
+
+tx_begin() { TX_ACTIVE=1; TX_UNDO=(); TX_DIR=$(mktemp -d); }
+
+# tx_push "what it does" cmd args...   (no-op outside a transaction or on a dry run)
+tx_push() {
+  (( TX_ACTIVE && ! DRY_RUN )) || return 0
+  local what=$1 cmd; shift
+  printf -v cmd '%q ' "$@"
+  TX_UNDO+=("$what"$'\t'"$cmd")
+}
+
+tx_save_file() {
+  (( TX_ACTIVE && ! DRY_RUN )) || return 0
+  local f=$1 what=$2 copy
+  copy="$TX_DIR/$(printf '%s' "$f" | tr '/' '_')"
+  cp -a "$f" "$copy"
+  tx_push "$what" install_over "$copy" "$f"
+}
+
+tx_save_dir() {
+  (( TX_ACTIVE && ! DRY_RUN )) || return 0
+  local d=$1 copy
+  copy="$TX_DIR/dir$(printf '%s' "$d" | tr '/' '_')"
+  if [[ -d $d ]]; then
+    cp -a "$d" "$copy"
+    tx_push "" tx_put_dir_back "$copy" "$d"
+  else
+    tx_push "" rm -rf "$d"
+  fi
+}
+tx_put_dir_back() { rm -rf "$2" && cp -a "$1" "$2"; }
+
+tx_commit() { TX_ACTIVE=0; TX_UNDO=(); [[ -n $TX_DIR ]] && rm -rf "$TX_DIR"; TX_DIR=""; }
+
+tx_rollback() {
+  TX_ACTIVE=0
+  (( ${#TX_UNDO[@]} )) || { [[ -n $TX_DIR ]] && rm -rf "$TX_DIR"; return 0; }
+  warn "that didn't finish, so the changes made so far are being undone"
+  local i what cmd
+  for (( i = ${#TX_UNDO[@]} - 1; i >= 0; i-- )); do
+    what=${TX_UNDO[i]%%$'\t'*} cmd=${TX_UNDO[i]#*$'\t'}
+    if eval "$cmd" >/dev/null 2>&1; then
+      [[ -z $what ]] || info "undone: $what"
+    else
+      warn "couldn't undo: ${what:-$cmd}"
+    fi
+  done
+  TX_UNDO=()
+  [[ -n $TX_DIR ]] && rm -rf "$TX_DIR"
+  TX_DIR=""
 }
 
 # dnf with our own excludes lifted for this one transaction.
@@ -943,22 +1257,44 @@ cmd_setup() {
 }
 
 # Take over from deandark's fortnite-on-linux, if present, so two tools
-# don't fight over the same packages.
+# don't fight over the same packages. Everything that can fail is checked
+# before anything changes; each change registers its undo step, so a failure
+# later in this run (or in the caller's transaction) puts it all back.
+old_tool_timer_present() {
+  systemctl list-unit-files "$OLD_TOOL_TIMER" 2>/dev/null | grep -q "$OLD_TOOL_TIMER"
+}
+
 cmd_adopt_quiet() {
-  local found=0
-  if systemctl list-unit-files "$OLD_TOOL_TIMER" >/dev/null 2>&1 \
-     && systemctl list-unit-files "$OLD_TOOL_TIMER" | grep -q "$OLD_TOOL_TIMER"; then
-    found=1
+  local timer=0 override=0 own=0
+  if old_tool_timer_present; then timer=1; fi
+  if [[ -e $OLD_TOOL_OVERRIDE ]]; then override=1; fi
+  (( timer || override )) || return 0
+
+  # Checks first: nothing has changed if any of these fail.
+  if (( override )); then
+    excludes_prepare
+    [[ -w $(dirname "$OLD_TOOL_OVERRIDE") ]] || die "can't move $OLD_TOOL_OVERRIDE aside"
+    mkdir -p "$STATE_DIR"
+    [[ -w $STATE_DIR ]] || die "can't write to $STATE_DIR"
+  fi
+
+  if (( ! TX_ACTIVE )); then tx_begin; own=1; fi
+  if (( timer )); then
     log "Found fortnite-on-linux; disabling its timer so only one tool manages the driver"
+    if systemctl is-enabled --quiet "$OLD_TOOL_TIMER" 2>/dev/null; then
+      tx_push "turned fortnite-on-linux's update timer back on" systemctl enable --now "$OLD_TOOL_TIMER"
+    fi
     run systemctl disable --now "$OLD_TOOL_TIMER" || true
   fi
-  if [[ -e $OLD_TOOL_OVERRIDE ]]; then
-    found=1
-    write_excludes
+  if (( override )); then
+    excludes_commit
     log "Moving its dnf override aside to $STATE_DIR/"
     run mv "$OLD_TOOL_OVERRIDE" "$STATE_DIR/80-fortnite-on-linux.repo.bak"
+    tx_push "put fortnite-on-linux's dnf override back" \
+      mv "$STATE_DIR/80-fortnite-on-linux.repo.bak" "$OLD_TOOL_OVERRIDE"
   fi
-  (( found == 0 )) || info "Its script is left in /usr/local/sbin; remove it yourself if you like."
+  if (( own )); then tx_commit; fi
+  info "Its script is left in /usr/local/sbin; remove it yourself if you like."
   return 0
 }
 
@@ -986,9 +1322,16 @@ cmd_adopt() {
     || die "the running NVIDIA module is not signed by Universal Blue (${signer:-not loaded}). Reboot into kernel $INST_KERNEL first."
   collect_mok_facts
   [[ $UB_ENROLLED == 1 ]] || die "the Universal Blue key is not enrolled. Run setup first."
+  # Every check that can fail happens before the first change: the merged
+  # dnf.conf is worked out and verified with dnf here.
+  excludes_prepare
+  [[ -w $STATE_DIR ]] || die "can't write to $STATE_DIR"
 
+  # From here on every change is undone if a later step fails.
+  tx_begin
   cmd_adopt_quiet
-  write_excludes
+  if [[ -z $EXCL_NEW ]]; then excludes_prepare; fi
+  excludes_commit
 
   load_state
   KVER=$INST_KERNEL DRIVER_VER=$INST_DRIVER IMG_DIGEST=""
@@ -997,21 +1340,35 @@ cmd_adopt() {
   if (( DRY_RUN )); then
     info "[dry-run] would record kernel $KVER with NVIDIA $DRIVER_VER as managed"
   else
+    if [[ -e $STATE_DIR/state ]]; then
+      tx_save_file "$STATE_DIR/state" "put the previous $PROG state back"
+    else
+      tx_push "" rm -f "$STATE_DIR/state"
+    fi
     save_state
   fi
   log "Managing kernel $KVER with NVIDIA $DRIVER_VER"
 
+  local was
+  was=$(unit_state "$CHECK_TIMER")
   if (( NO_TIMER )); then
     if timer_unit_exists; then
+      if [[ $was == enabled ]]; then
+        tx_push "turned the daily update check back on" systemctl enable --now "$CHECK_TIMER"
+      fi
       run systemctl disable --now "$CHECK_TIMER"
       log "Daily update check turned off"
     fi
   elif timer_unit_exists; then
+    if [[ $was != enabled ]]; then
+      tx_push "turned the daily update check back off" systemctl disable --now "$CHECK_TIMER"
+    fi
     run systemctl enable --now "$CHECK_TIMER"
     log "Daily update check turned on"
   else
     warn "$CHECK_TIMER is not installed (run 'make install'), so the daily update check is off"
   fi
+  tx_commit
 }
 
 fortnite_on_linux_present() {
@@ -1505,15 +1862,77 @@ cmd_status() {
   return 0
 }
 
-# Confirms Discover/PackageKit honours the hold, the open question with
-# the dnf5-only repos.override.d approach.
+# Package name from "name-version-release.arch" (PackageKit) or
+# "name.arch" (dnf check-upgrade's first column).
+pkg_name_nvra() { local n=${1%-*}; printf '%s\n' "${n%-*}"; }
+pkg_name_na() { printf '%s\n' "${1%.*}"; }
+
+# Prints the entries of $2 (comma list) that match package name $1.
+excluded_by() {
+  local name=$1 e IFS=,
+  for e in $2; do
+    # shellcheck disable=SC2053  # glob match on purpose: excludes are globs
+    [[ -n $e && $name == $e ]] && printf '%s\n' "$e"
+  done
+  return 0
+}
+
+# Confirms dnf AND PackageKit/Discover see the merged exclude list: dnf's
+# effective excludepkgs holds every package of ours and every entry of the
+# user's own, and neither dnf nor PackageKit offers an update for anything
+# on that list.
 cmd_doctor() {
-  log "dnf view of kernel updates (should be empty while held):"
-  dnf -q check-upgrade 'kernel*' 2>/dev/null | grep -E '^kernel' || info "none offered"
-  if command -v pkcon >/dev/null; then
-    log "PackageKit/Discover view (should also be empty):"
-    pkcon -p get-updates 2>/dev/null | grep -Ei '\bkernel(-core|-modules)?-[0-9]' || info "none offered"
+  local rc=0 dump line list e name hit offered
+  log "dnf's exclude list (from $DNF_CONF)"
+  dump=$(dnf --dump-main-config 2>&1) || true
+  line=$(grep -E '^excludepkgs = ' <<<"$dump" || true)
+  if [[ -z $line ]]; then
+    warn "couldn't read dnf's settings: ${dump%%$'\n'*} (try: sudo $PROG doctor)"
+    return 1
   fi
+  list=${line#excludepkgs = }
+  info "${list:-(empty)}"
+  if excludes_installed; then
+    for e in "${EXCLUDES[@]}"; do
+      [[ ",$list," == *",$e,"* ]] || { warn "dnf doesn't see the hold for $e"; rc=1; }
+    done
+    (( rc )) || info "the kernel and NVIDIA packages are held"
+  else
+    warn "the kernel and NVIDIA packages are not held (no $PROG block in $DNF_CONF)"
+    rc=1
+  fi
+  local ue
+  ue="$(excl_state)/user-entries"
+  if [[ -s $ue ]]; then
+    while IFS= read -r e; do
+      [[ -z $e || ",$list," == *",$e,"* ]] || { warn "your own exclude entry $e is no longer applied"; rc=1; }
+    done < "$ue"
+    info "your own entries are applied too: $(paste -sd' ' "$ue")"
+  fi
+
+  log "dnf: updates offered for excluded packages (should be none)"
+  offered=0
+  while read -r name _; do
+    [[ $name == *.* ]] || continue
+    name=$(pkg_name_na "$name")
+    hit=$(excluded_by "$name" "$list" | head -n1)
+    if [[ -n $hit ]]; then warn "dnf offers $name (excluded by $hit)"; offered=1; rc=1; fi
+  done < <(dnf -q check-upgrade 2>/dev/null || true)
+  (( offered )) || info "none offered"
+
+  if command -v pkcon >/dev/null; then
+    log "PackageKit/Discover: updates offered for excluded packages (should be none)"
+    info "backend: $(pkcon backend-details 2>/dev/null | sed -n 's/^Name:[[:space:]]*//p' | head -n1)"
+    offered=0
+    while read -r _ id _; do
+      [[ $id == *-*-*.* ]] || continue
+      name=$(pkg_name_nvra "$id")
+      hit=$(excluded_by "$name" "$list" | head -n1)
+      if [[ -n $hit ]]; then warn "PackageKit offers $name (excluded by $hit)"; offered=1; rc=1; fi
+    done < <(pkcon -p get-updates 2>/dev/null | sed -n '/^Results:/,$p' || true)
+    (( offered )) || info "none offered"
+  fi
+  return "$rc"
 }
 
 cmd_timer() {
@@ -1546,7 +1965,7 @@ Commands:
   mok-cleanup      Queue removal of enrolled MOKs that EAC rejects (e.g. the akmods key)
   restore          Go back to RPM Fusion's akmods driver
   timer on|off     Daily update check (check-update only; never installs)
-  doctor           Check that dnf AND Discover respect the kernel/driver hold
+  doctor           Check that dnf AND Discover see the hold (and your own excludes)
   version
 
 Options:

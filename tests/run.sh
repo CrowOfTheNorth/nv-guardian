@@ -418,6 +418,147 @@ sn - status --no-timer
 expect "--no-timer is only for adopt" test "$RC" = 2
 
 # ---------------------------------------------------------------------------
+echo "# dnf.conf: merge the user's own excludes, restore them byte for byte"
+cat > "$T/excl.sh" <<'EOF'
+source "$SN_T/common.sh"
+# Run one internal function instead of a command: sn excl.sh write_excludes
+main() { "$@"; }
+EOF
+excl_case() {  # excl_case NAME CONTENT (backslash escapes like \n expanded; nothing added)
+  rm -rf "${T:?}/state"
+  printf '%b' "$2" > "$T/dnf.conf"
+  cp "$T/dnf.conf" "$T/dnf.orig"
+}
+merged_line() { grep -E '^excludepkgs=' "$T/dnf.conf" | sed 's/^excludepkgs=//'; }
+dnf_effective() {  # what dnf itself makes of $T/dnf.conf (empty install root, no root needed)
+  local root; root=$(mktemp -d "$T/root.XXXX")
+  dnf --installroot="$root" --config="$T/dnf.conf" --dump-main-config 2>/dev/null | sed -n 's/^excludepkgs = //p'
+}
+have_dnf=0; command -v dnf >/dev/null && have_dnf=1
+
+# 1. No exclude line at all.
+excl_case none '[main]\ngpgcheck=True\n'
+sn "$T/excl.sh" write_excludes
+expect "no exclude line: block added" test "$RC" = 0 -a "$(merged_line | cut -c1-7)" = "kernel "
+sn "$T/excl.sh" remove_excludes
+expect "no exclude line: restore is byte-exact" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+expect "no exclude line: restore leaves no exclude line" bash -c '! grep -Eq "exclude" "$1"' _ "$T/dnf.conf"
+expect "no exclude line: state cleaned up" test ! -e "$T/state/dnf-excludes"
+
+# 2. exclude=cockpit* (CrowOfTheNorth's case).
+excl_case cockpit '# see `man dnf.conf`\n\n[main]\nexclude=cockpit*\n'
+sn "$T/excl.sh" write_excludes
+expect "exclude=cockpit*: merge succeeds" test "$RC" = 0
+expect "exclude=cockpit*: user entry first, then ours" bash -c '[[ $(grep -E "^excludepkgs=" "$1") == "excludepkgs=cockpit* kernel kernel-core "* ]]' _ "$T/dnf.conf"
+expect "exclude=cockpit*: no second exclude line" test "$(grep -Ec '^[[:space:]]*(exclude|excludepkgs)[[:space:]]*=' "$T/dnf.conf")" = 1
+expect "exclude=cockpit*: original line saved verbatim" test "$(cat "$T/state/dnf-excludes/1")" = 'exclude=cockpit*'
+if (( have_dnf )); then
+  expect "exclude=cockpit*: dnf applies cockpit* and the hold" bash -c '[[ ,$1, == *,cockpit\*,* && ,$1, == *,kmod-nvidia\*,* ]]' _ "$(dnf_effective)"
+fi
+cp "$T/dnf.conf" "$T/dnf.once"
+sn "$T/excl.sh" write_excludes
+expect "rerun is idempotent (file unchanged)" cmp -s "$T/dnf.conf" "$T/dnf.once"
+expect "rerun adds no duplicate entries" test "$(merged_line | tr ' ' '\n' | grep -cx 'kernel-core')" = 1
+sn "$T/excl.sh" remove_excludes
+expect "exclude=cockpit*: restore is byte-exact" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+
+# 3. excludepkgs= with commas and spaces.
+excl_case commas '[main]\ngpgcheck=True\nexcludepkgs=foo,bar* , baz\ninstallonly_limit=3\n'
+sn "$T/excl.sh" write_excludes
+expect "commas: user entries kept in order" bash -c '[[ $(grep -E "^excludepkgs=" "$1") == "excludepkgs=foo bar* baz kernel "* ]]' _ "$T/dnf.conf"
+expect "commas: block sits where the user's line was" test "$(sed -n 3p "$T/dnf.conf" | cut -c1-5)" = "# >>>"
+sn "$T/excl.sh" remove_excludes
+expect "commas: restore is byte-exact" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+
+# 4. Several lines, one with a continuation, plus an exclude in another section.
+excl_case multi '[main]\nexclude=a\ngpgcheck=1\nexcludepkgs=b c\n  d\nbest=False\n\n[updates-testing]\nexclude=notmain\n'
+sn "$T/excl.sh" write_excludes
+expect "several lines: all user entries merged, in order" bash -c '[[ $(grep -E "^excludepkgs=" "$1") == "excludepkgs=a b c d kernel "* ]]' _ "$T/dnf.conf"
+expect "several lines: later line replaced by a placeholder" grep -q 'an exclude line from here was merged' "$T/dnf.conf"
+expect "several lines: other sections untouched" grep -qx 'exclude=notmain' "$T/dnf.conf"
+expect "several lines: continuation saved with its line" test "$(cat "$T/state/dnf-excludes/2")" = $'excludepkgs=b c\n  d'
+if (( have_dnf )); then
+  expect "several lines: dnf sees a,b,c,d and the hold" bash -c '[[ ,$1, == *,a,b,c,d,kernel,* ]]' _ "$(dnf_effective)"
+fi
+sn "$T/excl.sh" remove_excludes
+expect "several lines: restore is byte-exact" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+
+# 5. An existing managed block from an earlier version (no saved state).
+excl_case oldblock '[main]\n# >>> signed-nvidia managed block (do not edit) >>>\nexcludepkgs=kernel kernel-core\n# <<< signed-nvidia managed block <<<\ngpgcheck=True\n'
+sn "$T/excl.sh" write_excludes
+expect "old block: rewritten in place, full list" bash -c '[[ $(grep -E "^excludepkgs=" "$1") == "excludepkgs=kernel kernel-core kernel-modules "* ]]' _ "$T/dnf.conf"
+expect "old block: still one block" test "$(grep -c 'managed block (do not edit)' "$T/dnf.conf")" = 1
+sn "$T/excl.sh" remove_excludes
+expect "old block: restore leaves no exclude line" test "$(cat "$T/dnf.conf")" = $'[main]\ngpgcheck=True'
+
+# 6. The user edits their entries on our line later: kept on rewrite.
+excl_case edited '[main]\nexclude=cockpit*\n'
+sn "$T/excl.sh" write_excludes
+sed -i 's/^excludepkgs=cockpit\* /excludepkgs=cockpit* myapp* /' "$T/dnf.conf"
+sn "$T/excl.sh" write_excludes
+expect "user edit: kept on rewrite" bash -c '[[ $(grep -E "^excludepkgs=" "$1") == "excludepkgs=cockpit* myapp* kernel "* ]]' _ "$T/dnf.conf"
+sn "$T/excl.sh" remove_excludes
+expect "user edit: restore writes the current entries with the original key" test "$(cat "$T/dnf.conf")" = $'[main]\nexclude=cockpit* myapp*'
+expect "user edit: restore says so" grep -q 'changed since' <<<"$ERR"
+
+# 7. A user entry that is also one of ours stays the user's after restore.
+excl_case overlap '[main]\nexclude=kernel-devel cockpit*\n'
+sn "$T/excl.sh" write_excludes
+expect "overlap: written once" test "$(merged_line | tr ' ' '\n' | grep -cx 'kernel-devel')" = 1
+sn "$T/excl.sh" remove_excludes
+expect "overlap: restore is byte-exact" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+
+# 8. No final newline; and no [main] section at all.
+excl_case noeol '[main]\nexclude=cockpit*'
+sn "$T/excl.sh" write_excludes; sn "$T/excl.sh" remove_excludes
+expect "no final newline: restore is byte-exact" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+excl_case nomain '# only a comment\n'
+sn "$T/excl.sh" write_excludes
+expect "no [main]: section added with the block" grep -qx '\[main\]' "$T/dnf.conf"
+sn "$T/excl.sh" remove_excludes
+expect "no [main]: restore is byte-exact" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+
+# 9. dry run changes nothing.
+printf 'source "$SN_T/excl.sh"\nDRY_RUN=1\n' > "$T/excl-dry.sh"
+excl_case dry '[main]\nexclude=cockpit*\n'
+sn "$T/excl-dry.sh" write_excludes
+expect "dry run: dnf.conf unchanged" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+
+# ---------------------------------------------------------------------------
+echo "# adopt is all-or-nothing"
+# fortnite-on-linux present (timer enabled, override file), user exclude line,
+# and a step after the timer was disabled fails: everything goes back.
+adopt_reset enabled; echo "[x]" > "$T/override.repo"; touch "$T/old_timer"
+printf '[main]\nexclude=cockpit*\n' > "$T/dnf.conf"; cp "$T/dnf.conf" "$T/dnf.orig"
+printf 'source "$SN_T/adopt.sh"\nsave_state() { echo "simulated failure" >&2; return 1; }\n' > "$T/adopt-fail.sh"
+sn "$T/adopt-fail.sh" adopt
+expect "rollback: adopt fails" test "$RC" = 1
+expect "rollback: fortnite timer was disabled first" grep -q 'disable --now fortnite-on-linux-update.timer' <<<"$(calls)"
+expect "rollback: fortnite timer re-enabled" bash -c 'grep -A99 "disable --now fortnite" <<<"$1" | grep -q "enable --now fortnite-on-linux-update.timer"' _ "$(calls)"
+expect "rollback: dnf.conf back byte for byte" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+expect "rollback: override file back in place" test -e "$T/override.repo" -a ! -e "$T/state/80-fortnite-on-linux.repo.bak"
+expect "rollback: no merge state left" test ! -e "$T/state/dnf-excludes"
+expect "rollback: says what it undid" grep -q 'undone: turned fortnite-on-linux' <<<"$OUT"
+
+# A check that fails before any change: nothing is touched at all.
+adopt_reset enabled; echo "[x]" > "$T/override.repo"; touch "$T/old_timer"
+printf '[main]\nexclude=cockpit*\n' > "$T/dnf.conf"; cp "$T/dnf.conf" "$T/dnf.orig"
+printf 'source "$SN_T/adopt.sh"\nexcludes_validate() { die "simulated: dnf rejects it"; }\n' > "$T/adopt-bad.sh"
+sn "$T/adopt-bad.sh" adopt
+expect "check fails first: adopt fails" test "$RC" = 1
+expect "check fails first: fortnite timer never touched" bash -c '! grep -q "disable --now fortnite" <<<"$1"' _ "$(calls)"
+expect "check fails first: dnf.conf unchanged" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+
+# CrowOfTheNorth's machine: exclude=cockpit*, fortnite-on-linux override, other override files left alone.
+adopt_reset enabled; echo "[x]" > "$T/override.repo"; touch "$T/old_timer"
+printf '[main]\nexclude=cockpit*\n' > "$T/dnf.conf"; cp "$T/dnf.conf" "$T/dnf.orig"
+mkdir -p "$T/overrides"; echo "[y]" > "$T/overrides/99-config_manager.repo"
+sn "$T/adopt.sh" adopt
+expect "adopt with exclude=cockpit*: exit 0" test "$RC" = 0
+expect "adopt with exclude=cockpit*: merged" bash -c '[[ $(grep -E "^excludepkgs=" "$1") == "excludepkgs=cockpit* kernel "* ]]' _ "$T/dnf.conf"
+expect "adopt: other override files untouched" test "$(cat "$T/overrides/99-config_manager.repo")" = "[y]"
+
+# ---------------------------------------------------------------------------
 echo "# read-only commands on this machine (no stubs)"
 sn - status --json
 expect "status --json is valid JSON" json_ok
