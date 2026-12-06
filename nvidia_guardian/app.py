@@ -62,7 +62,8 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     from nvidia_guardian.backend import make_backend
     from nvidia_guardian.controller import AppController
     from nvidia_guardian.ui.notifications import NotificationManager
-    from nvidia_guardian.ui.resources import asset_path, tray_icon
+    from nvidia_guardian.icons import best_icon_file
+    from nvidia_guardian.ui.resources import app_icon, clear_cache
     from nvidia_guardian.ui.status_window import StatusWindow
     from nvidia_guardian.ui.tray import TrayIcon
     from nvidia_guardian.ui.update_window import UpdateWindow
@@ -78,12 +79,12 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     app = QApplication(qt_argv)
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName(APP_ID)
-    app.setWindowIcon(tray_icon())
+    app.setWindowIcon(app_icon())
 
     status_window = StatusWindow(label=label)
     update_window = UpdateWindow(label=label)
     tray = TrayIcon(label=label)
-    notifications = NotificationManager(icon_name=asset_path("tray-icon.png"))
+    notifications = NotificationManager(icon_name=best_icon_file(128))
     controller = AppController(backend, tray, notifications, update_window, status_window)
 
     def show_main() -> None:
@@ -117,4 +118,6 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
         log.warning("no system tray available; showing the main window instead")
         show_main()
 
-    return app.exec()
+    code = app.exec()
+    clear_cache()
+    return code

@@ -20,9 +20,10 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 
 What works now:
 
-- **Tray icon** that shows the real state: up to date (plain icon), update
-  available (yellow ↑), reboot required (purple ↻), needs attention (red !),
-  working (blue …). The tooltip says why.
+- **Tray icon** (CrowOfTheNorth's shield icon, all sizes in one QIcon) that shows the real
+  state with a small dot in the bottom-right corner: none = up to date, amber =
+  update available, purple = reboot required, red = needs attention, blue =
+  working. The tooltip says why.
 - **Tray menu:** Check for updates now · Install driver update… (when there is
   one) · Open NVIDIA Guardian · Setup / EAC readiness · Settings · Quit.
 - **Update popup** when `/var/lib/signed-nvidia/available.json` reports a new
@@ -162,7 +163,7 @@ so no window appears.
 | `nvidia_guardian/ui/processes.py` | `QProcess` runners (helper actions, status/check) | new |
 | `nvidia_guardian/ui/status_window.py` | Main window | replaces the `VisualTestWindow` debug panel |
 | `nvidia_guardian/ui/dialogs.py` | Settings and readiness dialogs | new |
-| `nvidia_guardian/assets/tray-icon.png` | Tray icon | `assets/tray-icon.png` |
+| `nvidia_guardian/icons.py`, `assets/nv-guardian-blue-<size>.png` | CrowOfTheNorth's icon in 16–512 px, used for tray, windows, notifications and the autostart entry. `nv-guardian-blue-source.png` is the 1254 px master: kept in the repo, never loaded, not packaged | new (the archive's NVIDIA-logo `tray-icon.png` was removed) |
 | `helper/` | Root helper + polkit policy (`make install-helper`) | rewrite of the skeleton policy |
 | `tests/` | pytest suite | new |
 

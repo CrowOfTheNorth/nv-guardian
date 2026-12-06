@@ -176,10 +176,14 @@ def autostart_enabled(path: Path | None = None) -> bool:
 
 
 def set_autostart(enabled: bool, path: Path | None = None, exec_line: str | None = None,
-                  icon: str = APP_ID) -> None:
+                  icon: str | None = None) -> None:
     path = path or autostart_path()
     if not enabled:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
+    if icon is None:
+        # Until the RPM installs theme icons (Phase 4), point at the packaged file.
+        from nvidia_guardian.icons import best_icon_file
+        icon = best_icon_file(256)
     path.write_text(autostart_desktop_entry(exec_line or launch_command(), icon), encoding="utf-8")

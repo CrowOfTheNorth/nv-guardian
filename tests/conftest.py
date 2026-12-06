@@ -24,6 +24,9 @@ def qapp():
     # Tear Qt objects down while the QApplication still exists, in a known
     # order. Leaving it to interpreter shutdown can abort with heap corruption
     # (PySide destroys wrappers and the app in arbitrary order).
+    from nvidia_guardian.ui.resources import clear_cache
+
+    clear_cache()
     app.closeAllWindows()
     for _ in range(3):
         gc.collect()

@@ -1,76 +1,81 @@
-"""Packaged assets and the per-state tray icons.
+"""App icon and the per-state tray icons.
 
-The state icons are the normal tray icon plus a badge drawn at runtime, so
-they always match the base icon. Colours follow the design doc's status
-badges: yellow = update available, purple = reboot required, red = needs
-attention, blue = working. "Up to date" is the plain icon.
+One ``QIcon`` holds every shipped size of CrowOfTheNorth's icon, so Qt (and Plasma's
+tray) picks the sharpest one. State badges are a small coloured dot in the
+bottom-right corner, drawn on each size; "up to date" is the plain icon.
+Colours follow the design doc: amber = update available, purple = reboot
+needed, red = problem, blue = working.
 """
 
 from __future__ import annotations
 
-from importlib.resources import as_file, files
+from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
-
+from nvidia_guardian.icons import ICON_SIZES, asset_path, icon_file  # noqa: F401 (re-export)
 from nvidia_guardian.snapshot import TRAY_BUSY, TRAY_OK, TRAY_REBOOT, TRAY_UPDATE, TRAY_WARNING
 
-ICON_SIZE = 64
-
-# state -> (badge colour, glyph)
-BADGES: dict[str, tuple[str, str]] = {
-    TRAY_UPDATE: ("#f2b600", "↑"),
-    TRAY_REBOOT: ("#8e44ad", "↻"),
-    TRAY_WARNING: ("#d62d20", "!"),
-    TRAY_BUSY: ("#1e88e5", "…"),
+BADGE_COLOURS: dict[str, str] = {
+    TRAY_UPDATE: "#f5a623",
+    TRAY_REBOOT: "#9b59b6",
+    TRAY_WARNING: "#e53935",
+    TRAY_BUSY: "#1e88e5",
 }
+# Dot diameter as a share of the icon, with a floor so it stays visible at 16 px.
+BADGE_SHARE = 0.36
+BADGE_MIN_PX = 7
 
-_cache: dict[str, QIcon] = {}
+_app_icon: QIcon | None = None
+_state_icons: dict[str, QIcon] = {}
 
 
-def asset_path(name: str) -> str:
-    with as_file(files("nvidia_guardian") / "assets" / name) as path:
-        return str(path)
+def app_icon() -> QIcon:
+    """Every size in one QIcon: tray, windows, dialogs."""
+    global _app_icon
+    if _app_icon is None:
+        icon = QIcon()
+        for size in ICON_SIZES:
+            icon.addFile(icon_file(size), QSize(size, size))
+        _app_icon = icon
+    return _app_icon
 
 
 def tray_icon() -> QIcon:
-    return QIcon(asset_path("tray-icon.png"))
+    return app_icon()
 
 
-def _base_pixmap() -> QPixmap:
-    src = QPixmap(asset_path("tray-icon.png"))
-    canvas = QPixmap(ICON_SIZE, ICON_SIZE)
-    canvas.fill(Qt.GlobalColor.transparent)
-    if not src.isNull():
-        scaled = src.scaled(ICON_SIZE, ICON_SIZE, Qt.AspectRatioMode.KeepAspectRatio,
-                            Qt.TransformationMode.SmoothTransformation)
-        p = QPainter(canvas)
-        p.drawPixmap((ICON_SIZE - scaled.width()) // 2, (ICON_SIZE - scaled.height()) // 2, scaled)
-        p.end()
-    return canvas
+def badge_rect(size: int) -> QRectF:
+    d = max(BADGE_MIN_PX, round(size * BADGE_SHARE))
+    return QRectF(size - d, size - d, d, d)
+
+
+def badged_pixmap(size: int, colour: str) -> QPixmap:
+    pixmap = QPixmap(icon_file(size))
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    rect = badge_rect(size)
+    ring = max(1.0, size / 32)  # white ring so the dot reads on dark and light panels
+    p.setPen(QPen(QColor("white"), ring))
+    p.setBrush(QColor(colour))
+    p.drawEllipse(rect.adjusted(ring / 2, ring / 2, -ring / 2, -ring / 2))
+    p.end()
+    return pixmap
 
 
 def state_icon(state: str) -> QIcon:
-    if state == TRAY_OK or state not in BADGES:
-        return tray_icon()
-    if state in _cache:
-        return _cache[state]
-    pixmap = _base_pixmap()
-    colour, glyph = BADGES[state]
-    d = ICON_SIZE * 0.55
-    rect = QRectF(ICON_SIZE - d - 1, ICON_SIZE - d - 1, d, d)
-    p = QPainter(pixmap)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(QPen(QColor("white"), 3))
-    p.setBrush(QColor(colour))
-    p.drawEllipse(rect)
-    font = QFont()
-    font.setBold(True)
-    font.setPixelSize(int(d * 0.7))
-    p.setFont(font)
-    p.setPen(QColor("black" if state == TRAY_UPDATE else "white"))
-    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, glyph)
-    p.end()
-    icon = QIcon(pixmap)
-    _cache[state] = icon
+    if state == TRAY_OK or state not in BADGE_COLOURS:
+        return app_icon()
+    icon = _state_icons.get(state)
+    if icon is None:
+        icon = QIcon()
+        for size in ICON_SIZES:
+            icon.addPixmap(badged_pixmap(size, BADGE_COLOURS[state]))
+        _state_icons[state] = icon
     return icon
+
+
+def clear_cache() -> None:
+    """Drop cached icons (call before the QApplication goes away)."""
+    global _app_icon
+    _app_icon = None
+    _state_icons.clear()
