@@ -107,7 +107,8 @@ driver is installed and the image has a different driver or kernel. On a network
 it records `error` and keeps the last good values. It never makes up a version.
 `held_days` counts days since an update first became available without being installed.
 
-`update --progress` adds lines like `@@PROGRESS 4 8 Installing the kernel and driver packages`.
+`update --progress` adds lines like `@@PROGRESS 4 8 Installing the new kernel and driver`.
+The message is shown to end users as is, so it uses plain words (no package or tool names).
 
 `setup --password-stdin` and `mok-cleanup --password-stdin --yes` read the one-time
 MOK password (8–256 characters) from stdin, hash it with `mokutil --generate-hash` (also

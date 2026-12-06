@@ -80,10 +80,10 @@ sn "$T/eval.sh" mok_trusted "$AKMODS_SUBJ"; expect "akmods key named 'fedora' is
 sn "$T/eval.sh" mok_trusted "CN=ublue-pc_123 Signing key"; expect "hostname containing 'ublue' is NOT trusted" test "$RC" = 1
 
 cat > "$T/progress.sh" <<'EOF'
-main() { PROGRESS=1; progress 4 8 "Installing the kernel and driver packages"; }
+main() { PROGRESS=1; progress 4 8 "Installing the new kernel and driver"; }
 EOF
 sn "$T/progress.sh"
-expect "progress line format" test "$OUT" = "@@PROGRESS 4 8 Installing the kernel and driver packages"
+expect "progress line format" test "$OUT" = "@@PROGRESS 4 8 Installing the new kernel and driver"
 
 # ---------------------------------------------------------------------------
 echo "# check-update"

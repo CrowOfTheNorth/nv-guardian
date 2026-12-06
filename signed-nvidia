@@ -748,15 +748,15 @@ cmd_update() {
   preflight
   take_lock
   mkdir -p "$STATE_DIR"
-  progress 1 "$UPDATE_STEPS" "Checking the Universal Blue key"
+  progress 1 "$UPDATE_STEPS" "Checking the Universal Blue security key"
   [[ -r $KEY_PATH ]] || fetch_key
   key_enrolled || die "the Universal Blue key is not enrolled yet. Run: sudo $PROG setup"
 
   WORKDIR=$(mktemp -d /var/tmp/${PROG}.XXXXXXXX)
   load_state
-  progress 2 "$UPDATE_STEPS" "Downloading the driver image"
+  progress 2 "$UPDATE_STEPS" "Downloading the new driver"
   fetch_image
-  progress 3 "$UPDATE_STEPS" "Checking the driver image"
+  progress 3 "$UPDATE_STEPS" "Checking the download"
   inspect_kmod
 
   if [[ $IMG_DIGEST == "$IMG_DIGEST_OLD" ]] && rpm -q "kernel-core-${KVER%.x86_64}" >/dev/null 2>&1 \
@@ -822,7 +822,7 @@ cmd_update() {
 
   # Install first (with --allowerasing so conflicting RPM Fusion packages
   # are swapped in the same transaction). If this fails, nothing changed.
-  progress 4 "$UPDATE_STEPS" "Installing the kernel and driver packages"
+  progress 4 "$UPDATE_STEPS" "Installing the new kernel and driver"
   log "Installing"
   dnf_noexcl install -y --allowerasing \
     --repofrompath="signed-nvidia-negativo17,$neg_repo" \
@@ -832,7 +832,7 @@ cmd_update() {
     "${pkgs[@]}" "$KMOD_RPM" "${nvrpms[@]}"
 
   # Anything left from RPM Fusion that didn't conflict (akmod-nvidia itself).
-  progress 5 "$UPDATE_STEPS" "Removing old driver packages"
+  progress 5 "$UPDATE_STEPS" "Removing the old driver"
   local leftover
   mapfile -t leftover < <(rpm -qa --qf '%{NAME}\n' 'akmod-nvidia*' 2>/dev/null | sort -u)
   if (( ${#leftover[@]} )); then
@@ -847,18 +847,18 @@ cmd_update() {
     dnf_noexcl remove -y --noautoremove "${stale[@]}"
   fi
 
-  progress 6 "$UPDATE_STEPS" "Rebuilding the initramfs"
+  progress 6 "$UPDATE_STEPS" "Preparing the system to start with the new driver"
   log "Rebuilding initramfs for $KVER"
   depmod -a "$KVER"
   dracut --force --kver "$KVER"
 
-  progress 7 "$UPDATE_STEPS" "Checking the installed module signature"
+  progress 7 "$UPDATE_STEPS" "Checking that the new driver is signed"
   local ko
   ko=$(find "/lib/modules/$KVER" -name 'nvidia.ko*' -print -quit)
   [[ -n $ko ]] || die "nvidia.ko missing for $KVER after install"
   [[ $(modinfo -F signer "$ko" 2>/dev/null) == *"$UBLUE_SIGNER_MATCH"* ]] || die "installed nvidia.ko is not Universal Blue-signed"
 
-  progress 8 "$UPDATE_STEPS" "Setting the default boot kernel"
+  progress 8 "$UPDATE_STEPS" "Setting the new kernel as the default"
   carry_kernel_args "$KVER"
   grubby --set-default "/boot/vmlinuz-$KVER" >/dev/null
   GRUB_RESTORE=""
