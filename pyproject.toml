@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nvidia-guardian"
+dynamic = ["version"]
+description = "KDE tray app for the Universal Blue signed NVIDIA driver on Fedora"
+readme = "README.md"
+requires-python = ">=3.12"
+# PySide6 is deliberately not listed: use Fedora's python3-pyside6 package
+# (see README), so pip never pulls a wheel that breaks on Fedora upgrades.
+dependencies = []
+
+[project.gui-scripts]
+nvidia-guardian = "nvidia_guardian.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "nvidia_guardian.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["nvidia_guardian*"]
+
+[tool.setuptools.package-data]
+nvidia_guardian = ["assets/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
