@@ -190,6 +190,7 @@ remote_digest() { cat "\$SN_T/remote_digest"; }
 resolve_image() { echo x >> "\$SN_T/resolve_calls"; cat "\$SN_T/image"; }
 installed_kmod_info() { INST_DRIVER=620.85.02 INST_KERNEL=7.3.6-300.fc45.x86_64 INST_SIGNER="ublue kernel"; }
 newest_installed_kernel() { echo 7.3.6-300.fc45.x86_64; }
+find_kernel() { KERNEL_AVAILABLE=1 KERNEL_SOURCE=koji; }
 EOF
 set_remote() { printf '%s\n' "$1" > "$T/remote_digest"; }
 set_image()  { printf '%s %s\n' "$1" "$2" > "$T/image"; }
@@ -232,7 +233,7 @@ expect "offline: file valid JSON" jq -e '.error != null' "$AV"
 
 cat > "$T/cu-pullfail.sh" <<'EOF'
 source "$SN_T/cu.sh"
-resolve_image() { echo "error: podman pull failed" >&2; return 1; }
+resolve_image() { echo "error: couldn't download the image" >&2; return 1; }
 EOF
 rm -f "$T/state/available.state"
 set_remote "$DIG_A"
@@ -253,12 +254,29 @@ expect "akmods driver installed: note explains" grep -q 'run setup' <<<"$(jqv .n
 
 cat > "$T/cu-older.sh" <<'EOF'
 source "$SN_T/cu.sh"
-newest_installed_kernel() { echo 7.5.0-100.fc45.x86_64; }
+installed_kmod_info() { INST_DRIVER=630.00 INST_KERNEL=7.5.0-100.fc45.x86_64 INST_SIGNER="ublue kernel"; }
 EOF
 rm -f "$T/state/available.state"
 sn "$T/cu-older.sh" check-update --json
 expect "image kernel older than installed: no update" test "$(jqv .update_available)" = false
-expect "image kernel older: note explains" grep -q 'older than installed' <<<"$(jqv .note)"
+expect "image kernel older: note explains" grep -q 'older than the installed driver' <<<"$(jqv .note)"
+
+cat > "$T/cu-newer-fedora.sh" <<'EOF'
+source "$SN_T/cu.sh"
+newest_installed_kernel() { echo 7.5.0-100.fc45.x86_64; }
+EOF
+rm -f "$T/state/available.state"
+sn "$T/cu-newer-fedora.sh" check-update --json
+expect "unused newer Fedora kernel doesn't hide an update" test "$(jqv .update_available)" = true
+expect "check-update reports the kernel's source" test "$(jqv '"\(.kernel_available) \(.kernel_source)"')" = "true koji"
+
+cat > "$T/cu-nokernel.sh" <<'EOF'
+source "$SN_T/cu.sh"
+find_kernel() { KERNEL_AVAILABLE=0 KERNEL_SOURCE=""; }
+EOF
+sn "$T/cu-nokernel.sh" check-update --json
+expect "kernel not obtainable: exit 0, no update offered" test "$RC $(jqv '"\(.update_available) \(.kernel_available)"')" = "0 false false"
+expect "kernel not obtainable: note explains" grep -q "isn't available from Fedora" <<<"$(jqv .note)"
 
 rm -f "$T/state/available.state" "$AV"
 sn "$T/cu.sh" check-update --dry-run --json
@@ -1131,6 +1149,220 @@ expect "purge --put-back-old-tools: fortnite-on-linux's override back" test "$(c
 expect "purge --put-back-old-tools: nvidia-flatpak-sync's hook back" test "$(cat "$T/old/actions.d/nvidia-flatpak-sync.actions")" = "[hook]"
 sn - status --put-back-old-tools
 expect "--put-back-old-tools only for purge" test "$RC" = 2
+
+# ---------------------------------------------------------------------------
+echo "# update: verified image, exact signed kernel, hold written last"
+# A fake Fedora: $U/repos, $U/archive and $U/koji hold the kernel packages each
+# source offers. A file's content says who signed it ("fedora", "nobody").
+# $U/log records every command that would change the system.
+U="$T/up"
+UK=7.3.6-300.fc45.x86_64
+cat > "$T/up.sh" <<'EOF'
+source "$SN_T/common.sh"
+U="$SN_T/up"
+WORK_BASE="$SN_T/tmp"
+FEDORA_KEY_DIRS=("$U/keys")
+FEDORA_ARCHIVE_BASE="https://archive.test"
+KOJI_BASE="https://koji.test"
+PROTECT_FILE="$U/protected.conf"
+excludes_validate() { :; }
+key_enrolled() { return 0; }
+carry_kernel_args() { :; }
+depmod() { :; }
+dracut() { echo "dracut" >> "$U/log"; [[ ! -e $U/dracut-fails ]]; }
+grubby() {
+  case $1 in --default-kernel) echo /boot/vmlinuz-old ;; *) echo "grubby $*" >> "$U/log" ;; esac
+}
+modinfo() { echo "ublue kernel"; }
+rpm2cpio() { :; }
+cpio() { :; }
+installed_kmod_info() {
+  INST_DRIVER="" INST_KERNEL="" INST_SIGNER=""
+  if [[ -e $U/working ]]; then INST_DRIVER=610.1 INST_KERNEL=$(cat "$U/working") INST_SIGNER="ublue kernel"; fi
+}
+skopeo() {
+  local a=" $* "
+  if [[ $a == *" inspect "* ]]; then
+    [[ ! -e $U/offline ]] || { echo "dial tcp: no such host" >&2; return 1; }
+    [[ ! -e $U/no-image ]] || { echo "manifest unknown" >&2; return 2; }
+    if [[ $a == *ostree.linux* ]]; then echo 7.3.6-300.fc45.x86_64; else echo "sha256:$(printf 'c%.0s' {1..64})"; fi
+    return 0
+  fi
+  # The copy must be checked against our own policy, and only that.
+  [[ $1 == --policy && $3 == --registries.d && $5 == copy && $a != *insecure* ]] || { echo "copy without policy" >&2; return 1; }
+  cp "$2" "$U/policy.json"; cp "$4"/*.yaml "$U/registries.yaml"; cp "$(dirname "$2")/cosign.pub" "$U/cosign.pub"
+  [[ ! -e $U/bad-signature ]] || { echo "Source image rejected: cryptographic signature verification failed" >&2; return 1; }
+  [[ ! -e $U/unsigned-image ]] || { echo "Source image rejected: A signature was required, but no signature exists" >&2; return 1; }
+  echo "image" >> "$U/fetched"
+  local d=${!#}; d=${d#dir:}
+  local l; l=$(printf 'd%.0s' {1..64})
+  mkdir -p "$d"; : > "$d/$l"
+  printf '{"config": {"digest": "sha256:%s"},\n "layers": [{"digest": "sha256:%s"}]}' "$(printf 'e%.0s' {1..64})" "$l" > "$d/manifest.json"
+}
+tar() {
+  case $1 in
+    -tf) echo rpms/ ;;
+    -xf) mkdir -p "$WORKDIR/rpms/kmods" "$WORKDIR/rpms/nvidia"
+         : > "$WORKDIR/rpms/kmods/kmod-nvidia-7.3.6-300.fc45.x86_64-620.85.02-2.fc45.x86_64.rpm"
+         : > "$WORKDIR/rpms/nvidia/nvidia-driver-620.85.02-1.fc45.x86_64.rpm" ;;
+  esac
+}
+curl() {
+  local url=${!#} out="" head=0 f
+  while (( $# )); do case $1 in -o) out=$2; shift ;; -sIL) head=1 ;; esac; shift; done
+  [[ ! -e $U/offline-fedora ]] || return 6
+  case $url in
+    https://archive.test/45/x86_64/*) f="$U/archive/${url##*/}" ;;
+    https://koji.test/kernel/7.3.6/300.fc45/data/signed/f577861e/x86_64/*) f="$U/koji/${url##*/}" ;;
+    *) echo "unexpected url $url" >> "$U/bad-urls"; return 22 ;;
+  esac
+  if (( head )); then if [[ -e $f ]]; then printf 200; else printf 404; fi; return 0; fi
+  [[ -e $f ]] || return 22
+  echo "${url%%.test*}" >> "$U/fetched"
+  cp "$f" "$out"
+}
+rpmkeys() {
+  if [[ " $* " == *" --import "* ]]; then return 0; fi
+  [[ " $* " == *"_pkgverify_level all"* ]] || return 0
+  [[ $(head -n1 "${!#}") == fedora ]]
+}
+rpm() {
+  case " $* " in
+    *" gpg-pubkey "*) echo 4f50a6114cd5c6976a7f1179655a4b02f577861e ;;
+    *" -qpl "*) echo /lib/modules/7.3.6-300.fc45.x86_64/extra/nvidia/nvidia.ko.xz ;;
+    *" -qp "*"NAME"*) sed -n 2p "${!#}" ;;
+    *" -qp "*) printf 620.85.02 ;;
+    *" -qa "*) : ;;
+    *" zstd ") cat "$U/zstd" ;;
+    *" -q kernel-core "*) cat "$U/newest" ;;
+    *) grep -qxF -- "${!#}" "$U/installed" ;;
+  esac
+}
+dnf() {
+  [[ $1 == --setopt=disable_excludes=\* ]] || { echo "excludes not lifted: $*" >> "$U/log"; return 1; }
+  case " $* " in
+    *" repoquery "*" zstd ") echo 1.6.0-1.fc45 ;;
+    *" repoquery "*) [[ ! -e $U/offline-fedora ]] || return 1
+                     if [[ -e "$U/repos/${!#}.rpm" ]]; then echo "${!#}"; fi ;;
+    *" download "*) local d a; for a in "$@"; do case $a in --destdir=*) d=${a#*=} ;; esac; done
+                    echo repos >> "$U/fetched"; cp "$U/repos/${!#}.rpm" "$d/" ;;
+    *" --downloadonly "*) [[ ! -e $U/resolve-fails ]] || { echo "Problem: nothing provides x" >&2; return 1; } ;;
+    *" install "*)
+      [[ " $* " == *" zstd-1.6.0-1.fc45 "* ]] || echo "zstd left behind" >> "$U/log"
+      echo "install $(printf '%s\n' "$@" | grep -oE 'kernel[^/]*\.rpm$' | paste -sd' ')" >> "$U/log"
+      cmp -s "$DNF_CONF" "$U/dnf.conf.before" || echo "dnf.conf changed before the install" >> "$U/log"
+      [[ ! -e $U/install-fails ]] || { echo "Transaction failed" >&2; return 1; }
+      mkdir -p "$MODULES_DIR/7.3.6-300.fc45.x86_64"; : > "$MODULES_DIR/7.3.6-300.fc45.x86_64/nvidia.ko.xz" ;;
+  esac
+}
+EOF
+KP=(kernel kernel-core kernel-modules kernel-modules-core)
+offer() {  # SOURCE SIGNER
+  local k; mkdir -p "$U/$1"
+  for k in "${KP[@]}"; do printf '%s\n%s-%s\n' "$2" "$k" "$UK" > "$U/$1/$k-$UK.rpm"; done
+}
+new_machine() {  # a fresh machine: no NVIDIA driver, an older kernel, odd dnf.conf
+  rm -rf "$U" "$T/state" "$M/lib-modules"; rm -f "$T/reboot-required"
+  mkdir -p "$U/keys" "$U/repos" "$T/pki" "$T/state"
+  : > "$T/pki/key.der"; : > "$U/keys/RPM-GPG-KEY-fedora-45-x86_64"; : > "$U/installed"; : > "$U/log"; : > "$U/fetched"
+  echo 7.2.11-300.fc45.x86_64 > "$U/newest"; echo 1.5.7-6.fc45 > "$U/zstd"
+  printf '[main]\n# mine\nexclude = foo  bar\ngpgcheck=1' > "$T/dnf.conf"   # no final newline
+  cp "$T/dnf.conf" "$U/dnf.conf.before"
+}
+untouched() { cmp -s "$T/dnf.conf" "$U/dnf.conf.before" && [[ ! -s $U/log && ! -e $T/state/state && ! -e $U/protected.conf ]]; }
+held() { grep -q 'signed-nvidia managed block' "$T/dnf.conf"; }
+update() { sn "$T/up.sh" update --yes --progress; }
+
+for src in koji archive repos; do
+  new_machine; offer "$src" fedora; update
+  expect "fresh machine, kernel only in $src: installs (exit 20)" test "$RC" = 20
+  expect "kernel only in $src: four kernel RPMs, from there" test "$(sed -n 's/^https:\/\///;/^image$/!p' "$U/fetched" | sort | uniq -c | tr -s ' ')" = " 4 $src"
+  expect "kernel only in $src: all in one transaction" grep -qE "^install kernel-7\.3\.6.* kernel-core-.* kernel-modules-7.* kernel-modules-core-" "$U/log"
+  expect "kernel only in $src: hold written after the install" test -z "$(grep 'before the install' "$U/log")"
+  expect "kernel only in $src: zstd is updated along" test -z "$(grep 'left behind' "$U/log")"
+  expect "kernel only in $src: hold and protection are on" eval 'held && [[ -e $U/protected.conf && -e $T/state/state ]]'
+done
+expect "no unsigned Koji path or other address was used" test ! -e "$U/bad-urls"
+expect "policy: only our image, only with the key" jq -e '.default[0].type == "reject"
+  and (.transports.docker | keys) == ["ghcr.io/ublue-os/akmods-nvidia-open"]
+  and .transports.docker["ghcr.io/ublue-os/akmods-nvidia-open"][0].type == "sigstoreSigned"' "$U/policy.json"
+expect "policy: signatures are looked up" grep -q 'use-sigstore-attachments: true' "$U/registries.yaml"
+expect "policy: the key is a valid public key" openssl pkey -pubin -in "$U/cosign.pub" -noout
+
+new_machine; offer koji fedora; echo 7.3.7-300.fc45.x86_64 > "$U/newest"; update
+expect "first install with a newer Fedora kernel installed: still installs" test "$RC" = 20
+new_machine; offer koji fedora; echo 1.6.0-1.fc45 > "$U/zstd"; update
+expect "zstd already current: not named" eval '[[ $RC = 20 ]] && grep -q "left behind" "$U/log"'
+new_machine; printf '%s\n' "${KP[@]/%/-$UK}" > "$U/installed"; update
+expect "kernel already installed: no kernel download" test "$RC $(cat "$U/fetched")" = "20 image"
+
+new_machine; offer koji fedora; touch "$U/install-fails"; update
+expect "failed first install: fails" test "$RC" = 1
+expect "failed first install: dnf.conf byte for byte as before" cmp "$T/dnf.conf" "$U/dnf.conf.before"
+expect "failed first install: not protected, not managed" test ! -e "$U/protected.conf" -a ! -e "$T/state/state"
+new_machine; offer koji fedora; touch "$U/dracut-fails"; update
+expect "first install fails after dnf: dnf.conf as before" eval '[[ $RC != 0 ]] && cmp "$T/dnf.conf" "$U/dnf.conf.before"'
+expect "first install fails after dnf: boot default put back" grep -q -- '--set-default /boot/vmlinuz-old' "$U/log"
+new_machine; offer koji fedora; printf 'protect_backend() { die "disk full"; }\n' | cat "$T/up.sh" - > "$T/up-late.sh"
+sn "$T/up-late.sh" update --yes
+expect "failure right after the hold was written: dnf.conf byte for byte" eval '[[ $RC = 1 ]] && cmp "$T/dnf.conf" "$U/dnf.conf.before"'
+expect "failure right after the hold was written: no hold left in state" test ! -e "$T/state/dnf-excludes" -a ! -e "$T/state/state"
+
+new_machine; offer koji fedora; update          # a working setup, then a failed update
+expect "working setup has its hold" held
+cp "$T/dnf.conf" "$U/dnf.conf.before"; echo 7.3.5-300.fc45.x86_64 > "$U/working"; rm -f "$T/state/state"
+touch "$U/install-fails"; update
+expect "failed update: hold kept exactly" eval '[[ $RC = 1 ]] && held && cmp "$T/dnf.conf" "$U/dnf.conf.before"'
+rm "$U/install-fails"; echo 7.4.0-300.fc45.x86_64 > "$U/working"; : > "$U/log"; update
+expect "working setup never goes back to an older kernel" eval '[[ $RC = 0 && ! -s $U/log ]]'
+
+new_machine; update
+expect "kernel nowhere: exit 40" test "$RC" = 40
+expect "kernel nowhere: nothing changed, image not downloaded" eval 'untouched && [[ ! -s $U/fetched ]]'
+new_machine; offer koji fedora; rm "$U/koji/kernel-modules-$UK.rpm"; update
+expect "one kernel package missing: exit 40, nothing changed" eval '[[ $RC = 40 ]] && untouched'
+new_machine; touch "$U/no-image"; update
+expect "no image for this Fedora: exit 40, nothing changed" eval '[[ $RC = 40 ]] && untouched'
+new_machine; offer koji fedora; touch "$U/offline-fedora"; update
+expect "Fedora unreachable: exit 42, not 'unavailable'" eval '[[ $RC = 42 ]] && untouched'
+new_machine; offer koji fedora; touch "$U/offline"; update
+expect "registry unreachable: exit 42, nothing changed" eval '[[ $RC = 42 ]] && untouched'
+new_machine; offer koji fedora; touch "$U/resolve-fails"; update
+expect "dnf can't resolve it: exit 42, nothing changed" eval '[[ $RC = 42 ]] && untouched'
+
+new_machine; offer repos nobody; offer koji nobody; update
+expect "unsigned kernel: refused (exit 41), nothing changed" eval '[[ $RC = 41 ]] && untouched'
+expect "unsigned kernel: says why" grep -q "good Fedora signature" <<<"$ERR"
+new_machine; offer repos nobody; offer koji fedora; update
+expect "unsigned copy in a repo: the signed one is used" eval '[[ $RC = 20 ]] && grep -q koji "$U/fetched"'
+new_machine; offer koji fedora; printf 'fedora\nkernel-core-7.2.11-300.fc45.x86_64\n' > "$U/koji/kernel-core-$UK.rpm"; update
+expect "signed but a different kernel: refused" eval '[[ $RC = 41 ]] && untouched'
+new_machine; offer koji fedora; rm "$U/keys/"*; update
+expect "Fedora's key missing: refused, nothing changed" eval '[[ $RC = 41 ]] && untouched'
+
+for why in bad-signature unsigned-image; do
+  new_machine; offer koji fedora; touch "$U/$why"; update
+  expect "image check fails ($why): refused (exit 41), nothing changed" eval '[[ $RC = 41 ]] && untouched'
+done
+for conf in "VERIFY_IMAGE=off" "TEST_NO_GPU=1"; do
+  echo "$conf" > "$M/signed-nvidia.conf"; new_machine; offer koji fedora; touch "$U/bad-signature"; update
+  expect "$conf doesn't skip the image check" eval '[[ $RC = 41 ]] && untouched'
+done
+rm -f "$M/signed-nvidia.conf"
+sed 's/^skopeo() {/unused_skopeo() {/' "$T/up.sh" > "$T/up-noskopeo.sh"
+new_machine; offer koji fedora; sn "$T/up-noskopeo.sh" update --yes
+expect "checking tool missing: refused (exit 41), nothing changed" eval '[[ $RC = 41 ]] && untouched'
+expect "checking tool missing: says why" grep -q "signature can't be checked" <<<"$ERR"
+sed -i '/(stubs: .*up-noskopeo.sh;/d' "$T/unexpected-commands" 2>/dev/null || true
+
+new_machine; offer koji fedora; sn "$T/up.sh" can-install --json
+expect "can-install: yes, from koji" test "$RC $(jqv '"\(.can_install) \(.kernel_source)"')" = "0 true koji"
+new_machine; sn "$T/up.sh" can-install --json
+expect "can-install: no (exit 40)" test "$RC $(jqv .can_install)" = "40 false"
+new_machine; touch "$U/offline-fedora"; sn "$T/up.sh" can-install --json
+expect "can-install: unknown when offline" test "$RC $(jqv .can_install)" = "1 null"
+expect "can-install changes nothing" untouched
+expect "no work folders left behind" test -z "$(ls -d "$T"/tmp/signed-nvidia.* 2>/dev/null)"
 
 # ---------------------------------------------------------------------------
 echo "# check and status on a fake machine"

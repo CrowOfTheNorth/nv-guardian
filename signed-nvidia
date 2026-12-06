@@ -14,7 +14,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.4.1"
+readonly PROG_VERSION="0.4.2"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -24,10 +24,17 @@ IMAGE_REPO="ghcr.io/ublue-os/akmods-nvidia-open"
 UBLUE_KEY_URL="https://raw.githubusercontent.com/ublue-os/akmods/main/certs/public_key.der"
 UBLUE_KEY_SHA256="4e5c68474cb133fd8984d9599762cece9100c3e6cd8a9709aeaabd85dd9e70d1"
 UBLUE_SIGNER_MATCH="ublue"
-COSIGN_PUB_URL="https://raw.githubusercontent.com/ublue-os/main/main/cosign.pub"
-# Image signature check: "warn" (verify if cosign is installed, log result),
-# "require" (refuse unverified images), or "off".
-VERIFY_IMAGE="warn"
+# Universal Blue's published image signing key (cosign.pub in ublue-os/main
+# and ublue-os/akmods). Kept here, not downloaded, so nobody can swap it.
+# Every image must carry its signature; there is no setting to skip that.
+UBLUE_COSIGN_PUB="-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHLRpBfPRYiMl9wb7s6fx47PzzNWu
+3zyJgXhWEvxoOgwv9CpwjbvUwR9qHxNMWkJhuGE6cjDA2hpy1I6NbA+24Q==
+-----END PUBLIC KEY-----"
+# Where Fedora keeps kernels that have left the normal repos. Only used for
+# single downloads; no repo is added to the system.
+FEDORA_ARCHIVE_BASE="https://fedoraproject-updates-archive.fedoraproject.org/fedora"
+KOJI_BASE="https://kojipkgs.fedoraproject.org/packages"
 NEGATIVO_REPO_BASE="https://negativo17.org/repos/nvidia/fedora-%s/x86_64/"
 NEGATIVO_GPGKEY="https://negativo17.org/repos/RPM-GPG-KEY-slaanesh"
 # Kernel command-line arguments EAC v2 needs. `kargs --apply` adds them to
@@ -68,6 +75,8 @@ EFI_DIR="/sys/firmware/efi"
 MODULES_DIR="/lib/modules"
 AKMODS_CERT="/etc/pki/akmods/certs/public_key.der"
 OSTREE_FLAG="/run/ostree-booted"
+FEDORA_KEY_DIRS=(/usr/share/pki/rpm-gpg /etc/pki/rpm-gpg)
+WORK_BASE="/var/tmp"
 
 readonly MARK_BEGIN="# >>> ${PROG} managed block (do not edit) >>>"
 readonly MARK_END="# <<< ${PROG} managed block <<<"
@@ -80,6 +89,10 @@ readonly EX_USAGE=2
 readonly EX_UPDATE_AVAILABLE=10
 readonly EX_REBOOT_REQUIRED=20
 readonly EX_SETUP_INCOMPLETE=30
+# update stopped before changing anything:
+readonly EX_UNAVAILABLE=40    # the driver image or its exact kernel can't be had right now
+readonly EX_UNVERIFIED=41     # a signature is missing or wrong, or couldn't be checked
+readonly EX_NOT_FETCHED=42    # a download or the test run of the install failed
 
 readonly KERNEL_PKGS=(kernel kernel-core kernel-modules kernel-modules-core kernel-modules-extra)
 # Packages kept away from normal `dnf upgrade` / Discover so they only
@@ -114,7 +127,6 @@ PUT_BACK_OLD=0
 APPLY=0
 NO_TIMER=0
 WORKDIR=""
-CONTAINER=""
 GRUB_RESTORE=""
 HASH_FILE=""
 MOK_PW=""
@@ -137,6 +149,7 @@ log()  { say "${C_B}==>${C_0} $*"; }
 info() { say "    $*"; }
 warn() { printf '%s\n' "${C_Y}warning:${C_0} $*" >&2; }
 die()  { printf '%s\n' "${C_R}error:${C_0} $*" >&2; exit 1; }
+die_code() { local code=$1; shift; printf '%s\n' "${C_R}error:${C_0} $*" >&2; exit "$code"; }
 usage_die() {
   printf '%s\n' "${C_R}error:${C_0} $*" >&2
   printf 'Run "%s --help" for usage.\n' "$PROG" >&2
@@ -172,7 +185,7 @@ cleanup() {
   local rc=$?
   if (( TX_ACTIVE && rc != 0 )); then tx_rollback; fi
   wipe_password
-  [[ -n $CONTAINER ]] && podman rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  [[ -n $EXCL_STAGE && -d $EXCL_STAGE ]] && rm -rf "$EXCL_STAGE"
   [[ -n $WORKDIR && -d $WORKDIR ]] && rm -rf "$WORKDIR"
   if [[ -n $GRUB_RESTORE && $rc -ne 0 ]]; then
     warn "update failed; putting the boot default back to $GRUB_RESTORE"
@@ -248,7 +261,7 @@ preflight() {
     die "Atomic Fedora (Silverblue/Kinoite) is not supported; use Bazzite or Aurora instead"
   fi
   local cmd
-  for cmd in podman rpm rpm2cpio cpio dnf grubby mokutil modinfo curl sha256sum flock; do
+  for cmd in rpm rpmkeys rpm2cpio cpio tar dnf grubby mokutil modinfo curl sha256sum flock; do
     command -v "$cmd" >/dev/null || die "missing command: $cmd (try: sudo dnf install $cmd)"
   done
   need_nvidia_gpu
@@ -775,38 +788,213 @@ dnf_noexcl() { dnf --setopt=disable_excludes='*' "$@"; }
 # ---------------------------------------------------------------------------
 image_ref() { printf '%s:main-%s' "$IMAGE_REPO" "$(fedora_release)"; }
 
-verify_image() {
-  local ref=$1
-  [[ $VERIFY_IMAGE == off ]] && return 0
-  if ! command -v cosign >/dev/null; then
-    [[ $VERIFY_IMAGE == require ]] && die "VERIFY_IMAGE=require but cosign is not installed (sudo dnf install cosign)"
-    warn "cosign not installed; skipping image signature check (sudo dnf install cosign to enable)"
-    return 0
+# skopeo's message -> the right exit code (nothing has been changed yet).
+image_failed() {  # ERRFILE WHAT
+  local line
+  line=$(last_error_line "$1")
+  if grep -qiE 'source image rejected|invalid signature' "$1"; then
+    die_code "$EX_UNVERIFIED" "the driver image isn't signed with Universal Blue's key; refusing to use it: $line"
+  elif grep -qiE 'manifest unknown|name unknown' "$1"; then
+    die_code "$EX_UNAVAILABLE" "Universal Blue has no driver image for this Fedora version: $line"
   fi
-  local pub="$WORKDIR/cosign.pub"
-  curl -fsSL --retry 3 -o "$pub" "$COSIGN_PUB_URL" || die "could not download Universal Blue cosign key"
-  if cosign verify --key "$pub" "$ref" >/dev/null 2>&1; then
-    info "image signature verified with Universal Blue cosign key"
-  elif [[ $VERIFY_IMAGE == require ]]; then
-    die "image signature did NOT verify; refusing to continue"
-  else
-    warn "image signature did not verify (set VERIFY_IMAGE=require to make this fatal)"
-  fi
+  die_code "$EX_NOT_FETCHED" "$2: $line"
 }
 
-# Pulls the image and extracts its RPMs. Sets IMG_DIGEST and RPMDIR.
+# The trust rules for skopeo: only IMAGE_REPO, only with Universal Blue's
+# cosign signature. (Fedora doesn't package cosign; skopeo checks the same
+# signatures itself, before it accepts the image.)
+write_image_policy() {
+  local d="$WORKDIR/trust"
+  mkdir -p "$d/registries.d"
+  printf '%s\n' "$UBLUE_COSIGN_PUB" > "$d/cosign.pub"
+  printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$IMAGE_REPO" > "$d/registries.d/image.yaml"
+  cat > "$d/policy.json" <<EOF
+{"default": [{"type": "reject"}],
+ "transports": {"docker": {"$IMAGE_REPO": [
+   {"type": "sigstoreSigned", "keyPath": "$d/cosign.pub", "signedIdentity": {"type": "matchRepository"}}]}}}
+EOF
+}
+
+# Downloads the image (only if its signature is good) and unpacks its RPMs.
+# Sets IMG_DIGEST and RPMDIR.
 fetch_image() {
-  local ref
+  local ref err="$WORKDIR/skopeo.err" layer f
   ref=$(image_ref)
-  log "Pulling $ref"
-  podman pull -q "$ref" >/dev/null || die "podman pull failed"
-  IMG_DIGEST=$(podman image inspect --format '{{.Digest}}' "$ref")
+  command -v skopeo >/dev/null \
+    || die_code "$EX_UNVERIFIED" "skopeo is missing, so the driver image's signature can't be checked; refusing to continue (sudo dnf install skopeo)"
+  IMG_DIGEST=$(remote_digest 2>"$err") || image_failed "$err" "couldn't look up $ref"
+  [[ $IMG_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || die "unexpected digest from the registry: '$IMG_DIGEST'"
+  log "Downloading $ref"
   info "digest $IMG_DIGEST"
-  verify_image "${IMAGE_REPO}@${IMG_DIGEST}"
-  CONTAINER=$(podman create "$ref" /bin/true)
-  podman cp "$CONTAINER:/rpms" "$WORKDIR/" || die "image has no /rpms directory; the image layout may have changed"
-  podman rm -f "$CONTAINER" >/dev/null; CONTAINER=""
+  write_image_policy
+  rm -rf "$WORKDIR/image" "$WORKDIR/rpms"
+  skopeo --policy "$WORKDIR/trust/policy.json" --registries.d "$WORKDIR/trust/registries.d" \
+    copy -q "docker://${IMAGE_REPO}@${IMG_DIGEST}" "dir:$WORKDIR/image" >/dev/null 2>"$err" \
+    || image_failed "$err" "couldn't download $ref"
+  info "image signature verified with Universal Blue's key"
+  # Layers in order, from the manifest's "layers" list.
+  while read -r layer; do
+    f="$WORKDIR/image/$layer"
+    [[ -f $f ]] || continue
+    tar -tf "$f" > "$WORKDIR/layer.list" || die "can't read a layer of the driver image"
+    grep -q '^rpms/' "$WORKDIR/layer.list" || continue
+    tar -xf "$f" -C "$WORKDIR" --no-same-owner rpms || die "can't unpack the driver image"
+  done < <(tr -d ' \n\t' < "$WORKDIR/image/manifest.json" | sed 's/.*"layers":\[//' \
+             | grep -oE '"digest":"sha256:[0-9a-f]{64}"' | grep -oE '[0-9a-f]{64}')
+  rm -rf "$WORKDIR/image" "$WORKDIR/layer.list"
   RPMDIR="$WORKDIR/rpms"
+  [[ -d $RPMDIR ]] || die "image has no /rpms directory; the image layout may have changed"
+}
+
+# ---------------------------------------------------------------------------
+# The exact Fedora kernel the driver was built for. Fedora's repos only keep
+# the newest one, so it's looked up in this order:
+#   repos    the enabled repos
+#   archive  Fedora's updates archive (every past update, but it lags behind)
+#   koji     Fedora's build system, the signed copies (data/signed/<key>/);
+#            Koji's normal download paths are unsigned and never used, and so
+#            are the rebuilt, unsigned kernel RPMs in Universal Blue's image.
+# Whatever the source, a file is only used if Fedora's release key signed it
+# and it is exactly the package asked for.
+# ---------------------------------------------------------------------------
+KERNEL_WANTED=() KERNEL_FILES=() KERNEL_AVAILABLE="" KERNEL_SOURCE=""
+FKEY_DB="" FKEY_IDS=()
+
+# Sets KERNEL_WANTED: the kernel packages (full names) not installed yet.
+kernel_wanted() {  # KVER
+  local p
+  KERNEL_WANTED=()
+  for p in "${KERNEL_PKGS[@]}"; do
+    if [[ $p == kernel-modules-extra ]] && ! rpm -q "$p" >/dev/null 2>&1; then continue; fi
+    if rpm -q "$p-$1" >/dev/null 2>&1; then continue; fi
+    KERNEL_WANTED+=("$p-$1")
+  done
+}
+
+kernel_fedora() { sed -E 's/.*\.fc([0-9]+)\..*/\1/' <<<"$1"; }
+
+# A key store holding only Fedora's key for this kernel's release.
+load_fedora_key() {  # KVER
+  local rel d key=""
+  rel=$(kernel_fedora "$1")
+  for d in "${FEDORA_KEY_DIRS[@]}"; do
+    if [[ -r $d/RPM-GPG-KEY-fedora-$rel-x86_64 ]]; then key="$d/RPM-GPG-KEY-fedora-$rel-x86_64"; break; fi
+  done
+  [[ -n $key ]] || { warn "Fedora $rel's signing key isn't on this computer (package fedora-gpg-keys)"; return 1; }
+  FKEY_DB="$WORKDIR/fedora-key"
+  rm -rf "$FKEY_DB"; mkdir -p "$FKEY_DB"
+  rpmkeys --dbpath "$FKEY_DB" --import "$key" || return 1
+  # Koji names its folders after the last 8 digits of the key.
+  mapfile -t FKEY_IDS < <(rpm --dbpath "$FKEY_DB" -q gpg-pubkey --qf '%{VERSION}\n' | sed -E 's/.*(.{8})$/\L\1/')
+  (( ${#FKEY_IDS[@]} ))
+}
+
+kernel_url() {  # archive|koji NVRA KVER KEYID
+  local vr=${3%.x86_64}
+  case $1 in
+    archive) printf '%s/%s/x86_64/%s.rpm\n' "$FEDORA_ARCHIVE_BASE" "$(kernel_fedora "$3")" "$2" ;;
+    koji) printf '%s/kernel/%s/%s/data/signed/%s/x86_64/%s.rpm\n' "$KOJI_BASE" "${vr%%-*}" "${vr#*-}" "$4" "$2" ;;
+  esac
+}
+
+# 0 it's there, 1 it isn't, 2 couldn't find out.
+url_exists() {
+  local code
+  code=$(curl -sIL --retry 2 --max-time 60 -o /dev/null -w '%{http_code}' "$1") || return 2
+  case $code in 200) return 0 ;; 403|404|410) return 1 ;; *) return 2 ;; esac
+}
+
+# Is NVRA in SOURCE? Same answers as url_exists; sets KERNEL_URL for archive/koji.
+kernel_in() {  # SOURCE NVRA KVER
+  local out id rc worst=1
+  KERNEL_URL=""
+  case $1 in
+    repos)
+      out=$(dnf_noexcl -q -y repoquery --available --qf '%{name}-%{version}-%{release}.%{arch}\n' "$2" </dev/null 2>/dev/null) || return 2
+      grep -qxF "$2" <<<"$out" ;;
+    archive)
+      KERNEL_URL=$(kernel_url archive "$2" "$3")
+      url_exists "$KERNEL_URL" ;;
+    koji)
+      for id in "${FKEY_IDS[@]}"; do
+        KERNEL_URL=$(kernel_url koji "$2" "$3" "$id")
+        rc=0; url_exists "$KERNEL_URL" || rc=$?
+        (( rc )) || return 0
+        if (( rc == 2 )); then worst=2; fi
+      done
+      return "$worst" ;;
+  esac
+}
+
+# Can the exact kernel be had? Downloads nothing. Sets KERNEL_AVAILABLE
+# (1, 0, or "" if that couldn't be found out) and KERNEL_SOURCE.
+find_kernel() {  # KVER
+  local nvra src rc found unknown
+  KERNEL_AVAILABLE="" KERNEL_SOURCE=""
+  kernel_wanted "$1"
+  if (( ! ${#KERNEL_WANTED[@]} )); then KERNEL_AVAILABLE=1 KERNEL_SOURCE=installed; return 0; fi
+  load_fedora_key "$1" || return 0
+  for nvra in "${KERNEL_WANTED[@]}"; do
+    found="" unknown=0
+    for src in repos archive koji; do
+      rc=0; kernel_in "$src" "$nvra" "$1" || rc=$?
+      if (( rc == 0 )); then found=$src; break; fi
+      if (( rc == 2 )); then unknown=1; fi
+    done
+    if [[ -z $found ]]; then
+      KERNEL_SOURCE=""
+      if (( ! unknown )); then KERNEL_AVAILABLE=0; fi
+      return 0
+    fi
+    KERNEL_SOURCE=$found
+  done
+  KERNEL_AVAILABLE=1
+}
+
+# Signed by Fedora (the only key in FKEY_DB), intact, and the right package?
+kernel_rpm_ok() {  # FILE NVRA
+  rpmkeys --dbpath "$FKEY_DB" --define '_pkgverify_level all' --checksig "$1" >/dev/null 2>&1 || return 1
+  [[ $(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}' "$1" 2>/dev/null) == "$2" ]]
+}
+
+# Downloads the missing kernel packages and checks them. Sets KERNEL_FILES.
+fetch_kernel() {  # KVER
+  local nvra src rc f got bad unknown dir="$WORKDIR/kernel"
+  KERNEL_FILES=()
+  kernel_wanted "$1"
+  if (( ! ${#KERNEL_WANTED[@]} )); then info "kernel $1 is already installed"; return 0; fi
+  load_fedora_key "$1" \
+    || die_code "$EX_UNVERIFIED" "Fedora's signing key can't be loaded, so kernel $1 can't be checked; refusing to continue"
+  mkdir -p "$dir"
+  for nvra in "${KERNEL_WANTED[@]}"; do
+    f="$dir/$nvra.rpm" got=0 bad=0 unknown=0
+    for src in repos archive koji; do
+      rc=0; kernel_in "$src" "$nvra" "$1" || rc=$?
+      if (( rc )); then
+        if (( rc == 2 )); then unknown=1; fi
+        continue
+      fi
+      rm -f "$f"
+      if [[ $src == repos ]]; then
+        dnf_noexcl -q -y download --destdir="$dir" "$nvra" </dev/null >&2 || { unknown=1; continue; }
+      else
+        curl -fsSL --retry 3 -o "$f" "$KERNEL_URL" || { unknown=1; continue; }
+      fi
+      if [[ -f $f ]] && kernel_rpm_ok "$f" "$nvra"; then got=1; break; fi
+      warn "$nvra from $src isn't signed by Fedora or is damaged; not using it"
+      rm -f "$f"; bad=1
+    done
+    if (( got )); then
+      info "$nvra: from $src, Fedora's signature is good"
+      KERNEL_FILES+=("$f")
+    elif (( bad )); then
+      die_code "$EX_UNVERIFIED" "no copy of $nvra with a good Fedora signature was found; refusing to install it"
+    elif (( unknown )); then
+      die_code "$EX_NOT_FETCHED" "couldn't download $nvra"
+    else
+      die_code "$EX_UNAVAILABLE" "Fedora no longer (or doesn't yet) offer $nvra, which this driver needs"
+    fi
+  done
 }
 
 # Reads kernel version and driver version from the kmod RPM, and checks
@@ -1025,6 +1213,8 @@ available_json() {
   printf '"held_since":%s,' "$(json_opt "$AV_HELD_SINCE")"
   printf '"held_days":%s,' "$(json_int "$(held_days)")"
   printf '"note":%s,' "$(json_opt "$CU_NOTE")"
+  printf '"kernel_available":%s,' "$(json_bool "${KERNEL_AVAILABLE:-}")"
+  printf '"kernel_source":%s,' "$(json_opt "${KERNEL_SOURCE:-}")"
   printf '"flatpak_runtime_available":%s,' "$(json_bool "${CU_FP_AVAIL:-}")"
   printf '"error":%s' "$(json_opt "$CU_ERROR")"
   printf '}\n'
@@ -1044,19 +1234,21 @@ write_available_file() {
 # ---------------------------------------------------------------------------
 # Remote manifest digest, without pulling the image.
 remote_digest() {
-  local ref
-  ref=$(image_ref)
-  if command -v skopeo >/dev/null; then
-    skopeo inspect --format '{{.Digest}}' "docker://$ref"
-  else
-    podman pull -q "$ref" >/dev/null && podman image inspect --format '{{.Digest}}' "$ref"
-  fi
+  skopeo inspect --no-tags --format '{{.Digest}}' "docker://$(image_ref)"
 }
 
-# Pulls + inspects the image in a subshell. Prints "KVER DRIVER_VER".
+# The kernel the image says it was built for (its label). Only a quick hint
+# before the big download; update reads the real one from the signed module.
+image_kernel_label() {
+  local k
+  k=$(skopeo inspect --no-tags --format '{{ index .Labels "ostree.linux" }}' "docker://$(image_ref)") || return 1
+  [[ $k =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.fc[0-9]+\.x86_64$ ]] && printf '%s\n' "$k"
+}
+
+# Downloads + inspects the image in a subshell. Prints "KVER DRIVER_VER".
 resolve_image() {
   (
-    trap '[[ -n $CONTAINER ]] && podman rm -f "$CONTAINER" >/dev/null 2>&1; true' EXIT
+    trap - EXIT
     fetch_image >&2
     inspect_kmod >&2
     printf '%s %s\n' "$KVER" "$DRIVER_VER"
@@ -1077,11 +1269,10 @@ compute_update_available() {
   if [[ $AV_DRIVER == "$CU_CUR_DRIVER" && $AV_KERNEL == "$CU_CUR_KERNEL" ]]; then
     return 0
   fi
-  local newest
-  newest=$(newest_installed_kernel) || newest=""
-  if [[ -n $newest && $newest != "$AV_KERNEL" \
-        && $(printf '%s\n%s\n' "$newest" "$AV_KERNEL" | sort -V | tail -n1) == "$newest" ]]; then
-    CU_NOTE="image kernel $AV_KERNEL is older than installed kernel $newest; waiting for Universal Blue"
+  # Compared with the driver's own kernel, not the newest one installed: a
+  # newer Fedora kernel from before setup may still be there, unused.
+  if [[ $AV_KERNEL != "$CU_CUR_KERNEL" ]] && ver_lt "$AV_KERNEL" "$CU_CUR_KERNEL"; then
+    CU_NOTE="image kernel $AV_KERNEL is older than the installed driver's kernel $CU_CUR_KERNEL; waiting for Universal Blue"
     return 0
   fi
   AV_UPDATE=1
@@ -1094,7 +1285,7 @@ cmd_check_update() {
   take_lock
   load_state
   load_available
-  WORKDIR=$(mktemp -d "/var/tmp/${PROG}.XXXXXXXX")
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROG}.XXXXXXXX")
   CU_CHECKED_AT=$(date -Is) CU_ERROR="" CU_NOTE=""
 
   # Facts first: what is installed and is it Universal Blue-signed?
@@ -1122,6 +1313,12 @@ cmd_check_update() {
   if [[ -z $CU_ERROR ]]; then
     AV_LAST_SUCCESS=$CU_CHECKED_AT
     compute_update_available
+    # Never offer an update whose kernel Fedora can't supply.
+    find_kernel "$AV_KERNEL"
+    if [[ $KERNEL_AVAILABLE == 0 ]]; then
+      AV_UPDATE=0
+      CU_NOTE="kernel $AV_KERNEL, which the new driver needs, isn't available from Fedora right now"
+    fi
     if [[ $AV_UPDATE == 1 && -n $AV_DRIVER ]]; then
       CU_FP_AVAIL=$(fp_runtime_available "$AV_DRIVER" 2>/dev/null || true)
     fi
@@ -1143,6 +1340,7 @@ cmd_check_update() {
     log "Checked $(image_ref)"
     info "installed: ${CU_CUR_DRIVER:+NVIDIA $CU_CUR_DRIVER on kernel $CU_CUR_KERNEL}${CU_CUR_DRIVER:-no Universal Blue-signed driver}"
     if [[ -n $AV_DRIVER ]]; then info "available: NVIDIA $AV_DRIVER on kernel $AV_KERNEL"; fi
+    if [[ -n $KERNEL_SOURCE ]]; then info "kernel source: $KERNEL_SOURCE"; fi
     if [[ -n $CU_NOTE ]]; then info "$CU_NOTE"; fi
     if [[ $AV_UPDATE == 1 ]]; then
       log "Update available. Install it with: sudo $PROG update"
@@ -1165,14 +1363,76 @@ mark_available_installed() {
   AV_DIGEST="" AV_DRIVER=$DRIVER_VER AV_KERNEL=$KVER AV_UPDATE=0 AV_HELD_SINCE=""
   CU_CHECKED_AT=$(date -Is) CU_ERROR="" CU_NOTE="installed by $PROG update"
   CU_CUR_DRIVER=$DRIVER_VER CU_CUR_KERNEL=$KVER
+  KERNEL_AVAILABLE=1 KERNEL_SOURCE=installed
   save_available
   write_available_file
 }
 
 # ---------------------------------------------------------------------------
-# update: install the image's kernel + signed driver
+# can-install: could update get the driver and its exact kernel right now?
+# No root, downloads nothing big, changes nothing. NV Guardian uses it to look
+# again after update said "not available" (exit 40).
 # ---------------------------------------------------------------------------
-readonly UPDATE_STEPS=9
+cmd_can_install() {
+  local kver="" ok="" err="" errf
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROG}.XXXXXXXX")
+  errf="$WORKDIR/err"
+  if kver=$(image_kernel_label 2>"$errf"); then
+    find_kernel "$kver" 2>"$errf"
+    ok=$KERNEL_AVAILABLE
+    if [[ $ok == 0 ]]; then err="Fedora doesn't offer kernel $kver right now"
+    elif [[ -z $ok ]]; then err="couldn't find out whether Fedora offers kernel $kver"; fi
+  else
+    kver=""
+    err="could not check $(image_ref): $(last_error_line "$errf")"
+    if grep -qiE 'manifest unknown|name unknown' "$errf"; then ok=0; fi
+  fi
+  if (( JSON )); then
+    printf '{"can_install":%s,"kernel":%s,"kernel_source":%s,"image":%s,"error":%s}\n' \
+      "$(json_bool "$ok")" "$(json_opt "$kver")" "$(json_opt "$KERNEL_SOURCE")" \
+      "$(json_str "$(image_ref)")" "$(json_opt "$err")" >&3
+  elif [[ $ok == 1 ]]; then
+    log "The driver and its kernel $kver can be installed (kernel source: $KERNEL_SOURCE)"
+  else
+    warn "$err"
+  fi
+  case $ok in 1) return 0 ;; 0) return "$EX_UNAVAILABLE" ;; *) return 1 ;; esac
+}
+
+# ---------------------------------------------------------------------------
+# update: install the image's kernel + signed driver. Everything is downloaded,
+# checked and test-resolved first; the hold in dnf.conf is only written once
+# the new driver is in place, so a failed first install never leaves one, and
+# a failed update keeps the one that was there.
+# ---------------------------------------------------------------------------
+readonly UPDATE_STEPS=10
+
+# The driver's 32-bit libraries can pull in a newer libzstd, and the zstd
+# program refuses to run with one that isn't its own version. dracut needs it
+# for the startup image, so on a machine without all updates it must come
+# along. ("dnf install zstd" leaves an older one as it is; the version does it.)
+zstd_update() {  # sets ZSTD_PKG to zstd-VERSION, or nothing if it's current
+  local have new
+  ZSTD_PKG=()
+  have=$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' zstd 2>/dev/null | tail -n1) || return 0
+  new=$(dnf_noexcl -q -y repoquery --available --latest-limit=1 --arch=x86_64 \
+          --qf '%{version}-%{release}\n' zstd </dev/null 2>/dev/null | tail -n1) || return 0
+  if [[ -n $have && -n $new ]] && ver_lt "$have" "$new"; then ZSTD_PKG=("zstd-$new"); fi
+}
+
+# The one dnf transaction, with the user's and our excludes lifted for it.
+dnf_install_driver() {  # extra dnf options...
+  local neg_repo
+  # shellcheck disable=SC2059
+  neg_repo=$(printf "$NEGATIVO_REPO_BASE" "$(fedora_release)")
+  dnf_noexcl install --allowerasing \
+    --repofrompath="signed-nvidia-negativo17,$neg_repo" \
+    --setopt=signed-nvidia-negativo17.gpgcheck=1 \
+    --setopt=signed-nvidia-negativo17.gpgkey="$NEGATIVO_GPGKEY" \
+    --setopt=signed-nvidia-negativo17.includepkgs=nvidia-driver-selinux \
+    "$@" "${ZSTD_PKG[@]}" "${KERNEL_FILES[@]}" "$KMOD_RPM" "${NVRPMS[@]}"
+}
+
 cmd_update() {
   need_root update
   preflight
@@ -1182,9 +1442,16 @@ cmd_update() {
   [[ -r $KEY_PATH ]] || fetch_key
   key_enrolled || die "the Universal Blue key is not enrolled yet. Run: sudo $PROG setup"
 
-  WORKDIR=$(mktemp -d /var/tmp/${PROG}.XXXXXXXX)
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROG}.XXXXXXXX")
   load_state
   progress 2 "$UPDATE_STEPS" "Downloading the new driver"
+  # Don't download 800 MB first if its kernel can't be had anyway.
+  local hint
+  if hint=$(image_kernel_label 2>/dev/null); then
+    find_kernel "$hint"
+    [[ $KERNEL_AVAILABLE != 0 ]] \
+      || die_code "$EX_UNAVAILABLE" "this driver needs kernel $hint, which Fedora doesn't offer right now. Nothing was changed."
+  fi
   fetch_image
   progress 3 "$UPDATE_STEPS" "Checking the download"
   inspect_kmod
@@ -1196,12 +1463,14 @@ cmd_update() {
     return 0
   fi
 
-  local newest
+  local newest cur=""
   newest=$(newest_installed_kernel)
-  if [[ -n $newest && $newest != "$KVER" ]] \
-     && [[ $(printf '%s\n%s\n' "$newest" "$KVER" | sort -V | tail -n1) == "$newest" ]] \
-     && (( ! ALLOW_DOWNGRADE )); then
-    warn "image kernel $KVER is older than installed kernel $newest."
+  installed_kmod_info
+  if installed_is_ublue; then cur=$INST_KERNEL; fi
+  # A first install takes the driver's kernel even if a newer one is
+  # installed (Fedora keeps both). A working setup never goes back.
+  if [[ -n $cur ]] && ver_lt "$KVER" "$cur" && (( ! ALLOW_DOWNGRADE )); then
+    warn "image kernel $KVER is older than your driver's kernel $cur."
     warn "Universal Blue usually catches up within a few days. Nothing changed. (--allow-downgrade to force)"
     progress "$UPDATE_STEPS" "$UPDATE_STEPS" "Nothing changed: the image kernel is older than the installed one"
     return 0
@@ -1217,52 +1486,44 @@ cmd_update() {
     (( DRY_RUN )) || confirm "Switch to the Universal Blue signed driver?" || die "cancelled"
   fi
 
-  local ver=${KVER%.x86_64} pkgs=() p
-  for p in "${KERNEL_PKGS[@]}"; do
-    [[ $p == kernel-modules-extra ]] && ! rpm -q kernel-modules-extra >/dev/null 2>&1 && continue
-    pkgs+=("$p-$ver")
-  done
-  local nvrpms=("$RPMDIR"/nvidia/*.rpm)
-  (( ${#nvrpms[@]} )) || die "image has no driver RPMs in /rpms/nvidia"
+  NVRPMS=("$RPMDIR"/nvidia/*.rpm)
+  (( ${#NVRPMS[@]} )) || die "image has no driver RPMs in /rpms/nvidia"
 
-  local fed neg_repo
-  fed=$(fedora_release)
-  # shellcheck disable=SC2059
-  neg_repo=$(printf "$NEGATIVO_REPO_BASE" "$fed")
+  progress 4 "$UPDATE_STEPS" "Getting the matching Fedora kernel"
+  log "Getting kernel $KVER"
+  fetch_kernel "$KVER"
+  zstd_update
 
   log "Plan"
   info "kernel:  $KVER  (newest installed: ${newest:-none})"
   info "driver:  NVIDIA $DRIVER_VER  (was: ${DRIVER_VER_OLD:-unknown})"
-  info "packages: ${pkgs[*]} + $(basename "$KMOD_RPM") + ${#nvrpms[@]} driver RPMs"
+  info "packages: ${#KERNEL_FILES[@]} kernel RPMs + $(basename "$KMOD_RPM") + ${#NVRPMS[@]} driver RPMs"
   if (( ${#akmods[@]} )); then info "remove:  ${akmods[*]}"; fi
 
   if (( DRY_RUN )); then
     log "Dry run: resolving the transaction without installing"
-    dnf_noexcl install --assumeno --allowerasing \
-      --repofrompath="signed-nvidia-negativo17,$neg_repo" \
-      --setopt=signed-nvidia-negativo17.gpgkey="$NEGATIVO_GPGKEY" \
-      --setopt=signed-nvidia-negativo17.includepkgs=nvidia-driver-selinux \
-      "${pkgs[@]}" "$KMOD_RPM" "${nvrpms[@]}" || true
+    dnf_install_driver --assumeno || true
     progress "$UPDATE_STEPS" "$UPDATE_STEPS" "Dry run finished; nothing was installed"
     return 0
   fi
 
+  # Last checks before anything changes: dnf.conf can take the hold, and dnf
+  # can resolve and download the whole transaction.
+  excludes_prepare
+  log "Checking that everything can be installed"
+  dnf_install_driver -y --downloadonly \
+    || die_code "$EX_NOT_FETCHED" "dnf can't get everything this driver needs. Nothing was changed."
+
   GRUB_RESTORE=$(grubby --default-kernel)
-  write_excludes
 
   # Install first (with --allowerasing so conflicting RPM Fusion packages
   # are swapped in the same transaction). If this fails, nothing changed.
-  progress 4 "$UPDATE_STEPS" "Installing the new kernel and driver"
+  progress 5 "$UPDATE_STEPS" "Installing the new kernel and driver"
   log "Installing"
-  dnf_noexcl install -y --allowerasing \
-    --repofrompath="signed-nvidia-negativo17,$neg_repo" \
-    --setopt=signed-nvidia-negativo17.gpgcheck=1 \
-    --setopt=signed-nvidia-negativo17.gpgkey="$NEGATIVO_GPGKEY" \
-    --setopt=signed-nvidia-negativo17.includepkgs=nvidia-driver-selinux \
-    "${pkgs[@]}" "$KMOD_RPM" "${nvrpms[@]}"
+  dnf_install_driver -y || die "dnf couldn't install the new kernel and driver"
 
   # Anything left from RPM Fusion that didn't conflict (akmod-nvidia itself).
-  progress 5 "$UPDATE_STEPS" "Removing the old driver"
+  progress 6 "$UPDATE_STEPS" "Removing the old driver"
   local leftover
   mapfile -t leftover < <(rpm -qa --qf '%{NAME}\n' 'akmod-nvidia*' 2>/dev/null | sort -u)
   if (( ${#leftover[@]} )); then
@@ -1277,25 +1538,30 @@ cmd_update() {
     dnf_noexcl remove -y --noautoremove "${stale[@]}"
   fi
 
-  progress 6 "$UPDATE_STEPS" "Preparing the system to start with the new driver"
+  progress 7 "$UPDATE_STEPS" "Preparing the system to start with the new driver"
   log "Rebuilding initramfs for $KVER"
-  depmod -a "$KVER"
-  dracut --force --kver "$KVER"
+  depmod -a "$KVER" || die "depmod failed for $KVER"
+  dracut --force --kver "$KVER" || die "couldn't build the startup image for $KVER"
 
-  progress 7 "$UPDATE_STEPS" "Checking that the new driver is signed"
+  progress 8 "$UPDATE_STEPS" "Checking that the new driver is signed"
   local ko
   ko=$(find "$MODULES_DIR/$KVER" -name 'nvidia.ko*' -print -quit)
   [[ -n $ko ]] || die "nvidia.ko missing for $KVER after install"
   [[ $(modinfo -F signer "$ko" 2>/dev/null) == *"$UBLUE_SIGNER_MATCH"* ]] || die "installed nvidia.ko is not Universal Blue-signed"
 
-  progress 8 "$UPDATE_STEPS" "Setting the new kernel as the default"
+  progress 9 "$UPDATE_STEPS" "Setting the new kernel as the default"
   carry_kernel_args "$KVER"
   grubby --set-default "/boot/vmlinuz-$KVER" >/dev/null
-  GRUB_RESTORE=""
 
-  save_state
+  # The new driver is in place: now hold it (worked out again from dnf.conf as
+  # it is now). If this fails, dnf.conf goes back byte for byte.
+  tx_begin
+  write_excludes
   protect_backend
-  progress 9 "$UPDATE_STEPS" "Updating the graphics runtime for Flatpak apps"
+  save_state
+  tx_commit
+  GRUB_RESTORE=""
+  progress 10 "$UPDATE_STEPS" "Updating the graphics runtime for Flatpak apps"
   if [[ $DRIVER_VER != "$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null || true)" ]]; then
     fp_prepare "$DRIVER_VER" || warn "the Flatpak graphics runtime couldn't be updated yet; the driver update itself is fine"
   else
@@ -2839,6 +3105,8 @@ Commands:
   update           Install the latest signed driver and its matching Fedora kernel
   check-update     See whether a newer signed driver is available; writes
                    $STATE_DIR/available.json and never installs anything
+  can-install      See whether the driver and its exact Fedora kernel can be had right now
+                   (no root, changes nothing)
   kargs            Report the EAC kernel arguments on each boot entry (--apply adds them)
   mok-cleanup      Queue removal of enrolled MOKs that EAC rejects (e.g. the akmods key)
   restore          Go back to RPM Fusion's akmods driver (--to nouveau: Fedora's built-in
@@ -2862,8 +3130,8 @@ Commands:
 Options:
   -n, --dry-run          Show and resolve what would happen; change nothing
   -y, --yes              Don't ask for confirmation
-      --json             Machine-readable output (status, check, check-update, kargs, mok-cleanup,
-                         flatpak-sync)
+      --json             Machine-readable output (status, check, check-update, can-install, kargs,
+                         mok-cleanup, flatpak-sync)
       --progress         Print "@@PROGRESS <step> <total> <message>" lines (update)
       --password-stdin   Read the one-time MOK password from stdin (setup, mok-cleanup,
                          restore, remove-key; all but setup also need --yes)
@@ -2871,7 +3139,7 @@ Options:
       --apply            Add missing kernel arguments to every boot entry (kargs)
       --no-timer         adopt without the daily update check (turns it off)
       --auto             Unattended mode for the optional auto-install timer (never switches drivers)
-      --allow-downgrade  Install the image kernel even if a newer one is installed
+      --allow-downgrade  Update even if the image's kernel is older than the driver's current one
 
 Exit codes:
   0   ok
@@ -2880,8 +3148,12 @@ Exit codes:
   10  update available (check-update)
   20  reboot required (update, setup, mok-cleanup, kargs, status)
   30  setup incomplete (check, kargs, mok-cleanup --json)
+  40  not available right now: no driver image, or Fedora doesn't offer its exact
+      kernel (update, can-install); nothing was changed
+  41  a signature is missing, wrong or can't be checked (update); nothing was changed
+  42  a download or the test run of the install failed (update); nothing was changed
 
-Settings live in $CONF_FILE (e.g. VERIFY_IMAGE=require, NOTIFY=0, EAC_ARGS=(...)).
+Settings live in $CONF_FILE (e.g. NOTIFY=0, EAC_ARGS=(...)).
 EOF
 }
 
@@ -2914,7 +3186,7 @@ main() {
   set_colors
 
   case $cmd in
-    status|check|check-update|kargs|mok-cleanup|flatpak-sync) ;;
+    status|check|check-update|can-install|kargs|mok-cleanup|flatpak-sync) ;;
     *) (( ! JSON )) || usage_die "--json is not supported by '$cmd'" ;;
   esac
   case $cmd in
@@ -2942,6 +3214,7 @@ main() {
     adopt)        cmd_adopt ;;
     update)       cmd_update ;;
     check-update) cmd_check_update ;;
+    can-install)  cmd_can_install ;;
     kargs)        cmd_kargs ;;
     mok-cleanup)  cmd_mok_cleanup ;;
     restore)      cmd_restore ;;

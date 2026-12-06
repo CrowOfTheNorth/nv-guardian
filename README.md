@@ -206,7 +206,7 @@ are never touched; only `80-fortnite-on-linux.repo` is moved aside.
 
 | | |
 |---|---|
-| **Checks before it trusts** | Pins the Universal Blue key by SHA-256, verifies the container image with cosign when available (`VERIFY_IMAGE=require` to enforce), and refuses any `nvidia.ko` not signed by Universal Blue, both before and after install. |
+| **Checks before it trusts** | Pins the Universal Blue key by SHA-256, only accepts a driver image with Universal Blue's cosign signature (the public key is built in; `skopeo` checks it, since Fedora doesn't package cosign; there's no way to turn this off), only installs kernel packages signed by Fedora, and refuses any `nvidia.ko` not signed by Universal Blue, both before and after install. |
 | **Only touches the kernel and driver** | Doesn't run a full-system `dnf upgrade` unattended. Everything else keeps updating through Discover / `dnf` as normal. |
 | **Discover-safe hold** | Writes the hold into `/etc/dnf/dnf.conf`, which both dnf5 and PackageKit read, rather than a dnf5-only override file. Your own `exclude=`/`excludepkgs=` entries are merged in, never dropped (see "Your own dnf excludes"). `sudo signed-nvidia doctor` checks that dnf and Discover both see the full list. |
 | **Never leaves you without a driver** | New packages are installed in one transaction before RPM Fusion leftovers are removed; if anything fails, the GRUB default goes back to your previous kernel. |
@@ -221,7 +221,6 @@ are never touched; only `80-fortnite-on-linux.repo` is moved aside.
 Optional `/etc/signed-nvidia.conf`:
 
 ```bash
-VERIFY_IMAGE=require   # warn (default) | require | off
 NOTIFY=0               # no desktop notifications
 EAC_ARGS=(lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on)
 TEST_NO_GPU=1          # test machines only: carry on without an NVIDIA GPU
@@ -245,7 +244,8 @@ one JSON object; human messages go to stderr.
 |---|---|---|
 | `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `protected`, `nvidia_gpu`, `nvidia_packages`, `flatpak_nvidia_runtimes`, `flatpak_sync_pending`, `test_no_gpu`. Fields that can't be read are `null`. |
 | `check --json` | no | `overall` (`pass`/`warn`/`fail`), `fails`, `warns`, `checks[]` of `{id, status, message, fix_hint}`. Stable ids: `secure_boot`, `tpm`, `iommu`, `lockdown`, `kexec`, `bpf_lsm`, `unsigned_modules`, `module_signer`, `foreign_mok`, `akmod_installed`, `gpu_blacklist`, `kargs`, `flatpak_runtime`. |
-| `check-update --json` | yes | Same object it writes to `/var/lib/signed-nvidia/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `flatpak_runtime_available`, `note`, `error`. |
+| `check-update --json` | yes | Same object it writes to `/var/lib/signed-nvidia/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `kernel_available` (can the exact kernel be had? `null` = couldn't find out), `kernel_source` (`installed`, `repos`, `archive`, `koji`), `flatpak_runtime_available`, `note`, `error`. An update whose kernel can't be had is not reported as available. |
+| `can-install --json` | no | `can_install` (true/false/null), `kernel`, `kernel_source`, `image`, `error`. A quick look at whether `update` could get the driver and its kernel now; downloads no packages. |
 | `kargs --json` | no (root shows every boot entry) | `required[]`, `running_missing[]`, `kernels[]` of `{kernel, missing[]}` or `null`, `boot_entries_ok`, `reboot_required`, `applied`. |
 | `flatpak-sync --json` | yes | `mode` (`now`/`prepare`/`finish`), `flatpak`, `installed[]`, `removed[]`, `failed[]`, `missing_on_remote[]`, `ok`. |
 | `mok-cleanup --json` | no | `delete[]` and `keep[]` of `{subject, sha1}`, `delete_pending`. Lists only; never deletes. |
@@ -271,6 +271,30 @@ MOK password (8–256 characters) from stdin, hash it with `mokutil --generate-h
 via stdin) into a private temp file, pass it with `--hash-file`, and wipe it. The
 password never appears on a command line.
 
+### Where the kernel comes from
+
+The driver only loads on the exact kernel it was built for, and Fedora's repos
+only keep the newest one. `update` looks for that exact version in this order:
+
+1. the enabled repos;
+2. Fedora's updates archive (what `fedora-repos-archive` points to). It keeps
+   past updates but can be weeks behind;
+3. Koji, Fedora's build system, from `data/signed/<key>/`. Koji's normal
+   download paths hold unsigned packages and are never used.
+
+These are single downloads; no repo is added. Each file must be signed with
+Fedora's release key (from `fedora-gpg-keys`) and be exactly the package asked
+for. The kernel RPMs inside Universal Blue's image aren't used: they carry no
+Fedora signature.
+
+A first install takes the driver's kernel even if a newer Fedora kernel is
+installed. Both stay, and the driver's one becomes the default.
+
+`update` downloads and checks everything, and has dnf resolve the whole
+transaction, before it changes anything. The hold in `dnf.conf` is written only
+after the new driver is in place: a failed first install leaves `dnf.conf` byte
+for byte as it was, and a failed update keeps the existing hold.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -281,6 +305,9 @@ password never appears on a command line.
 | 10 | update available (`check-update`) |
 | 20 | done, reboot required (`update`, `setup`, `mok-cleanup`, `kargs`, `restore`, `remove-key`, `status`) |
 | 30 | setup incomplete (`check`, `kargs`, `mok-cleanup --json`) |
+| 40 | not available right now: no driver image for this Fedora version, or Fedora doesn't offer its exact kernel (`update`, `can-install`). Nothing was changed |
+| 41 | a signature is missing, wrong or can't be checked (`update`). Nothing was changed |
+| 42 | a download or the test run of the install failed (`update`). Nothing was changed |
 
 ## Development
 
