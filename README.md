@@ -19,11 +19,31 @@ EAC Linux v2 requires every kernel module to be signed by a well-known key, and 
 
 ## Install
 
+From a checkout (installs to `/usr/local/sbin` and `/etc/systemd/system`):
+
 ```bash
 git clone https://github.com/CrowOfTheNorth/signed-nvidia
 cd signed-nvidia
 sudo make install
 ```
+
+Or as an RPM (normally installed together with NV Guardian):
+
+```bash
+make rpm          # mock build for Fedora 45 x86_64 into dist/ (needs mock)
+make rpm-local    # quick rpmbuild on this machine, no mock
+```
+
+The RPM installs the script as `/usr/bin/signed-nvidia` (Fedora 45 merged
+`/usr/sbin` into `/usr/bin`), the daily check timer (off until setup turns it
+on) and `signed-nvidia-flatpak.service` (enabled; it only runs after an update
+queued Flatpak work). `make rpm` builds from the last commit, never from
+uncommitted files.
+
+Removing the RPM never changes the driver, the keys or the dnf.conf hold. If
+it still manages the driver, it says how to finish properly (reinstall and use
+"Uninstall NV Guardian", or `signed-nvidia restore`), and dnf refuses the
+removal anyway while `/etc/dnf/protected.d/signed-nvidia.conf` exists.
 
 ## Use
 
@@ -212,7 +232,13 @@ Optional `/etc/signed-nvidia.conf`:
 VERIFY_IMAGE=require   # warn (default) | require | off
 NOTIFY=0               # no desktop notifications
 EAC_ARGS=(lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on)
+TEST_NO_GPU=1          # test machines only: carry on without an NVIDIA GPU
 ```
+
+`TEST_NO_GPU=1` is for trying setup in a virtual machine: the "no NVIDIA GPU
+found" check only warns, and `status --json` reports `"test_no_gpu": true`
+(NV Guardian then shows a TEST MODE tag). The driver itself can't load
+without a GPU, so never set it on a real gaming machine.
 
 `EAC_ARGS` is what `kargs` checks and applies. The default follows Epic's published
 requirements (lockdown in integrity mode and kexec disabled, both at boot; IOMMU on
@@ -225,7 +251,7 @@ one JSON object; human messages go to stderr.
 
 | Command | Root? | Output |
 |---|---|---|
-| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `protected`, `flatpak_sync_pending`. Fields that can't be read are `null`. |
+| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `protected`, `flatpak_sync_pending`, `test_no_gpu`. Fields that can't be read are `null`. |
 | `check --json` | no | `overall` (`pass`/`warn`/`fail`), `fails`, `warns`, `checks[]` of `{id, status, message, fix_hint}`. Stable ids: `secure_boot`, `tpm`, `iommu`, `lockdown`, `kexec`, `bpf_lsm`, `unsigned_modules`, `module_signer`, `foreign_mok`, `akmod_installed`, `gpu_blacklist`, `kargs`, `flatpak_runtime`. |
 | `check-update --json` | yes | Same object it writes to `/var/lib/signed-nvidia/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `flatpak_runtime_available`, `note`, `error`. |
 | `kargs --json` | no (root shows every boot entry) | `required[]`, `running_missing[]`, `kernels[]` of `{kernel, missing[]}` or `null`, `boot_entries_ok`, `reboot_required`, `applied`. |

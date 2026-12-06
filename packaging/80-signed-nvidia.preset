@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The Flatpak oneshot only runs after a driver update queued work for it
+# (ConditionPathExists), so it is safe to enable at install time.
+# The daily check timer stays off until setup (or "signed-nvidia timer on")
+# turns it on.
+enable signed-nvidia-flatpak.service
+disable signed-nvidia-check.timer

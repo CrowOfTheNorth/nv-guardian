@@ -36,6 +36,12 @@ NEGATIVO_GPGKEY="https://negativo17.org/repos/RPM-GPG-KEY-slaanesh"
 # boot, plus IOMMU on with passthrough off.
 EAC_ARGS=(lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on)
 NOTIFY=1
+# Test machines only (for example a virtual machine): TEST_NO_GPU=1 skips the
+# "no NVIDIA GPU found" check, so setup can be tried up to the blue screen
+# without a graphics card. status --json reports it as "test_no_gpu", and
+# NV Guardian then shows a TEST MODE tag. The driver itself can't load
+# without a GPU, so never set this on a real gaming machine.
+TEST_NO_GPU=0
 
 # Paths. Not readonly so the offline tests can point them at a temp dir.
 CONF_FILE="/etc/${PROG}.conf"
@@ -227,8 +233,20 @@ preflight() {
   for cmd in podman rpm rpm2cpio cpio dnf grubby mokutil modinfo curl sha256sum flock; do
     command -v "$cmd" >/dev/null || die "missing command: $cmd (try: sudo dnf install $cmd)"
   done
-  lspci -d 10de::0300 2>/dev/null | grep -q . || lspci -d 10de::0302 2>/dev/null | grep -q . \
-    || die "no NVIDIA GPU found; AMD and Intel GPUs don't need this tool"
+  need_nvidia_gpu
+}
+
+nvidia_gpu_present() {
+  lspci -d 10de::0300 2>/dev/null | grep -q . || lspci -d 10de::0302 2>/dev/null | grep -q .
+}
+
+need_nvidia_gpu() {
+  nvidia_gpu_present && return 0
+  if [[ ${TEST_NO_GPU:-0} == 1 ]]; then
+    warn "TEST_NO_GPU=1 in $CONF_FILE: no NVIDIA GPU found, carrying on anyway (test machines only)"
+    return 0
+  fi
+  die "no NVIDIA GPU found; AMD and Intel GPUs don't need this tool"
 }
 
 # ---------------------------------------------------------------------------
@@ -2596,6 +2614,7 @@ cmd_status() {
     printf '"nvidia_flatpak_sync":%s,' "$(json_bool "$nfs")"
     printf '"old_tool_backups":%s,' "$(json_str_array "${backups[@]}")"
     printf '"protected":%s,' "$(json_bool "$protected")"
+    printf '"test_no_gpu":%s,' "$(json_bool "$(( ${TEST_NO_GPU:-0} == 1 ))")"
     printf '"flatpak_sync_pending":%s,' "$(json_opt "$(cat "$(fp_pending_file)" 2>/dev/null || true)")"
     printf '"boot_id":%s,' "$(json_opt "$(boot_id)")"
     printf '"requested_in_boot":{"enroll":%s,"delete":%s,"kargs":%s}' \

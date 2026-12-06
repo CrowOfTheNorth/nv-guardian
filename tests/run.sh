@@ -84,6 +84,23 @@ sn - mok-cleanup --password-stdin; expect "mok-cleanup --password-stdin needs --
 sn - version;             expect "version prints" grep -q '^signed-nvidia [0-9]' <<<"$OUT"
 
 # ---------------------------------------------------------------------------
+echo "# TEST_NO_GPU override"
+cat > "$T/gpu.sh" <<'EOF'
+main() { "$@"; }
+lspci() { if [[ -e $SN_T/has_gpu ]]; then echo "01:00.0 VGA compatible controller: NVIDIA"; fi; }
+EOF
+sn "$T/gpu.sh" need_nvidia_gpu
+expect "no GPU: refuses" test "$RC" = 1
+expect "no GPU: says why" grep -q "no NVIDIA GPU found" <<<"$ERR"
+printf 'TEST_NO_GPU=1\n' > "$T/testgpu.sh"; cat "$T/gpu.sh" >> "$T/testgpu.sh"
+sn "$T/testgpu.sh" need_nvidia_gpu
+expect "TEST_NO_GPU=1: carries on" test "$RC" = 0
+expect "TEST_NO_GPU=1: warns" grep -q "TEST_NO_GPU=1" <<<"$ERR"
+touch "$T/has_gpu"; sn "$T/gpu.sh" need_nvidia_gpu
+expect "GPU present: passes" test "$RC" = 0 -a -z "$ERR"
+rm -f "$T/has_gpu"
+
+# ---------------------------------------------------------------------------
 echo "# JSON helpers and key classification"
 cat > "$T/eval.sh" <<'EOF'
 main() { "$@"; }
@@ -348,6 +365,7 @@ EOF
 rm -f "$T/state/requests"
 sn "$T/req.sh" status --json
 expect "status --json: boot_id reported" test "$(jqv .boot_id)" = boot-A
+expect "status --json: test_no_gpu false by default" test "$(jqv .test_no_gpu)" = false
 expect "status --json: no requests yet" test "$(jqv '.requested_in_boot.enroll')" = null
 cat > "$T/req-setup.sh" <<'EOF'
 source "$SN_T/setup.sh"
