@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0",
+  "version": "0.4.0",
   "kernel": "7.3.6-300.fc45.x86_64",
   "overall": "fail",
   "fails": 3,
@@ -75,6 +75,12 @@
       "id": "kargs",
       "status": "pass",
       "message": "EAC kernel arguments present",
+      "fix_hint": null
+    },
+    {
+      "id": "flatpak_runtime",
+      "status": "pass",
+      "message": "Flatpak NVIDIA graphics runtimes match the driver (620.85.02)",
       "fix_hint": null
     }
   ]

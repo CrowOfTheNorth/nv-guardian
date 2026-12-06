@@ -21,7 +21,7 @@ import sys
 import time
 
 SUCCESS = (0, 10, 20)
-PASSWORD_ACTIONS = ("setup", "mok-cleanup", "restore")
+PASSWORD_ACTIONS = ("setup", "mok-cleanup", "restore", "remove-key")
 
 
 def apply_effects(directory: str, action: str) -> str | None:

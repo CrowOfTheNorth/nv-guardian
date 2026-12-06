@@ -99,6 +99,11 @@ END_TEXT = {
 }
 
 
+FLATPAK_RUNTIME_MISSING = (
+    "⚠ Flatpak games (Steam, Heroic…) may not work until Flathub publishes the matching "
+    "graphics runtime. You can wait, or update anyway.")
+
+
 def parse_release_notes(data: bytes | None) -> str | None:
     """GitHub release JSON → link to NVIDIA's release notes, or None.
 
@@ -341,6 +346,10 @@ class UpdatePage(QObject):
         held = av.held_days is not None and av.held_days >= HELD_WARNING_DAYS
         self.held_label.setText(HELD_SECURITY_TEXT if held else "")
         self.held_label.setVisible(held)
+        # Flathub hasn't published the matching runtime yet: warn, never block.
+        no_runtime = av.flatpak_runtime_available is False
+        self.flatpak_label.setText(FLATPAK_RUNTIME_MISSING if no_runtime else "")
+        self.flatpak_label.setVisible(no_runtime)
         self._update_box.setVisible(True)
         self.end_state = None
         self._progress_box.reset()
@@ -400,13 +409,17 @@ class UpdatePage(QObject):
         self.held_label = QLabel()
         self.held_label.setWordWrap(True)
         self.held_label.setFont(bold_font(self.held_label))
+        self.flatpak_label = QLabel()
+        self.flatpak_label.setWordWrap(True)
+        self.flatpak_label.setVisible(False)
         what_title = QLabel("What happens")
         what_title.setFont(bold_font(what_title))
         self.what_label = QLabel()
         self.what_label.setWordWrap(True)
         self.notes_label = QLabel(NOTES_UNAVAILABLE)
         self.notes_label.setOpenExternalLinks(True)
-        for w in (self.held_label, what_title, self.what_label, self.notes_label):
+        for w in (self.held_label, self.flatpak_label, what_title, self.what_label,
+                  self.notes_label):
             ul.addWidget(w)
 
         self._progress_box = ProgressPanel()

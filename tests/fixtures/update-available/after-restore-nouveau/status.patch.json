@@ -1,0 +1,11 @@
+{
+  "installed_kmod": {},
+  "managed_kernel": null,
+  "managed_driver": null,
+  "image_digest": null,
+  "check_timer": "disabled",
+  "reboot_required": false,
+  "protected": false,
+  "akmod_installed": false,
+  "loaded_driver": null
+}

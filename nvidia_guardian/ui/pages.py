@@ -7,8 +7,10 @@ Setup page.
 
 Settings apply as soon as they change, like other KDE apps: there is no Save
 button. Choices that need root (the daily update check, going back to the
-RPM Fusion driver, removing fortnite-on-linux) ask for the password through
-the controller, and the page shows the real state again afterwards.
+RPM Fusion driver, removing fortnite-on-linux or nvidia-flatpak-sync) ask for
+the password through the controller, and the page shows the real state again
+afterwards. "Uninstall NV Guardian…" opens the Uninstall page; a small
+"Support development" link sits at the very bottom.
 """
 
 from __future__ import annotations
@@ -60,11 +62,20 @@ def _note(text: str = "") -> QLabel:
     return label
 
 
+FLATPAK_FIX_TEXT = ("Flatpak games (Steam, Heroic…) need a graphics runtime from Flathub "
+                    "that matches your NVIDIA driver. NV Guardian can install it now.")
+FLATPAK_WORKING = "Installing the matching graphics runtime…"
+FLATPAK_DONE = "The Flatpak graphics runtime now matches your driver."
+FLATPAK_FAILED = ("Couldn't install the matching graphics runtime. Flathub may not have "
+                  "published it yet; try again later. Copy diagnostics in Settings for the details.")
+
+
 class CompatibilityPage(QWidget):
     """Plain-language pass/fail list for anti-cheat games."""
 
     setup_requested = Signal()
     recheck_requested = Signal()
+    flatpak_fix_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -81,6 +92,19 @@ class CompatibilityPage(QWidget):
         self._list_layout.setSpacing(4)
         layout.addWidget(box)
         self._rows: list[tuple[str, str]] = []
+
+        # Flatpak graphics runtime out of step: fixable here, no setup needed.
+        self.flatpak_box, fl = card()
+        fl.addWidget(_note(FLATPAK_FIX_TEXT))
+        row = QHBoxLayout()
+        self.flatpak_button = QPushButton("Fix now")
+        self.flatpak_button.clicked.connect(lambda: self.flatpak_fix_requested.emit())
+        self.flatpak_status = _note()
+        row.addWidget(self.flatpak_button)
+        row.addWidget(self.flatpak_status, 1)
+        fl.addLayout(row)
+        self.flatpak_box.setVisible(False)
+        layout.addWidget(self.flatpak_box)
 
         note = QLabel("The setup assistant walks you through fixing anything marked ✘.")
         note.setWordWrap(True)
@@ -109,9 +133,18 @@ class CompatibilityPage(QWidget):
                 item.widget().setParent(None)
         self._rows = []
 
+    def set_flatpak_status(self, text: str, busy: bool = False) -> None:
+        self.flatpak_status.setText(text)
+        self.flatpak_button.setEnabled(not busy)
+        if text:
+            self.flatpak_box.setVisible(True)
+
     def show_check(self, check: CheckResult | None) -> None:
         self._clear_rows()
         self.details.clear()
+        flatpak = next((i for i in check.items if i.id == "flatpak_runtime"), None) if check else None
+        self.flatpak_box.setVisible((flatpak is not None and flatpak.status != "pass")
+                                    or bool(self.flatpak_status.text()))
         if check is None:
             self.summary.setText(NO_CHECK)
             return
@@ -156,6 +189,25 @@ OLD_TOOL_TEXT = ("NV Guardian has taken over from fortnite-on-linux, and its set
 OLD_TOOL_BUTTON = "Remove fortnite-on-linux"
 OLD_TOOL_DONE = "fortnite-on-linux was removed."
 
+OLD_FLATPAK_TITLE = "Remove the old nvidia-flatpak-sync tool?"
+OLD_FLATPAK_TEXT = ("NV Guardian now keeps the Flatpak graphics runtime in step with your "
+                    "driver, and nvidia-flatpak-sync's settings are already backed up. Its "
+                    "program, service and log are still installed, switched off. Removing them "
+                    "deletes only those files.")
+OLD_FLATPAK_BUTTON = "Remove nvidia-flatpak-sync"
+OLD_FLATPAK_DONE = "nvidia-flatpak-sync was removed."
+TAKE_OVER_FLATPAK_TITLE = "Let NV Guardian take over from nvidia-flatpak-sync?"
+TAKE_OVER_FLATPAK_TEXT = ("nvidia-flatpak-sync is still keeping the Flatpak graphics runtime in "
+                          "step with your driver. NV Guardian does this too now, so only one of "
+                          "them should. Taking over switches nvidia-flatpak-sync off and keeps a "
+                          "copy of its settings; your Flatpak runtimes aren't touched.")
+TAKE_OVER_FLATPAK_BUTTON = "Take over"
+
+UNINSTALL_TEXT = ("Puts a driver back (RPM Fusion's, or the open-source nouveau driver) and "
+                  "removes NV Guardian. You'll see a summary before anything changes.")
+SUPPORT_LINK = '<a href="support">Support development</a>'
+
+
 DIAG_TEXT = ("Copies the driver status, the game compatibility check, the last update "
              "check and recent NV Guardian log lines, to paste into a bug report.")
 DIAG_DONE = "Copied to the clipboard."
@@ -187,6 +239,9 @@ class SettingsPage(QWidget):
     timer_requested = Signal(bool)           # turn the daily check on (True) or off
     restore_requested = Signal(bytes)        # the one-time password line, for stdin
     remove_old_tool_requested = Signal()
+    remove_old_flatpak_requested = Signal()
+    uninstall_requested = Signal()
+    support_requested = Signal()
     diagnostics_requested = Signal()
     reboot_requested = Signal()
 
@@ -252,6 +307,22 @@ class SettingsPage(QWidget):
         self.old_tool_card.setVisible(False)
         layout.addWidget(self.old_tool_card)
 
+        # nvidia-flatpak-sync leftovers (likewise).
+        self.old_flatpak_card, fl = card()
+        self.old_flatpak_title = _note(OLD_FLATPAK_TITLE)
+        self.old_flatpak_title.setFont(bold_font(self.old_flatpak_title))
+        fl.addWidget(self.old_flatpak_title)
+        self.old_flatpak_text = _note(OLD_FLATPAK_TEXT)
+        fl.addWidget(self.old_flatpak_text)
+        self.old_flatpak_button = QPushButton(OLD_FLATPAK_BUTTON)
+        self.old_flatpak_button.clicked.connect(lambda: self.remove_old_flatpak_requested.emit())
+        fl.addWidget(self.old_flatpak_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.old_flatpak_status = _note()
+        self.old_flatpak_status.setVisible(False)
+        fl.addWidget(self.old_flatpak_status)
+        self.old_flatpak_card.setVisible(False)
+        layout.addWidget(self.old_flatpak_card)
+
         # Troubleshooting.
         box, dl = card()
         dl.addWidget(_note(DIAG_TEXT))
@@ -278,6 +349,23 @@ class SettingsPage(QWidget):
         self.restore_card.setVisible(False)
         layout.addWidget(self.restore_card)
         self.show_restore_panel(False)
+
+        # Uninstalling (its own page).
+        box, xl = card()
+        title = _note("Uninstall NV Guardian")
+        title.setFont(bold_font(title))
+        xl.addWidget(title)
+        xl.addWidget(_note(UNINSTALL_TEXT))
+        self.uninstall_button = QPushButton("Uninstall NV Guardian…")
+        self.uninstall_button.clicked.connect(lambda: self.uninstall_requested.emit())
+        xl.addWidget(self.uninstall_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(box)
+
+        # A small link at the very bottom.
+        self.support_link = QLabel(SUPPORT_LINK)
+        self.support_link.setTextFormat(Qt.TextFormat.RichText)
+        self.support_link.linkActivated.connect(lambda _url: self.support_requested.emit())
+        layout.addWidget(self.support_link, alignment=Qt.AlignmentFlag.AlignRight)
 
     def _build_restore_panel(self) -> QWidget:
         from nvidia_guardian.ui.setup_assistant import PASSWORD_MAX, PASSWORD_WARNING
@@ -343,7 +431,8 @@ class SettingsPage(QWidget):
         self._clear_skip_requested = False
 
     def show_status(self, status: StatusInfo | None, *, busy: bool = False,
-                    offer_old_tool: bool = False, can_restore: bool = False) -> None:
+                    offer_old_tool: bool = False, offer_old_flatpak: bool = False,
+                    can_restore: bool = False) -> None:
         """The parts that come from the system: daily check, fortnite-on-linux, restore."""
         state = status.check_timer if status is not None else None
         self.timer.setChecked(state == "enabled")
@@ -353,6 +442,10 @@ class SettingsPage(QWidget):
         self.timer_note.setText(self._timer_message or default)
         self.old_tool_card.setVisible(offer_old_tool or not self.old_tool_status.isHidden())
         self.old_tool_button.setEnabled(not busy and offer_old_tool)
+        self.old_flatpak_card.setVisible(offer_old_flatpak
+                                         or not self.old_flatpak_status.isHidden())
+        self.old_flatpak_button.setEnabled(not busy and offer_old_flatpak)
+        self.uninstall_button.setEnabled(not busy)
         self.restore_card.setVisible(can_restore or not self.restore_panel.isHidden())
         self.restore_open_button.setEnabled(not busy)
         self._busy = busy
@@ -377,6 +470,17 @@ class SettingsPage(QWidget):
     def set_old_tool_status(self, text: str) -> None:
         self.old_tool_status.setText(text)
         self.old_tool_status.setVisible(bool(text))
+
+    def set_old_flatpak_mode(self, mode: str) -> None:
+        """``take-over`` (its dnf hook is still active) or ``remove``."""
+        take = mode == "take-over"
+        self.old_flatpak_title.setText(TAKE_OVER_FLATPAK_TITLE if take else OLD_FLATPAK_TITLE)
+        self.old_flatpak_text.setText(TAKE_OVER_FLATPAK_TEXT if take else OLD_FLATPAK_TEXT)
+        self.old_flatpak_button.setText(TAKE_OVER_FLATPAK_BUTTON if take else OLD_FLATPAK_BUTTON)
+
+    def set_old_flatpak_status(self, text: str) -> None:
+        self.old_flatpak_status.setText(text)
+        self.old_flatpak_status.setVisible(bool(text))
 
     def set_diagnostics_status(self, text: str) -> None:
         self.diag_status.setText(text)

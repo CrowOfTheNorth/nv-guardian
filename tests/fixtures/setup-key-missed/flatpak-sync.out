@@ -1,0 +1,5 @@
+==> Installing the Flatpak graphics runtime org.freedesktop.Platform.GL.nvidia-620-85-02 (system, from flathub)
+==> Installing the Flatpak graphics runtime org.freedesktop.Platform.GL32.nvidia-620-85-02 (system, from flathub)
+==> Removing the old Flatpak graphics runtime org.freedesktop.Platform.GL.nvidia-610-43-01 (system)
+==> Removing the old Flatpak graphics runtime org.freedesktop.Platform.GL32.nvidia-610-43-01 (system)
+==> Flatpak graphics runtimes are in step with the NVIDIA driver

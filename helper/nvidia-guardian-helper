@@ -7,7 +7,12 @@ Installed as /usr/libexec/nvidia-guardian/helper and run only through
 It takes exactly one argument, an action from a fixed allowlist, and maps it
 to one fixed ``signed-nvidia`` command line. Nothing else from the caller is
 used: no extra arguments, no environment, no paths. Passwords (setup,
-mok-cleanup, restore) arrive on stdin and go straight to signed-nvidia's stdin.
+mok-cleanup, restore, remove-key) arrive on stdin and go straight to
+signed-nvidia's stdin.
+
+"remove-packages" (the last step of uninstalling) doesn't go through
+signed-nvidia: it removes whichever of the fixed PACKAGE_NAMES are installed
+as RPMs, with dnf.
 
 signed-nvidia must be root-owned and not writable by anyone else
 (/usr/local/sbin or /usr/sbin). A development checkout is accepted only when
@@ -38,7 +43,19 @@ ACTIONS = {
     "timer-off": ("timer", "off"),
     "restore": ("restore", "--password-stdin", "--yes"),
     "remove-old-tool": ("remove-fortnite-on-linux", "--yes"),
+    "remove-old-flatpak-sync": ("remove-nvidia-flatpak-sync", "--yes"),
+    "flatpak-sync": ("flatpak-sync",),
+    "restore-nouveau": ("restore", "--to", "nouveau", "--yes"),
+    "remove-key": ("remove-key", "--password-stdin", "--yes"),
+    "purge": ("purge", "--yes"),
+    "purge-put-back": ("purge", "--yes", "--put-back-old-tools"),
 }
+# Done here, not by signed-nvidia (see remove_packages).
+PACKAGE_ACTIONS = ("remove-packages",)
+# The RPMs that make up NV Guardian (Phase 4B part 2 builds them).
+PACKAGE_NAMES = ("nvidia-guardian", "signed-nvidia")
+RPM = "/usr/bin/rpm"
+DNF = "/usr/bin/dnf"
 # Actions that don't go through signed-nvidia.
 SYSTEM_ACTIONS = {
     "reboot": ("/usr/bin/systemctl", "reboot"),
@@ -92,7 +109,8 @@ def find_signed_nvidia(helper_path=__file__, candidates=SIGNED_NVIDIA_PATHS, saf
 def build_argv(argv, find=find_signed_nvidia):
     """Return (exit_code, argv_to_exec). exit_code is None when argv is valid."""
     if len(argv) != 1:
-        err("expected exactly one action: " + ", ".join([*ACTIONS, *SYSTEM_ACTIONS]))
+        err("expected exactly one action: "
+            + ", ".join([*ACTIONS, *SYSTEM_ACTIONS, *PACKAGE_ACTIONS]))
         return EX_USAGE, None
     action = argv[0]
     if action in RESERVED_ACTIONS:
@@ -100,6 +118,8 @@ def build_argv(argv, find=find_signed_nvidia):
         return EX_USAGE, None
     if action in SYSTEM_ACTIONS:
         return None, list(SYSTEM_ACTIONS[action])
+    if action in PACKAGE_ACTIONS:
+        return None, [action]
     if action not in ACTIONS:
         err(f"unknown action: {action!r}")
         return EX_USAGE, None
@@ -110,6 +130,31 @@ def build_argv(argv, find=find_signed_nvidia):
     return None, [backend, *ACTIONS[action]]
 
 
+def installed_packages(run=None):
+    """Which of PACKAGE_NAMES are installed (rpm -q, one name per line)."""
+    import subprocess
+
+    run = run or subprocess.run
+    found = []
+    for name in PACKAGE_NAMES:
+        r = run([RPM, "-q", "--qf", "%{NAME}\n", name], env=CLEAN_ENV,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if r.returncode == 0 and r.stdout.strip() == name:
+            found.append(name)
+    return found
+
+
+def remove_packages(run=None, execve=os.execve):
+    names = installed_packages(run)
+    if not names:
+        print("No NV Guardian packages are installed; nothing to remove.", flush=True)
+        return 0
+    print("Removing: " + " ".join(names), flush=True)
+    cmd = [DNF, "remove", "-y", "--noautoremove", *names]
+    execve(cmd[0], cmd, CLEAN_ENV)
+    return 1  # not reached
+
+
 def main(argv):
     code, cmd = build_argv(argv)
     if code is not None:
@@ -117,6 +162,8 @@ def main(argv):
     if os.geteuid() != 0:
         err("must run as root (via pkexec)")
         return EX_USAGE
+    if cmd == ["remove-packages"]:
+        return remove_packages()
     os.execve(cmd[0], cmd, CLEAN_ENV)
     return 1  # not reached
 

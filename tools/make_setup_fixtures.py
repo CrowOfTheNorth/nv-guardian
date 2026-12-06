@@ -37,6 +37,7 @@ CHECK_MESSAGES = {
     "akmod_installed": "akmod-nvidia (RPM Fusion) not installed",
     "gpu_blacklist": "nouveau and nova_core are blacklisted and not loaded",
     "kargs": "EAC kernel arguments present",
+    "flatpak_runtime": "Flatpak NVIDIA graphics runtimes match the driver (620.85.02)",
 }
 FAIL_MESSAGES = {
     "secure_boot": ("Secure Boot is disabled", "enable Secure Boot in firmware setup"),
@@ -65,6 +66,8 @@ def status(boot: str, **changes) -> dict:
         "secure_boot": True, "ublue_key_enrolled": True, "ublue_key_pending": False,
         "akmods_mok_enrolled": False, "foreign_moks": [], "mok_delete_pending": False,
         "akmod_installed": False, "fortnite_on_linux": False,
+        "nvidia_flatpak_sync": False, "old_tool_backups": [], "protected": True,
+        "flatpak_sync_pending": None,
         "boot_id": boot, "requested_in_boot": {"enroll": None, "delete": None, "kargs": None},
     }
     req = changes.pop("requested", {})
@@ -78,21 +81,29 @@ def rpmfusion(boot: str, **changes) -> dict:
     base = dict(module_signer="akmods local key", installed_kmod={}, managed_kernel=None,
                 managed_driver=None, image_digest=None, last_update=None,
                 check_timer="disabled", ublue_key_enrolled=False, akmods_mok_enrolled=True,
-                foreign_moks=["akmods local key"], akmod_installed=True)
+                foreign_moks=["akmods local key"], akmod_installed=True, protected=False)
     base.update(changes)
     return status(boot, **base)
 
 
-def check(*failing: str) -> dict:
+FLATPAK_BEHIND = ("Flatpak NVIDIA graphics runtime for 620.85.02 is missing "
+                  "(installed: org.freedesktop.Platform.GL.nvidia-610-43-01)")
+
+
+def check(*failing: str, warn: tuple[str, ...] = ()) -> dict:
     items = []
     for cid, msg in CHECK_MESSAGES.items():
-        if cid in failing:
+        if cid in warn:
+            items.append({"id": cid, "status": "warn", "message": FLATPAK_BEHIND,
+                          "fix_hint": "sudo signed-nvidia flatpak-sync"})
+        elif cid in failing:
             m, hint = FAIL_MESSAGES[cid]
             items.append({"id": cid, "status": "fail", "message": m, "fix_hint": hint})
         else:
             items.append({"id": cid, "status": "pass", "message": msg, "fix_hint": None})
-    return {"version": "0.2.0", "kernel": KERNEL, "overall": "fail" if failing else "pass",
-            "fails": len(failing), "warns": 0, "checks": items}
+    overall = "fail" if failing else "warn" if warn else "pass"
+    return {"version": "0.4.0", "kernel": KERNEL, "overall": overall,
+            "fails": len(failing), "warns": len(warn), "checks": items}
 
 
 def kargs(missing: bool) -> dict:
@@ -223,13 +234,146 @@ def main() -> None:
     write_state(d, status("boot-1"), check(), kargs(False))
     (d / "system.json").write_text('{"atomic": true}\n', encoding="utf-8")
 
+    # 9. fortnite-on-linux and nvidia-flatpak-sync both still installed.
+    d = fixture("setup-already-both")
+    write_state(d, status("boot-1", fortnite_on_linux=True, nvidia_flatpak_sync=True,
+                          check_timer="not installed", managed_driver=None, managed_kernel=None,
+                          protected=False),
+                check(), kargs(False))
+    write_state(d / "after-adopt", status(
+        "boot-1", fortnite_on_linux=True, nvidia_flatpak_sync=True,
+        old_tool_backups=["80-fortnite-on-linux.repo.bak", "nvidia-flatpak-sync.actions.bak"]),
+        check(), kargs(False))
+
+    phase4b_fixtures()
+
     common_actions()
+    # After common_actions, which gives every fixture a restore that works.
+    write_action(OUT / "uninstall-no-rpmfusion", "restore", [
+        "error: enable RPM Fusion nonfree first: https://rpmfusion.org/Configuration"], 1)
     print(f"wrote setup fixtures in {OUT}")
+
+
+def phase4b_fixtures() -> None:
+    """Machines that finished setup earlier (they get settings.json)."""
+    # The Flatpak runtime is behind the driver: "Fix now" on Game compatibility.
+    d = fixture("flatpak-runtime-behind")
+    write_state(d, status("boot-1"), check(warn=("flatpak_runtime",)), kargs(False))
+    write_state(d / "after-flatpak-sync", status("boot-1"), check(), kargs(False))
+    write_available(d, update=False)
+
+    # An update whose Flatpak runtime isn't on Flathub yet: warn, don't block.
+    d = fixture("update-no-flatpak-runtime")
+    write_state(d, status("boot-1"), check(), kargs(False))
+    write_available(d, update=True, flatpak_runtime_available=False)
+
+    # Set up before 0.4.0 with nvidia-flatpak-sync still active: take over, then remove.
+    d = fixture("old-flatpak-sync")
+    write_state(d, status("boot-1", nvidia_flatpak_sync=True), check(), kargs(False))
+    write_available(d, update=False)
+    write_action(d, "adopt", [
+        "==> Found nvidia-flatpak-sync; signed-nvidia keeps the Flatpak NVIDIA runtimes in step from now on",
+        "systemctl disable nvidia-flatpak-sync.service",
+        "==> Moving its dnf hook aside to /var/lib/signed-nvidia/",
+        "    nvidia-flatpak-sync's script and service file are left in place; remove them with: signed-nvidia remove-nvidia-flatpak-sync",
+        "==> Managing kernel " + KERNEL + " with NVIDIA " + DRIVER,
+        "==> Daily update check turned on"])
+    write_patch(d / "after-adopt", "status",
+                {"old_tool_backups": ["nvidia-flatpak-sync.actions.bak"]})
+
+    # Everything there is to uninstall: both old tools' backups, the packages.
+    d = fixture("uninstall")
+    write_state(d, status("boot-1", old_tool_backups=["80-fortnite-on-linux.repo.bak",
+                                                      "nvidia-flatpak-sync.actions.bak"]),
+                check(), kargs(False))
+    write_available(d, update=False)
+    (d / "packages.txt").write_text("nvidia-guardian\nsigned-nvidia\n", encoding="utf-8")
+
+    # The same, but RPM Fusion's non-free source is off: restore stops at once.
+    d = fixture("uninstall-no-rpmfusion")
+    write_state(d, status("boot-1"), check(), kargs(False))
+    write_available(d, update=False)
+
+
+def write_available(d: Path, *, update: bool, flatpak_runtime_available: bool | None = None) -> None:
+    av = {"checked_at": "2026-12-06T08:00:00-05:00", "last_success_at": "2026-12-06T08:00:00-05:00",
+          "update_available": update, "current_driver": DRIVER, "current_kernel": KERNEL,
+          "available_driver": "625.12.04" if update else DRIVER,
+          "available_kernel": "7.4.2-200.fc45.x86_64" if update else KERNEL,
+          "available_digest": "sha256:abcd", "image": "ghcr.io/ublue-os/akmods-nvidia-open:main-45",
+          "held_since": None, "held_days": 2 if update else None,
+          "flatpak_runtime_available": flatpak_runtime_available, "note": None, "error": None}
+    (d / "available.json").write_text(json.dumps(av, indent=2) + "\n", encoding="utf-8")
 
 
 def write_patch(d: Path, name: str, patch: dict) -> None:
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{name}.patch.json").write_text(json.dumps(patch, indent=2) + "\n", encoding="utf-8")
+
+
+DNF_CHANGED = "    changed: /etc/dnf/dnf.conf (the hold on kernel and NVIDIA packages is removed)"
+NOUVEAU_ARGS = "rd.driver.blacklist=nouveau modprobe.blacklist=nouveau rd.driver.blacklist=nova_core modprobe.blacklist=nova_core nvidia-drm.modeset=1 nvidia-drm.fbdev=1"
+GONE = {"installed_kmod": {}, "managed_kernel": None, "managed_driver": None,
+        "image_digest": None, "check_timer": "disabled", "reboot_required": False,
+        "protected": False}
+
+
+def uninstall_actions(d: Path) -> None:
+    """The uninstall steps (Phase 4B), as signed-nvidia prints them."""
+    write_action(d, "restore", [
+        "==> This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again.",
+        "==> Releasing kernel and NVIDIA packages back to normal updates",
+        DNF_CHANGED,
+        "dnf remove -y --noautoremove kmod-nvidia-" + KERNEL,
+        "dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda kernel-devel-" + KERNEL,
+        "==> Queuing the akmods key; enroll it on the blue screen at next boot",
+        "akmods --force",
+        "    removed: /etc/dnf/protected.d/signed-nvidia.conf",
+        "==> Restored. Reboot. Normal kernel and driver updates are back on."])
+    write_patch(d / "after-restore", "status", {**GONE, "akmod_installed": True})
+    write_action(d, "restore-nouveau", [
+        "==> This removes every NVIDIA driver package and goes back to Fedora's built-in nouveau driver.",
+        "    Anti-cheat games, CUDA and NVIDIA's full gaming performance won't be available with nouveau.",
+        "==> Releasing kernel and NVIDIA packages back to normal updates",
+        DNF_CHANGED,
+        "==> Removing the NVIDIA driver packages: kmod-nvidia-" + KERNEL + " nvidia-driver nvidia-driver-libs",
+        "==> Letting nouveau load again: removing " + NOUVEAU_ARGS + " from every boot entry",
+        "    changed: boot entries (removed " + NOUVEAU_ARGS + " where present)",
+        "    changed: /etc/default/grub (removed " + NOUVEAU_ARGS + " where present)",
+        "==> Rebuilding the startup images so nouveau can load",
+        "==> Removing the Flatpak NVIDIA graphics runtimes",
+        "==> Removing the Flatpak graphics runtime org.freedesktop.Platform.GL.nvidia-620-85-02 (system)",
+        "    removed: Flatpak runtime org.freedesktop.Platform.GL.nvidia-620-85-02 (system)",
+        "==> Removing the Flatpak graphics runtime org.freedesktop.Platform.GL32.nvidia-620-85-02 (system)",
+        "    removed: Flatpak runtime org.freedesktop.Platform.GL32.nvidia-620-85-02 (system)",
+        "    removed: /etc/dnf/protected.d/signed-nvidia.conf",
+        "==> Restored. Reboot. Normal kernel and driver updates are back on."])
+    write_patch(d / "after-restore-nouveau", "status", {**GONE, "akmod_installed": False,
+                                                        "loaded_driver": None})
+    write_action(d, "remove-key", [
+        "==> Queuing the Universal Blue key for removal; confirm it on the blue screen at next boot",
+        "==> Reboot, choose Delete MOK > Continue > Yes, enter the password, Reboot."], 20)
+    write_patch(d / "after-remove-key", "status", {"mok_delete_pending": True})
+    purge = [
+        "==> Removing the anti-cheat kernel arguments signed-nvidia added: " + " ".join(EAC_ARGS),
+        "    changed: boot entries (removed " + " ".join(EAC_ARGS) + ")",
+        "    removed: /etc/systemd/system/signed-nvidia-check.service",
+        "    removed: /etc/systemd/system/signed-nvidia-check.timer",
+        "    removed: /etc/systemd/system/signed-nvidia-flatpak.service",
+        "    removed: /usr/libexec/nvidia-guardian/helper",
+        "    removed: /usr/share/polkit-1/actions/org.katahdin.nvidia-guardian.policy",
+        "    removed: /etc/pki/signed-nvidia/",
+        "    removed: /var/lib/signed-nvidia/",
+        "    removed: /usr/local/sbin/signed-nvidia",
+        "==> Everything signed-nvidia added is removed."]
+    write_action(d, "purge", purge)
+    write_action(d, "purge-put-back", [
+        "    put back: /etc/dnf/repos.override.d/80-fortnite-on-linux.repo",
+        "    put back: /etc/dnf/libdnf5-plugins/actions.d/nvidia-flatpak-sync.actions", *purge])
+    write_action(d, "remove-packages", [
+        "Removing: nvidia-guardian signed-nvidia",
+        "[FAKE BACKEND] (dnf remove -y --noautoremove nvidia-guardian signed-nvidia)",
+        "Complete!"])
 
 
 def common_actions() -> None:
@@ -266,6 +410,24 @@ def common_actions() -> None:
             "    Kept the backup of its dnf override: /var/lib/signed-nvidia/80-fortnite-on-linux.repo.bak",
             "==> fortnite-on-linux removed"])
         write_patch(d / "after-remove-old-tool", "status", {"fortnite_on_linux": False})
+        write_action(d, "remove-old-flatpak-sync", [
+            "==> Removing the old nvidia-flatpak-sync tool",
+            "    /etc/systemd/system/nvidia-flatpak-sync.service",
+            "    /usr/local/bin/nvidia-flatpak-sync.sh",
+            "    /var/log/nvidia-flatpak-sync.log",
+            "    removed: /etc/systemd/system/nvidia-flatpak-sync.service",
+            "    removed: /usr/local/bin/nvidia-flatpak-sync.sh",
+            "    removed: /var/log/nvidia-flatpak-sync.log",
+            "    Kept the backup of its dnf hook: /var/lib/signed-nvidia/nvidia-flatpak-sync.actions.bak",
+            "==> nvidia-flatpak-sync removed"])
+        write_patch(d / "after-remove-old-flatpak-sync", "status", {"nvidia_flatpak_sync": False})
+        write_action(d, "flatpak-sync", [
+            "==> Installing the Flatpak graphics runtime org.freedesktop.Platform.GL.nvidia-620-85-02 (system, from flathub)",
+            "==> Installing the Flatpak graphics runtime org.freedesktop.Platform.GL32.nvidia-620-85-02 (system, from flathub)",
+            "==> Removing the old Flatpak graphics runtime org.freedesktop.Platform.GL.nvidia-610-43-01 (system)",
+            "==> Removing the old Flatpak graphics runtime org.freedesktop.Platform.GL32.nvidia-610-43-01 (system)",
+            "==> Flatpak graphics runtimes are in step with the NVIDIA driver"])
+        uninstall_actions(d)
         settings = d / "settings.json"
         if d.name.startswith("setup-"):
             settings.unlink(missing_ok=True)  # a first run

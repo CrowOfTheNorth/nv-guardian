@@ -1,7 +1,9 @@
 """The one NV Guardian window (plan: "UI layout: one main window").
 
-A left sidebar (icon, name, sections) and a ``QStackedWidget`` of pages:
-Home, Driver update, Game compatibility, Setup, Settings. Tray items, popup
+A left sidebar (icon, name, sections, and About at the bottom) and a
+``QStackedWidget`` of pages: Home, Driver update, Game compatibility, Setup,
+Settings, About, and the Uninstall page (not in the sidebar: it opens from
+the app menu's "Uninstall NV Guardian" entry or from Settings). Tray items, popup
 buttons and in-app buttons all come here via ``show_page``; nothing else
 opens a window except the system password prompt.
 
@@ -42,6 +44,8 @@ PAGE_UPDATE = "update"
 PAGE_COMPAT = "compat"
 PAGE_SETUP = "setup"
 PAGE_SETTINGS = "settings"
+PAGE_ABOUT = "about"
+PAGE_UNINSTALL = "uninstall"
 PAGES = (
     (PAGE_HOME, "Home"),
     (PAGE_UPDATE, "Driver update"),
@@ -49,6 +53,8 @@ PAGES = (
     (PAGE_SETUP, "Setup"),
     (PAGE_SETTINGS, "Settings"),
 )
+BOTTOM_PAGES = ((PAGE_ABOUT, "About"),)
+HIDDEN_PAGES = (PAGE_UNINSTALL,)
 
 WINDOW_SIZE = QSize(940, 720)
 WINDOW_MIN_SIZE = QSize(820, 600)
@@ -141,17 +147,11 @@ class MainWindow(QMainWindow):
             tag.setAlignment(Qt.AlignmentFlag.AlignHCenter)
             tag.setStyleSheet(f"color: {status_colour('fail')}; font-weight: bold;")
             side.addWidget(tag)
-        self.nav = QListWidget()
-        self.nav.setFrameShape(QFrame.Shape.NoFrame)
-        self.nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        for key, text in PAGES:
-            item = QListWidgetItem(text)
-            item.setData(Qt.ItemDataRole.UserRole, key)
-            item.setSizeHint(QSize(0, 36))
-            self.nav.addItem(item)
-        self.nav.setStyleSheet("QListWidget { background: transparent; }")
-        self.nav.currentRowChanged.connect(self._on_nav)
+        self.nav = self._nav_list(PAGES)
         side.addWidget(self.nav, 1)
+        self.nav_bottom = self._nav_list(BOTTOM_PAGES)
+        self.nav_bottom.setFixedHeight(40 * len(BOTTOM_PAGES))
+        side.addWidget(self.nav_bottom)
 
         line = QFrame()
         line.setFrameShape(QFrame.Shape.VLine)
@@ -160,7 +160,7 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self._pages: dict[str, QWidget] = {}
         self._contents: dict[str, QWidget] = {}
-        for key, _text in PAGES:
+        for key in [k for k, _t in PAGES + BOTTOM_PAGES] + list(HIDDEN_PAGES):
             placeholder = QLabel("Loading…")
             self.add_page(key, placeholder)
 
@@ -174,7 +174,9 @@ class MainWindow(QMainWindow):
         # The pages (imported here: they use this module's layout helpers).
         from nvidia_guardian.driver_info import detect
         from nvidia_guardian.ui.home_page import HomePage
+        from nvidia_guardian.ui.about_page import AboutPage
         from nvidia_guardian.ui.pages import CompatibilityPage, SettingsPage
+        from nvidia_guardian.ui.uninstall_page import UninstallPage
         from nvidia_guardian.ui.update_page import UpdatePage
 
         self.home = HomePage(detect_fn or detect)
@@ -184,6 +186,10 @@ class MainWindow(QMainWindow):
         self.add_page(PAGE_COMPAT, self.compat)
         self.settings_page = SettingsPage()
         self.add_page(PAGE_SETTINGS, self.settings_page)
+        self.about = AboutPage()
+        self.add_page(PAGE_ABOUT, self.about)
+        self.uninstall = UninstallPage()
+        self.add_page(PAGE_UNINSTALL, self.uninstall)
         # The Setup page is added by the setup assistant (it needs the controller).
         self.stack.setCurrentWidget(self._pages[PAGE_HOME])
 
@@ -230,9 +236,11 @@ class MainWindow(QMainWindow):
 
     def set_nav_enabled(self, enabled: bool) -> None:
         self.nav.setEnabled(enabled)
+        self.nav_bottom.setEnabled(enabled)
 
     def nav_texts(self) -> list[str]:
-        return [self.nav.item(i).text() for i in range(self.nav.count())]
+        return [lst.item(i).text() for lst in (self.nav, self.nav_bottom)
+                for i in range(lst.count())]
 
     # ---- geometry -----------------------------------------------------------------
 
@@ -249,18 +257,52 @@ class MainWindow(QMainWindow):
 
     # ---- internals ----------------------------------------------------------------
 
-    def _select_nav(self, key: str) -> None:
-        for i in range(self.nav.count()):
-            if self.nav.item(i).data(Qt.ItemDataRole.UserRole) == key:
-                self.nav.blockSignals(True)
-                self.nav.setCurrentRow(i)
-                self.nav.blockSignals(False)
-                return
+    def _nav_list(self, pages) -> QListWidget:
+        nav = QListWidget()
+        nav.setFrameShape(QFrame.Shape.NoFrame)
+        nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        for key, text in pages:
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setSizeHint(QSize(0, 36))
+            nav.addItem(item)
+        nav.setStyleSheet("QListWidget { background: transparent; }")
+        # Arrow keys move the current row; a click on the row that is current
+        # but not highlighted (About or Uninstall is showing) is a click too.
+        nav.currentRowChanged.connect(lambda row, n=nav: self._on_nav(n, row))
+        nav.itemClicked.connect(lambda item, n=nav: self._on_nav(n, n.row(item)))
+        nav.itemActivated.connect(lambda item, n=nav: self._on_nav(n, n.row(item)))
+        return nav
 
-    def _on_nav(self, row: int) -> None:
-        if row < 0:
+    def _select_nav(self, key: str) -> None:
+        """Highlight ``key`` in whichever list has it (none for the Uninstall page).
+
+        The other list keeps its current row and only loses the highlight: a
+        list with no current row picks its first row by itself when it gets
+        focus, which would switch pages on its own."""
+        for nav in (self.nav, self.nav_bottom):
+            row = next((i for i in range(nav.count())
+                        if nav.item(i).data(Qt.ItemDataRole.UserRole) == key), -1)
+            nav.blockSignals(True)
+            if row >= 0:
+                nav.setCurrentRow(row)
+            elif nav.currentRow() < 0 and nav.count():
+                nav.setCurrentRow(0)
+            if row < 0:
+                nav.clearSelection()
+                if nav.hasFocus():
+                    nav.clearFocus()  # no focus frame on a section that isn't showing
+            nav.blockSignals(False)
+
+    def _on_nav(self, nav: QListWidget, row: int) -> None:
+        # A list with no current row (About or Uninstall is showing) picks its
+        # first row by itself when it gets focus, even while the window closes:
+        # only follow it while the window is on screen.
+        if row < 0 or not self.isVisible():
             return
-        key = self.nav.item(row).data(Qt.ItemDataRole.UserRole)
+        key = nav.item(row).data(Qt.ItemDataRole.UserRole)
+        if key == self._showing:
+            return  # already there (a click also changes the current row)
         self._select_nav(self._showing)  # the controller switches once the page is ready
         self.page_requested.emit(key)
 

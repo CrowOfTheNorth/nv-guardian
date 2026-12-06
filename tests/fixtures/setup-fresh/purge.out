@@ -1,0 +1,11 @@
+==> Removing the anti-cheat kernel arguments signed-nvidia added: lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on
+    changed: boot entries (removed lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on)
+    removed: /etc/systemd/system/signed-nvidia-check.service
+    removed: /etc/systemd/system/signed-nvidia-check.timer
+    removed: /etc/systemd/system/signed-nvidia-flatpak.service
+    removed: /usr/libexec/nvidia-guardian/helper
+    removed: /usr/share/polkit-1/actions/org.katahdin.nvidia-guardian.policy
+    removed: /etc/pki/signed-nvidia/
+    removed: /var/lib/signed-nvidia/
+    removed: /usr/local/sbin/signed-nvidia
+==> Everything signed-nvidia added is removed.

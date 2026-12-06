@@ -59,6 +59,7 @@ CHECK_PROBLEMS = {
     "foreign_mok": "An old security key that anti-cheat games reject is still installed.",
     "akmod_installed": "The old RPM Fusion NVIDIA driver is still installed.",
     "gpu_blacklist": "Another graphics driver could take over the NVIDIA card.",
+    "flatpak_runtime": "Flatpak games can't use the NVIDIA driver yet.",
 }
 CHECK_NAMES = {
     "secure_boot": "Secure Boot",
@@ -73,6 +74,7 @@ CHECK_NAMES = {
     "foreign_mok": "No rejected security keys installed",
     "akmod_installed": "Old RPM Fusion driver removed",
     "gpu_blacklist": "Other graphics drivers kept off the NVIDIA card",
+    "flatpak_runtime": "Flatpak graphics runtime matches your driver",
 }
 # The technical names, shown only under "Show details".
 CHECK_TECHNICAL = {
@@ -88,6 +90,7 @@ CHECK_TECHNICAL = {
     "foreign_mok": "enrolled MOKs",
     "akmod_installed": "akmod-nvidia (RPM Fusion)",
     "gpu_blacklist": "nouveau / nova_core blacklist",
+    "flatpak_runtime": "Flatpak GL/GL32 NVIDIA runtimes (org.freedesktop.Platform.GL.nvidia-*)",
 }
 UNKNOWN_PROBLEM = "A readiness check failed."
 NO_STATUS = "Couldn't read the driver status."

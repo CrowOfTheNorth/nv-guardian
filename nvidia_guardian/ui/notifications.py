@@ -11,6 +11,11 @@ notification body) opens the main window's Driver update page, which has the
 1 day / 3 days / 1 week choice inline. When ``notify-send`` is missing or
 fails, the result is the same as Details: the Driver update page opens.
 
+Every other notification (no update available, check results, reboot
+reminders, setup notices, errors) goes through ``NotificationManager.notify``.
+All of them, the update popup included, are built by ``base_args``: app name
+"NV Guardian" and the shield logo, so they all look the same.
+
 ``NotificationManager`` (from the archive) is still the place the controller
 calls; tests use it directly with a fake presenter.
 """
@@ -47,12 +52,25 @@ def snooze_label(days: int) -> str:
     return "1 week" if days == 7 else f"{days} day" + ("" if days == 1 else "s")
 
 
-def notify_send_args(text: str, default_snooze_days: int, icon: str) -> list[str]:
+def base_args(icon: str) -> list[str]:
+    """What every NV Guardian notification carries: our name and the shield logo."""
     return [
         "--app-name", APP_NAME,
         "--icon", icon,
-        "--urgency", "normal",
         "--hint", f"string:desktop-entry:{APP_ID}",
+    ]
+
+
+def message_args(title: str, body: str, icon: str, timeout_ms: int = 8000) -> list[str]:
+    """A plain notification (no buttons)."""
+    return [*base_args(icon), "--urgency", "normal", "--expire-time", str(timeout_ms),
+            title, body]
+
+
+def notify_send_args(text: str, default_snooze_days: int, icon: str) -> list[str]:
+    return [
+        *base_args(icon),
+        "--urgency", "normal",
         "--action", f"{ACTION_UPDATE}=Update now",
         "--action", f"{ACTION_LATER}=Remind me in {snooze_label(default_snooze_days)}",
         "--action", f"{ACTION_SKIP}=Skip this version",
@@ -75,9 +93,14 @@ class NotificationManager(QObject):
     """Shows the update popup and calls back with the user's choice."""
 
     def __init__(self, icon_name: str = APP_ID, parent: QObject | None = None,
-                 use_notify_send: bool = True) -> None:
+                 use_notify_send: bool = True,
+                 launcher: Callable[[str, list[str]], bool] | None = None) -> None:
+        """``launcher(program, args)`` starts a detached process (tests pass a fake)."""
         super().__init__(parent)
         self._icon_name = icon_name
+        self._launcher = launcher or (lambda prog, args: QProcess.startDetached(prog, args)[0])
+        # Without notify-send: show messages some other way (the tray's balloon).
+        self.fallback: Callable[[str, str, int], None] | None = None
         self._use_notify_send = use_notify_send and shutil.which("notify-send") is not None
         self._proc: QProcess | None = None
         self._spent: QProcess | None = None  # last finished notify-send, released on the next popup
@@ -87,6 +110,19 @@ class NotificationManager(QObject):
 
     def is_showing(self) -> bool:
         return self._proc is not None
+
+    @property
+    def icon(self) -> str:
+        return self._icon_name
+
+    def notify(self, title: str, body: str, timeout_ms: int = 8000) -> None:
+        """Every NV Guardian message other than the update popup."""
+        log.info("message: %s: %s", title, body)
+        if self._use_notify_send and self._launcher(
+                "notify-send", message_args(title, body, self._icon_name, timeout_ms)):
+            return
+        if self.fallback is not None:
+            self.fallback(title, body, timeout_ms)
 
     def show_update_available(self, text: str, default_snooze_days: int,
                               callback: Callable[[UpdatePromptResult], None]) -> None:

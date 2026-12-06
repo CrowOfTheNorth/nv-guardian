@@ -32,7 +32,10 @@ log = logging.getLogger(__name__)
 # Keep in step with HELPER_ACTIONS in helper/nvidia-guardian-helper.
 HELPER_ACTIONS = ("check-update", "update", "setup", "mok-cleanup", "kargs", "adopt",
                   "adopt-no-timer", "timer-on", "timer-off", "restore", "remove-old-tool",
-                  "reboot")
+                  "remove-old-flatpak-sync", "flatpak-sync", "restore-nouveau", "remove-key",
+                  "purge", "purge-put-back", "remove-packages", "reboot")
+# The RPMs that make up NV Guardian; keep in step with the helper's PACKAGE_NAMES.
+PACKAGE_NAMES = ("nvidia-guardian", "signed-nvidia")
 READ_COMMANDS = ("status", "check", "kargs")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -136,6 +139,26 @@ class RealBackend:
             return None
         return Command("pkexec", (str(self.helper), action))
 
+    def installed_packages(self) -> list[str]:
+        """Which NV Guardian RPMs are installed (rpm -q needs no root)."""
+        import subprocess
+
+        found = []
+        for name in PACKAGE_NAMES:
+            try:
+                r = subprocess.run(["rpm", "-q", "--qf", "%{NAME}\n", name], capture_output=True,
+                                   text=True, timeout=20, check=False)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if r.returncode == 0 and r.stdout.strip() == name:
+                found.append(name)
+        return found
+
+    def restart_command(self) -> Command:
+        """The final restart after uninstalling: the helper may be gone by then,
+        so ask logind directly (allowed for the user at the desk)."""
+        return Command("systemctl", ("reboot",))
+
 
 DEFAULT_FAKE_LSPCI = ("01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GB203 "
                       "[GeForce RTX 5080] [10de:2c02] (rev a1)\n")
@@ -182,6 +205,17 @@ class FakeBackend:
             return (self.directory / f"{name}.json").read_text(encoding="utf-8")
         except OSError:
             return None
+
+    def installed_packages(self) -> list[str]:
+        """``DIR/packages.txt``: one installed package name per line (none if missing)."""
+        try:
+            text = (self.directory / "packages.txt").read_text(encoding="utf-8")
+        except OSError:
+            return []
+        return [n for n in text.split() if n in PACKAGE_NAMES]
+
+    def restart_command(self) -> Command:
+        return self.action_command("reboot")
 
     def action_command(self, action: str) -> Command | None:
         if action not in HELPER_ACTIONS:

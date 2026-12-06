@@ -11,7 +11,10 @@ Flow:
     a start is tray-only and the window opens from the tray or a popup)
       → run_action() on the same runner; the assistant shows the results
     Settings page: applied at once; the daily check, going back to RPM
-    Fusion and removing fortnite-on-linux run helper actions like the rest
+    Fusion and taking over from / removing the old tools run helper actions
+    like the rest
+    Uninstall page (app menu entry or Settings): runs the steps of
+    ``nvidia_guardian.uninstall`` one after another; one failing stops the rest
 
 One helper action runs at a time. The popup is shown once per update per
 session unless the user snoozes it (then it returns after the snooze) or
@@ -63,28 +66,41 @@ from nvidia_guardian.ui.notifications import (
     UpdatePromptResult,
 )
 from nvidia_guardian.ui.main_window import (
+    PAGE_ABOUT,
     PAGE_COMPAT,
     PAGE_HOME,
     PAGE_SETTINGS,
     PAGE_SETUP,
+    PAGE_UNINSTALL,
     PAGE_UPDATE,
 )
+from nvidia_guardian import links
+from nvidia_guardian import uninstall as un
 from nvidia_guardian.ui.processes import ActionRunner, SnapshotLoader
 
 log = logging.getLogger(__name__)
 
 CHECK_OK_EXITS = frozenset({0, EXIT_UPDATE_AVAILABLE})
 # Helper actions started from the Settings page (their output goes there).
-SETTINGS_ACTIONS = ("timer-on", "timer-off", "restore", "remove-old-tool")
+SETTINGS_ACTIONS = ("timer-on", "timer-off", "restore", "remove-old-tool",
+                    "remove-old-flatpak-sync")
+FLATPAK_BACKUP = "nvidia-flatpak-sync.actions.bak"
 OUTPUT_KEEP_LINES = 2000
 TIMER_FAILED = "Couldn't change the daily check. Copy diagnostics for the details."
 OLD_TOOL_FAILED = ("fortnite-on-linux couldn't be removed; nothing was deleted. "
                    "Copy diagnostics for the details.")
+OLD_FLATPAK_FAILED = ("nvidia-flatpak-sync couldn't be removed; nothing was deleted. "
+                      "Copy diagnostics for the details.")
+TAKE_OVER_FAILED = ("NV Guardian couldn't take over from nvidia-flatpak-sync; nothing was "
+                    "changed. Copy diagnostics for the details.")
+TAKE_OVER_DONE = ("NV Guardian took over from nvidia-flatpak-sync. Its files are still "
+                  "installed, switched off; you can remove them now.")
 
 
 class AppController(QObject):
-    message = Signal(str, str)  # title, body: short feedback, shown by the tray
+    message = Signal(str, str)  # title, body: a desktop notification (shield logo)
     snapshot_changed = Signal(object)
+    quit_requested = Signal()   # "Close NV Guardian" after uninstalling
 
     def __init__(
         self,
@@ -141,6 +157,16 @@ class AppController(QObject):
         # Output of the latest run of each helper action (for diagnostics).
         self._outputs: dict[str, deque[str]] = {}
         self._current_action = ""
+        # Uninstall: the planned steps, the one-time password (only until the
+        # steps that need it are done), and whether everything is removed.
+        self._un_steps: list[un.Step] = []
+        self._un_password: bytes | None = None
+        self._un_removed: list[str] = []
+        self._un_index = -1
+        self.uninstalled = False
+        self._flatpak_takeover = False
+        self.about = main.about
+        self.uninstall_page = main.uninstall
 
     # ---- lifecycle ------------------------------------------------------------
 
@@ -171,10 +197,20 @@ class AppController(QObject):
         self.home.detected.connect(self._on_detected)
         self.compat.setup_requested.connect(self.open_setup)
         self.compat.recheck_requested.connect(self.refresh)
+        self.compat.flatpak_fix_requested.connect(self.fix_flatpak)
         self.settings_page.changed.connect(self.apply_settings_page)
         self.settings_page.timer_requested.connect(self.set_daily_check)
         self.settings_page.restore_requested.connect(self.restore_driver)
         self.settings_page.remove_old_tool_requested.connect(self.remove_old_tool)
+        self.settings_page.remove_old_flatpak_requested.connect(self.old_flatpak_clicked)
+        self.settings_page.uninstall_requested.connect(self.open_uninstall)
+        self.settings_page.support_requested.connect(self.open_support)
+        self.about.url_requested.connect(self.open_url)
+        self.uninstall_page.start_requested.connect(self.start_uninstall)
+        self.uninstall_page.retry_requested.connect(self.retry_uninstall)
+        self.uninstall_page.restart_requested.connect(self.restart_after_uninstall)
+        self.uninstall_page.quit_requested.connect(self.quit_requested.emit)
+        self.uninstall_page.home_requested.connect(self.leave_uninstall)
         self.settings_page.diagnostics_requested.connect(self.copy_diagnostics)
         self.settings_page.reboot_requested.connect(self.reboot)
         self.main.restore_geometry_hex(self.settings.window_geometry)
@@ -319,6 +355,8 @@ class AppController(QObject):
             self.update_tray()
 
     def _save(self) -> None:
+        if self.uninstalled:
+            return  # the settings file was removed on purpose
         try:
             save_settings(self.settings, self._settings_file)
         except OSError as exc:
@@ -335,6 +373,8 @@ class AppController(QObject):
             PAGE_COMPAT: self.open_readiness,
             PAGE_SETUP: self.open_setup,
             PAGE_SETTINGS: self.open_settings,
+            PAGE_ABOUT: self.open_about,
+            PAGE_UNINSTALL: self.open_uninstall,
         }[page]()
 
     def open_home(self) -> None:
@@ -433,6 +473,8 @@ class AppController(QObject):
         return autostart_enabled(self._autostart_file)
 
     def set_autostart(self, enabled: bool) -> None:
+        if self.uninstalled:
+            return
         try:
             set_autostart(enabled, self._autostart_file)
         except OSError as exc:
@@ -463,6 +505,15 @@ class AppController(QObject):
         self.settings_page.show_error(error)
         self.update_tray()
 
+    def offers_old_flatpak(self) -> str:
+        """nvidia-flatpak-sync is installed and NV Guardian manages the driver:
+        "take-over" while its dnf hook is still active, "remove" once it's
+        backed up, "" otherwise."""
+        st = self.snapshot.status if self.snapshot else None
+        if st is None or not st.nvidia_flatpak_sync or not st.managed_driver:
+            return ""
+        return "remove" if FLATPAK_BACKUP in st.old_tool_backups else "take-over"
+
     def offers_old_tool_removal(self) -> bool:
         """fortnite-on-linux is still installed, but NV Guardian took over from it."""
         st = self.snapshot.status if self.snapshot else None
@@ -473,9 +524,12 @@ class AppController(QObject):
         return bool(st is not None and (st.managed_driver or driver_is_ublue(st)))
 
     def _show_settings_status(self) -> None:
+        flatpak = self.offers_old_flatpak()
         self.settings_page.show_status(
             self.snapshot.status if self.snapshot else None, busy=self.busy(),
-            offer_old_tool=self.offers_old_tool_removal(), can_restore=self.can_restore())
+            offer_old_tool=self.offers_old_tool_removal(), offer_old_flatpak=bool(flatpak),
+            can_restore=self.can_restore())
+        self.settings_page.set_old_flatpak_mode(flatpak)
 
     def set_daily_check(self, on: bool) -> bool:
         self.settings_page.set_timer_waiting()
@@ -496,6 +550,190 @@ class AppController(QObject):
         if not self._run("remove-old-tool"):
             self.settings_page.set_old_tool_status(OLD_TOOL_FAILED)
             return False
+        return True
+
+    def old_flatpak_clicked(self) -> bool:
+        """Take over from nvidia-flatpak-sync (adopt again, keeping the daily
+        check as it is), or remove its files once that's done."""
+        page = self.settings_page
+        page.set_old_flatpak_status("Waiting for your password…")
+        if self.offers_old_flatpak() == "take-over":
+            st = self.snapshot.status
+            self._flatpak_takeover = True
+            if self._run("adopt" if st.check_timer == "enabled" else "adopt-no-timer"):
+                return True
+            self._flatpak_takeover = False
+            page.set_old_flatpak_status(TAKE_OVER_FAILED)
+            return False
+        if not self._run("remove-old-flatpak-sync"):
+            page.set_old_flatpak_status(OLD_FLATPAK_FAILED)
+            return False
+        return True
+
+    def fix_flatpak(self) -> bool:
+        from nvidia_guardian.ui.pages import FLATPAK_WORKING, WAITING
+
+        self.compat.set_flatpak_status(WAITING, busy=True)
+        if not self._run("flatpak-sync"):
+            self.compat.set_flatpak_status("", busy=False)
+            return False
+        self.compat.set_flatpak_status(FLATPAK_WORKING, busy=True)
+        return True
+
+    # ---- About / support --------------------------------------------------------------
+
+    def open_about(self) -> None:
+        self.main.show_page(PAGE_ABOUT)
+
+    def open_url(self, url: str) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        log.info("opening %s", url)
+        QDesktopServices.openUrl(QUrl(url))
+
+    def open_support(self) -> None:
+        """Settings' "Support development" link: Sponsors, or the About page
+        while the project's address isn't known yet."""
+        if links.links_ready():
+            self.open_url(links.SPONSORS_URL)
+        else:
+            self.open_about()
+
+    # ---- uninstall --------------------------------------------------------------------
+
+    def open_uninstall(self) -> None:
+        """Fresh choices, unless an uninstall is under way or has stopped part-way."""
+        page = self.uninstall_page
+        started = any(s.state != un.PENDING for s in self._un_steps)
+        if not started and not self.uninstalled:
+            st = self.snapshot.status if self.snapshot else None
+            page.reset(packages=self.backend.installed_packages(),
+                       old_tool_backups=st.old_tool_backups if st else [],
+                       ublue_key_enrolled=st.ublue_key_enrolled if st else None)
+        self.main.show_page(PAGE_UNINSTALL)
+
+    def leave_uninstall(self) -> None:
+        if not any(s.state != un.PENDING for s in self._un_steps):
+            self._un_steps, self._un_password = [], None
+        self.open_home()
+
+    def start_uninstall(self, choices: un.Choices, password: bytes | None) -> bool:
+        if self.busy():
+            return False
+        self._un_steps = un.plan_steps(choices, self.backend.installed_packages())
+        self._un_password = password
+        self._un_removed = []
+        log.info("uninstall: %s", ", ".join(s.key for s in self._un_steps))
+        return self._uninstall_next()
+
+    def retry_uninstall(self) -> bool:
+        for step in self._un_steps:
+            if step.state in (un.FAILED, un.NOT_RUN):
+                step.state = un.PENDING
+        return self._uninstall_next()
+
+    def _uninstall_next(self) -> bool:
+        page = self.uninstall_page
+        index = next((i for i, s in enumerate(self._un_steps) if s.state == un.PENDING), None)
+        if index is None:
+            self._uninstall_done()
+            return True
+        step = self._un_steps[index]
+        self._un_index = index
+        step.state, step.output = un.RUNNING, []
+        page.set_steps(self._un_steps)
+        if step.action is None:
+            self._remove_user_files(step)
+            return self._uninstall_next()
+        stdin = self._un_password if step.password else None
+        if not self._run(step.action, stdin):
+            self._uninstall_step_failed(step, "failed")
+            return False
+        return True
+
+    def _uninstall_step_running(self, action: str) -> bool:
+        if not 0 <= self._un_index < len(self._un_steps):
+            return False
+        step = self._un_steps[self._un_index]
+        return step.state == un.RUNNING and step.action == action
+
+    def _uninstall_step_finished(self, code: int, cancelled: bool) -> None:
+        step = self._un_steps[self._un_index]
+        step.code = code
+        step.output = self.action_output(step.action or "")
+        if code in SUCCESS_EXITS:
+            step.state = un.DONE
+            self._un_removed += un.changed_lines(step.output)
+            if not any(s.password and s.state != un.DONE for s in self._un_steps):
+                self._un_password = None  # no step needs it any more
+            self._uninstall_next()
+            return
+        why = "cancelled" if cancelled else "failed"
+        if step.action == "restore" and any("enable RPM Fusion nonfree first" in line
+                                            for line in step.output):
+            why = "no-rpmfusion"
+        self._uninstall_step_failed(step, why)
+
+    def _uninstall_step_failed(self, step: un.Step, why: str) -> None:
+        log.warning("uninstall step %s stopped (%s)", step.key, why)
+        step.state = un.FAILED
+        for later in self._un_steps[self._un_index + 1:]:
+            later.state = un.NOT_RUN
+        self.uninstall_page.set_steps(self._un_steps)
+        self.uninstall_page.show_failed(why)
+
+    def user_file_targets(self) -> tuple[list[Path], list[Path]]:
+        """(files to remove, folders to remove if then empty)."""
+        from nvidia_guardian.diagnostics import current_log_path, default_log_path
+        from nvidia_guardian.settings import autostart_path, settings_path
+
+        settings_file = self._settings_file or settings_path()
+        log_file = current_log_path() or (None if self.backend.fake else default_log_path())
+        cache = None if self.backend.fake else un.cache_home() / "nvidia-guardian"
+        targets = un.user_file_targets(settings_file, self._autostart_file or autostart_path(),
+                                       log_file, cache)
+        folders = [] if self.backend.fake else [settings_file.parent] + (
+            [log_file.parent] if log_file is not None else [])
+        return targets, folders
+
+    def _remove_user_files(self, step: un.Step) -> None:
+        from nvidia_guardian.diagnostics import stop_file_logging
+
+        targets, folders = self.user_file_targets()
+        log.info("uninstall: removing the user's own files")
+        self.uninstalled = True  # from now on nothing writes settings again
+        stop_file_logging()
+        removed, errors = un.remove_user_files(targets, folders)
+        for path in removed:
+            line = f"removed: {path}"
+            step.output.append(line)
+            self.uninstall_page.append_output(line)
+        for err in errors:
+            log.warning("uninstall: %s", err)
+            self.uninstall_page.append_output(f"couldn't remove {err}")
+        self._un_removed += [f"removed: {p}" for p in removed]
+        step.state = un.DONE
+
+    def _uninstall_done(self) -> None:
+        steps = self._un_steps
+        out = [line for s in steps for line in s.output]
+        enroll = any(un.AKMODS_KEY_QUEUED in line for line in out)
+        delete = any(s.key == un.STEP_KEY and s.code == 20 for s in steps)
+        log.info("uninstall finished")
+        self.uninstall_page.show_done(steps, self._un_removed, enroll_queued=enroll,
+                                      delete_queued=delete)
+        self._un_password = None
+        # signed-nvidia and its files are gone: stop asking it for status.
+        self._timer.stop()
+        self._debounce.stop()
+        self._unwatch()
+        self.notifications.close()
+
+    def restart_after_uninstall(self) -> bool:
+        cmd = self.backend.restart_command()
+        self._on_action_started("restart")
+        self.runner.run("restart", cmd, None)
         return True
 
     def diagnostics_text(self) -> str:
@@ -570,7 +808,9 @@ class AppController(QObject):
             self._outputs[self._current_action].append(line)
         if self._external_action:
             return  # shown in the setup assistant's details
-        if self.update_window.running:
+        if self._uninstall_step_running(self._current_action):
+            self.uninstall_page.append_output(line)
+        elif self.update_window.running:
             self.update_window.append_output(line)
         elif self._current_action == "restore":
             self.settings_page.restore_output_line(line)
@@ -584,6 +824,28 @@ class AppController(QObject):
         if self._external_action:
             self._external_action = False
             log.info("setup action %s exited %s", action, code)
+        elif action == "restart":
+            if not cancelled and code != 0:
+                log.warning("restart exited %s", code)
+                self.uninstall_page.restart_failed()
+            self._current_action = ""
+            return
+        elif self._uninstall_step_running(action):
+            self._current_action = ""
+            self._uninstall_step_finished(code, cancelled)
+            self.update_tray()
+            if not self.uninstalled:
+                self.refresh()
+            return
+        elif action == "flatpak-sync":
+            from nvidia_guardian.ui.pages import CANCELLED, FLATPAK_DONE, FLATPAK_FAILED
+            self.compat.set_flatpak_status(FLATPAK_DONE if code == 0 else CANCELLED if cancelled
+                                           else FLATPAK_FAILED)
+        elif action in ("adopt", "adopt-no-timer") and self._flatpak_takeover:
+            from nvidia_guardian.ui.pages import CANCELLED
+            self._flatpak_takeover = False
+            self.settings_page.set_old_flatpak_status(
+                TAKE_OVER_DONE if code == 0 else CANCELLED if cancelled else TAKE_OVER_FAILED)
         elif action == "update":
             self.update_window.finish(code)
             if not self.update_window.is_visible():
@@ -624,6 +886,10 @@ class AppController(QObject):
             from nvidia_guardian.ui.pages import CANCELLED, OLD_TOOL_DONE
             page.set_old_tool_status(OLD_TOOL_DONE if ok else CANCELLED if cancelled
                                      else OLD_TOOL_FAILED)
+        elif action == "remove-old-flatpak-sync":
+            from nvidia_guardian.ui.pages import CANCELLED, OLD_FLATPAK_DONE
+            page.set_old_flatpak_status(OLD_FLATPAK_DONE if ok else CANCELLED if cancelled
+                                        else OLD_FLATPAK_FAILED)
         elif action == "restore":
             out = self.action_output("restore")
             if ok:

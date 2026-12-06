@@ -68,6 +68,15 @@ def setup_file_logging(path: Path | None = None) -> Path | None:
     return path
 
 
+def stop_file_logging() -> None:
+    """Close the log file (before uninstalling removes it)."""
+    global _file_handler
+    if _file_handler is not None:
+        logging.getLogger().removeHandler(_file_handler)
+        _file_handler.close()
+        _file_handler = None
+
+
 def current_log_path() -> Path | None:
     h = _file_handler
     return Path(h.baseFilename) if isinstance(h, logging.FileHandler) else None

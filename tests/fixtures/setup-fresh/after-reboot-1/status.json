@@ -27,6 +27,10 @@
   "mok_delete_pending": false,
   "akmod_installed": true,
   "fortnite_on_linux": false,
+  "nvidia_flatpak_sync": false,
+  "old_tool_backups": [],
+  "protected": false,
+  "flatpak_sync_pending": null,
   "boot_id": "boot-2",
   "requested_in_boot": {
     "enroll": null,

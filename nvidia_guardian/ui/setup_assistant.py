@@ -194,15 +194,24 @@ DONE_TITLE = "Setup is complete"
 DONE_TEXT = ("Your computer passes every check. NV Guardian is in your system tray and "
              "will let you know when a new driver is available.")
 
-# After taking over from fortnite-on-linux (optional; only on the user's click).
+# After taking over from fortnite-on-linux and/or nvidia-flatpak-sync
+# (optional; only on the user's click).
 PAGE_OLD_TOOL = "old-tool"
-OLD_TOOL_TITLE = "Remove the old fortnite-on-linux tool?"
+OLD_TOOL_TITLE = "Remove the old {tools} tool?"
+OLD_TOOL_TITLE_BOTH = "Remove the old tools?"
 OLD_TOOL_TEXT = (
-    "You're all set. NV Guardian has taken over from fortnite-on-linux, and its settings "
-    "are already backed up. Its program and background timer are still installed, "
-    "switched off. You can remove them now, or keep them; you can also do this later "
-    "in Settings.")
-OLD_TOOL_REMOVED = "fortnite-on-linux was removed."
+    "You're all set. NV Guardian has taken over from {tools}, and the settings it changed "
+    "are already backed up. {what} still installed, switched off. You can remove "
+    "{them} now, or keep {them}; you can also do this later in Settings.")
+OLD_TOOL_WHAT = {
+    "fortnite-on-linux": "fortnite-on-linux's program and background timer are",
+    "nvidia-flatpak-sync": "nvidia-flatpak-sync's program and service are",
+}
+OLD_TOOL_REMOVED = "{tools} removed."
+OLD_TOOL_ACTIONS = {"fortnite-on-linux": "remove-old-tool",
+                    "nvidia-flatpak-sync": "remove-old-flatpak-sync"}
+FINISH_FLATPAK_SYNC = (" It will also keep the Flatpak graphics runtime in step with your "
+                       "driver, so nvidia-flatpak-sync gets switched off.")
 
 CHECKBOX_AUTOSTART = f"Start {APP_NAME} when I sign in"
 CHECKBOX_TIMER = "Check for driver updates every day"
@@ -236,6 +245,15 @@ def password_problem(first: str, second: str) -> str | None:
     if first != second:
         return "The two passwords don't match."
     return None
+
+
+def old_tools_present(st) -> list[str]:
+    """The old tools NV Guardian took over from that are still installed."""
+    if st is None:
+        return []
+    return [name for name, present in (("fortnite-on-linux", st.fortnite_on_linux),
+                                       ("nvidia-flatpak-sync", st.nvidia_flatpak_sync))
+            if present]
 
 
 class Page(QWidget):
@@ -577,6 +595,8 @@ class SetupAssistant(QObject):
             text = FINISH_ALREADY_TEXT.format(version=version)
             if r.via_fortnite:
                 text += FINISH_FORTNITE
+            if st is not None and st.nvidia_flatpak_sync:
+                text += FINISH_FLATPAK_SYNC
             p = Page(STAGE_FINISH, FINISH_ALREADY_TITLE, text)
         else:
             p = Page(STAGE_FINISH, FINISH_SWITCHED_TITLE,
@@ -690,10 +710,17 @@ class SetupAssistant(QObject):
         if action in ("adopt", "adopt-no-timer"):
             self._complete()
             return
-        if action == "remove-old-tool":
-            log.info("fortnite-on-linux removed")
+        if action in OLD_TOOL_ACTIONS.values():
+            self._old_tools_left = [t for t in self._old_tools_left
+                                    if OLD_TOOL_ACTIONS[t] != action]
+            if self._old_tools_left:
+                self._run(OLD_TOOL_ACTIONS[self._old_tools_left[0]])
+                return
+            log.info("old tools removed: %s", ", ".join(self._old_tools_removing))
             self._close()
-            self._controller.message.emit(APP_NAME, OLD_TOOL_REMOVED)
+            self._controller.message.emit(APP_NAME, OLD_TOOL_REMOVED.format(
+                tools=" and ".join(self._old_tools_removing)
+                + (" were" if len(self._old_tools_removing) > 1 else " was")))
             return
         self.recheck()
 
@@ -703,19 +730,31 @@ class SetupAssistant(QObject):
         self._controller.save()
         self._controller.set_autostart(getattr(self, "_autostart_choice", True))
         log.info("setup complete")
-        st = self.facts.status if self.facts else None
-        if st is not None and st.fortnite_on_linux:
-            self._show(self._old_tool_page())
+        tools = old_tools_present(self.facts.status if self.facts else None)
+        if tools:
+            self._show(self._old_tool_page(tools))
         else:
             self._close()
         self.completed.emit()
 
-    def _old_tool_page(self) -> Page:
-        p = Page(PAGE_OLD_TOOL, OLD_TOOL_TITLE, OLD_TOOL_TEXT)
-        p.add_button("keep", "Keep it", self._close)
-        p.add_button("remove", "Remove it", lambda: self._run("remove-old-tool"), default=True)
+    def _old_tool_page(self, tools: list[str]) -> Page:
+        both = len(tools) > 1
+        names = " and ".join(tools)
+        what = "Their programs, timer and service are" if both else OLD_TOOL_WHAT[tools[0]]
+        p = Page(PAGE_OLD_TOOL, OLD_TOOL_TITLE_BOTH if both else OLD_TOOL_TITLE.format(tools=names),
+                 OLD_TOOL_TEXT.format(tools=names, what=what[0].upper() + what[1:],
+                                      them="them"))
+        p.add_button("keep", "Keep them" if both else "Keep it", self._close)
+        p.add_button("remove", "Remove them" if both else "Remove it",
+                     lambda: self._remove_old_tools(tools), default=True)
         p.finish_layout()
         return p
+
+    def _remove_old_tools(self, tools: list[str]) -> None:
+        """One after the other; the page closes when the last one is done."""
+        self._old_tools_removing = list(tools)
+        self._old_tools_left = list(tools)
+        self._run(OLD_TOOL_ACTIONS[tools[0]])
 
     # ---- phone -----------------------------------------------------------------------
 

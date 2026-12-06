@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Uninstall NV Guardian
+Comment=Put a driver back and remove NV Guardian
+Exec=nvidia-guardian --uninstall
+Icon=nvidia-guardian
+Terminal=false
+Categories=Settings;HardwareSettings;
+NoDisplay=false
+StartupNotify=true

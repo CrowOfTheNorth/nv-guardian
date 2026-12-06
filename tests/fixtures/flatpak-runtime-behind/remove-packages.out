@@ -1,0 +1,3 @@
+Removing: nvidia-guardian signed-nvidia
+[FAKE BACKEND] (dnf remove -y --noautoremove nvidia-guardian signed-nvidia)
+Complete!

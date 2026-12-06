@@ -92,7 +92,7 @@ def test_fake_helper_replays(tmp_path):
 
 def test_helper_allowlist_matches_gui():
     h = load_helper()
-    assert set(h.ACTIONS) | set(h.SYSTEM_ACTIONS) == set(HELPER_ACTIONS)
+    assert set(h.ACTIONS) | set(h.SYSTEM_ACTIONS) | set(h.PACKAGE_ACTIONS) == set(HELPER_ACTIONS)
 
 
 def test_helper_maps_actions_to_fixed_argv():

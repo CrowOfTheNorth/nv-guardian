@@ -58,6 +58,9 @@ class AvailableInfo:
     available_kernel: str | None = None
     available_digest: str | None = None
     held_days: int | None = None
+    # Has Flathub published the Flatpak graphics runtime for the new driver?
+    # None: unknown (no Flatpak, offline, or not checked).
+    flatpak_runtime_available: bool | None = None
     note: str | None = None
     error: str | None = None
 
@@ -73,6 +76,7 @@ class AvailableInfo:
             available_kernel=_str(d, "available_kernel"),
             available_digest=_str(d, "available_digest"),
             held_days=_int(d, "held_days"),
+            flatpak_runtime_available=_bool(d, "flatpak_runtime_available"),
             note=_str(d, "note"),
             error=_str(d, "error"),
         )
@@ -122,6 +126,10 @@ class StatusInfo:
     mok_delete_pending: bool | None = None
     foreign_moks: list[str] = field(default_factory=list)
     fortnite_on_linux: bool | None = None
+    nvidia_flatpak_sync: bool | None = None
+    old_tool_backups: list[str] = field(default_factory=list)
+    protected: bool | None = None
+    flatpak_sync_pending: str | None = None
     boot_id: str | None = None
     # The boot in which each change was queued (signed-nvidia records it).
     enroll_requested_boot: str | None = None
@@ -133,6 +141,7 @@ class StatusInfo:
         kmod = d.get("installed_kmod") if isinstance(d.get("installed_kmod"), dict) else {}
         req = d.get("requested_in_boot") if isinstance(d.get("requested_in_boot"), dict) else {}
         moks = d.get("foreign_moks") if isinstance(d.get("foreign_moks"), list) else []
+        backups = d.get("old_tool_backups") if isinstance(d.get("old_tool_backups"), list) else []
         return cls(
             running_kernel=_str(d, "running_kernel"),
             loaded_driver=_str(d, "loaded_driver"),
@@ -153,6 +162,10 @@ class StatusInfo:
             mok_delete_pending=_bool(d, "mok_delete_pending"),
             foreign_moks=[m for m in moks if isinstance(m, str) and m],
             fortnite_on_linux=_bool(d, "fortnite_on_linux"),
+            nvidia_flatpak_sync=_bool(d, "nvidia_flatpak_sync"),
+            old_tool_backups=[b for b in backups if isinstance(b, str) and b],
+            protected=_bool(d, "protected"),
+            flatpak_sync_pending=_str(d, "flatpak_sync_pending"),
             boot_id=_str(d, "boot_id"),
             enroll_requested_boot=_str(req, "enroll"),
             delete_requested_boot=_str(req, "delete"),

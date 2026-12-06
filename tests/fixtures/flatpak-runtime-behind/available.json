@@ -1,0 +1,16 @@
+{
+  "checked_at": "2026-12-06T08:00:00-05:00",
+  "last_success_at": "2026-12-06T08:00:00-05:00",
+  "update_available": false,
+  "current_driver": "620.85.02",
+  "current_kernel": "7.3.6-300.fc45.x86_64",
+  "available_driver": "620.85.02",
+  "available_kernel": "7.3.6-300.fc45.x86_64",
+  "available_digest": "sha256:abcd",
+  "image": "ghcr.io/ublue-os/akmods-nvidia-open:main-45",
+  "held_since": null,
+  "held_days": null,
+  "flatpak_runtime_available": null,
+  "note": null,
+  "error": null
+}

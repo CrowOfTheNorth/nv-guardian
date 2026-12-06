@@ -35,6 +35,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--backend", metavar="PATH", help="path to signed-nvidia")
     parser.add_argument("--helper", metavar="PATH", help="path to the root helper (run via pkexec)")
+    parser.add_argument("--show", action="store_true",
+                        help="open the main window (also when NV Guardian is already running)")
+    parser.add_argument("--uninstall", action="store_true",
+                        help="open the Uninstall page (also when NV Guardian is already running)")
     parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     return parser.parse_args(argv)
 
@@ -80,7 +84,19 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
 
     from nvidia_guardian.diagnostics import setup_file_logging
 
+    from nvidia_guardian.ui.single_instance import InstanceServer, send_to_running, server_name
+
     args = args or parse_args([])
+    app = QApplication(qt_argv)
+    # Already running? Hand over --show / --uninstall (a plain start shows the
+    # window too) and stop here, before anything else starts.
+    name = server_name(fake=bool(args.fake_backend))
+    if send_to_running(name, "uninstall" if args.uninstall else "show"):
+        log.info("%s is already running; asked it to open its window", APP_NAME)
+        return 0
+    instance = InstanceServer()
+    instance.listen(name)
+
     backend = make_backend(args.fake_backend, args.backend, args.helper)
     label = "FAKE BACKEND" if backend.fake else ""
     # The rotating log (a fake run keeps it in its private working copy).
@@ -91,7 +107,6 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     # Let Ctrl+C in a terminal end the Qt event loop.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
-    app = QApplication(qt_argv)
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName(APP_ID)
     app.setWindowIcon(app_icon())
@@ -107,7 +122,13 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
             app.quit()
 
     tray.quit_requested.connect(quit_app)
-    controller.message.connect(tray.show_message)
+    controller.quit_requested.connect(quit_app)
+    instance.command.connect(
+        lambda word: controller.open_uninstall() if word == "uninstall" else controller.open_home())
+    # Every message is a desktop notification with the shield logo (the tray's
+    # balloon only when notify-send is missing).
+    notifications.fallback = tray.show_message
+    controller.message.connect(notifications.notify)
     app.aboutToQuit.connect(controller.stop)
 
     controller.start()
@@ -115,6 +136,10 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     # First run: opens the Setup page while setup isn't done. Once it is
     # confirmed, starts are tray-only (the tray, its menu and popups open the window).
     controller.check_setup_on_startup()
+    if args.uninstall:
+        controller.open_uninstall()
+    elif args.show and not main.isVisible():
+        controller.open_home()
 
     if TrayIcon.is_available():
         app.setQuitOnLastWindowClosed(False)
@@ -125,5 +150,6 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
         controller.open_home()
 
     code = app.exec()
+    instance.close()
     clear_cache()
     return code

@@ -16,11 +16,12 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 | Phase | State |
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
-| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.3.0) |
+| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.0) |
 | 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup assistant | **Done** |
 | 4A. Settings applied at once, daily check, restore, logs, diagnostics, tray-only starts | **Done** |
-| 4B. Packaging and self-update | Not started (waiting for CrowOfTheNorth's go) |
+| 4B part 1. Flatpak runtime sync, guided uninstall, package protection, About/Support | **Done** |
+| 4B part 2. RPM packaging (two packages), self-update, signing key, GitHub release | Not started (waits for CrowOfTheNorth's new GitHub account name) |
 
 What works now:
 
@@ -120,7 +121,34 @@ Normal screens never show internal names (check-update, MOK, kargs, polkit,
 exit codes); those go only in the collapsible log. A test enforces this for
 every fixture scenario.
 
-Not yet: packaging and self-update (Phase 4B).
+Phase 4B part 1 added:
+
+- **Flatpak games:** signed-nvidia keeps the Flatpak NVIDIA graphics runtime
+  (`GL`/`GL32`) matched to the driver. Game compatibility has a "Flatpak
+  graphics runtime matches your driver" item with **Fix now**; the Driver
+  update page warns (never blocks) when Flathub hasn't published the runtime
+  for the new driver yet.
+- **Taking over from nvidia-flatpak-sync**, like fortnite-on-linux: setup
+  does it as part of taking over; a machine set up earlier gets **Take over**
+  and then **Remove nvidia-flatpak-sync** in Settings. Setup offers to remove
+  whichever old tools are still installed.
+- **Uninstall NV Guardian** (app menu entry, or Settings → "Uninstall NV
+  Guardian…"): choose RPM Fusion or nouveau, optionally remove the Universal
+  Blue key (off by default) and put the old tools' settings back, see a
+  summary, then the steps run in order and a failing step stops the rest.
+  The final checklist lists only what the backend reported (`removed:`,
+  `changed:`, `put back:` lines), shows the blue-screen steps if a key was
+  queued, and offers **Restart to finish**.
+- **About** (bottom of the sidebar): version, description, credits, license,
+  **Support NV Guardian ❤** and a note about supporting Universal Blue.
+  Settings ends with a small "Support development" link.
+- **One notification style:** every notification (update available, no update,
+  check results, reboot reminders, setup notices, errors) is sent the same way
+  (`notifications.base_args`): app name "NV Guardian" and the shield logo.
+- **`--show` / `--uninstall`** and one instance per user: starting NV Guardian
+  again (for example from the app menu) opens the running one's window.
+
+Not yet: RPM packaging and self-update (Phase 4B part 2).
 
 ## Requirements (Fedora packages, no venv)
 
@@ -147,7 +175,14 @@ From this folder (no `PYTHONPATH` needed):
 /usr/bin/python3 -m nvidia_guardian --detect   # print GPU + driver as JSON
 /usr/bin/python3 -m nvidia_guardian --version
 /usr/bin/python3 -m nvidia_guardian -v         # debug logging
+/usr/bin/python3 -m nvidia_guardian --show     # open the window (or the running one's)
+/usr/bin/python3 -m nvidia_guardian --uninstall  # open the Uninstall page
 ```
+
+`data/nvidia-guardian.desktop` ("NV Guardian", `--show`) and
+`data/nvidia-guardian-uninstall.desktop` ("Uninstall NV Guardian",
+`--uninstall`) are the two app menu entries; the RPM (Phase 4B part 2)
+installs them.
 
 The examples use `/usr/bin/python3` on purpose: if a venv is active, a plain
 `python3` may be the venv's interpreter instead of Fedora's.
@@ -180,6 +215,17 @@ tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 | `setup-unsupported-gpu` | GeForce GTX 1080: "too old" |
 | `setup-firmware` | Secure Boot and IOMMU off: firmware instructions |
 | `setup-atomic` | Atomic Fedora: not needed there |
+| `setup-already-both` | fortnite-on-linux and nvidia-flatpak-sync both installed: after Continue, "Remove the old tools?" |
+| `flatpak-runtime-behind` | Game compatibility: ⚠ Flatpak runtime, **Fix now** installs it |
+| `update-no-flatpak-runtime` | Update available, but Flathub has no matching runtime yet: warning on the Driver update page |
+| `old-flatpak-sync` | Set up before 0.4.0 with nvidia-flatpak-sync still active: Settings → **Take over**, then **Remove** |
+| `uninstall` | Everything to uninstall: both old tools' backups, the two packages. Settings → Uninstall NV Guardian… |
+| `uninstall-no-rpmfusion` | RPM Fusion's non-free source is off: the uninstall stops at the first step and says why |
+
+**Uninstall** works in every scenario (it's safe: only the fake helper runs).
+In fake mode it removes only files in the working copy (`settings.json`,
+`autostart.desktop`, `guardian.log`); "Restart to finish" replays `reboot`.
+Never try the uninstall with the real backend on a machine you need.
 
 The app works on a private copy of the scenario folder (its path is logged at
 start), so runs never change `tests/fixtures/`. Editing `available.json` in
@@ -278,6 +324,10 @@ so no window appears.
 | `tools/make_setup_fixtures.py` | Writes the `tests/fixtures/setup-*` scenarios | new |
 | `nvidia_guardian/ui/home_page.py` | Home page | replaces the `VisualTestWindow` debug panel |
 | `nvidia_guardian/ui/pages.py` | Game compatibility and Settings pages | new |
+| `nvidia_guardian/uninstall.py`, `ui/uninstall_page.py` | Uninstall steps (order, user files) and the Uninstall page | new |
+| `nvidia_guardian/ui/about_page.py`, `links.py` | About page; every web address, from one `GITHUB_ACCOUNT` constant | new |
+| `nvidia_guardian/ui/single_instance.py` | One instance per user; `--show` / `--uninstall` hand-over | new |
+| `data/*.desktop` | The two app menu entries | new |
 | `nvidia_guardian/icons.py`, `assets/nv-guardian-<size>.png` | CrowOfTheNorth's icon in 16–512 px, used for tray, windows, notifications and the autostart entry. `nv-guardian-source.png` is the 1254 px master: kept in the repo, never loaded, not packaged | new (the archive's NVIDIA-logo `tray-icon.png` was removed) |
 | `helper/` | Root helper + polkit policy (`make install-helper`) | rewrite of the skeleton policy |
 | `tests/` | pytest suite | new |
@@ -398,3 +448,49 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   system can't be swapped out" and "Security monitoring for anti-cheat"; the
   technical names (kernel lockdown, kexec_load_disabled, BPF LSM, …) are in
   the details, with the check id.
+
+## Decisions made in Phase 4B part 1
+
+- **Flatpak sync lives in signed-nvidia** (`flatpak-sync`, ported from CrowOfTheNorth's
+  MIT nvidia-flatpak-sync). `update` prepares it; a oneshot
+  `signed-nvidia-flatpak.service` finishes it after the reboot, for the
+  driver that actually loaded. Only `GL`/`GL32` runtimes whose id matches
+  `org.freedesktop.Platform.GL(32).nvidia-<version>` are touched, never
+  `VAAPI.nvidia` or anything else; an old one is removed only once the new
+  one of the same kind is installed.
+- **Package protection:** while the Universal Blue driver is installed,
+  `/etc/dnf/protected.d/signed-nvidia.conf` makes dnf (and Discover) refuse to
+  remove signed-nvidia. `restore` deletes it as its very last step, so the
+  uninstall can only remove the packages after the driver is back.
+- **Uninstall order:** driver (`restore` / `restore-nouveau`) → key
+  (`remove-key`, optional) → `purge` (or `purge-put-back`) → the user's files
+  (in the app: settings, autostart, logs, cache) → `remove-packages` (in the
+  helper: `dnf remove` of whichever of `nvidia-guardian` and `signed-nvidia`
+  are installed as RPMs; skipped when none are). The one-time password is
+  asked once and kept in memory only until the last step that needs it.
+  "Restart to finish" asks logind directly (`systemctl reboot`), because the
+  helper may be gone by then.
+- **Links:** `nvidia_guardian/links.py` holds `GITHUB_ACCOUNT` (placeholder
+  `YOUR-GITHUB-NAME` until CrowOfTheNorth picks the new account) and `REPO_NAME`; every
+  URL is built from them. While it's the placeholder, the About page's own
+  links are greyed out and Settings' "Support development" opens About. A test
+  makes sure no other module contains a github.com address of ours.
+- **Support** appears only on the About page and as one small link at the
+  bottom of Settings; never in popups, the tray, setup or the uninstall.
+
+## Support the project
+
+NV Guardian is free. If it helps you, you can support its development on
+GitHub Sponsors (the link goes here once the project's GitHub account is
+final; see `.github/FUNDING.yml`).
+
+NV Guardian relies on [Universal Blue](https://universal-blue.org/)'s signed
+drivers. Consider supporting them too.
+
+## Credits
+
+Drivers and signing by [Universal Blue](https://universal-blue.org/);
+`nvidia-driver-selinux` from [negativo17](https://negativo17.org/). The idea
+of using Universal Blue's signed modules on stock Fedora came from AmilieFOSS
+and deandark ([FortniteOnLinux](https://deandark.me/FortniteOnLinux/)). The
+Flatpak runtime sync is ported from nvidia-flatpak-sync (MIT, by CrowOfTheNorth).
