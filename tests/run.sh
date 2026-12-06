@@ -80,6 +80,7 @@ BOOT_ID_FILE="$M/boot_id"
 GUARDIAN_ICON="$M/nvidia-guardian.png"
 STATE_DIR="$SN_T/state"
 LOCK_FILE="$SN_T/lock"
+DNF_CACHE="$SN_T/dnf-cache"
 KEY_DIR="$SN_T/pki"
 KEY_PATH="$SN_T/pki/key.der"
 HASH_DIR="$SN_T"
@@ -1189,6 +1190,8 @@ UK=7.3.6-300.fc45.x86_64
 cat > "$T/up.sh" <<'EOF'
 source "$SN_T/common.sh"
 U="$SN_T/up"
+SN_NEG=0c5d0f470484ae2fc40a9b6597f3008993e8909b   # negativo17's key
+SN_FED=4f50a6114cd5c6976a7f1179655a4b02f577861e   # Fedora's
 WORK_BASE="$SN_T/tmp"
 FEDORA_KEY_DIRS=("$U/keys")
 FEDORA_ARCHIVE_BASE="https://archive.test"
@@ -1243,6 +1246,7 @@ curl() {
   case $url in
     https://archive.test/45/x86_64/*) f="$U/archive/${url##*/}" ;;
     https://koji.test/kernel/7.3.6/300.fc45/data/signed/f577861e/x86_64/*) f="$U/koji/${url##*/}" ;;
+    https://negativo17.org/repos/RPM-GPG-KEY-slaanesh) [[ ! -e $U/no-negativo ]] || return 22; echo negativo17 > "$out"; return 0 ;;
     *) echo "unexpected url $url" >> "$U/bad-urls"; return 22 ;;
   esac
   if (( head )); then if [[ -e $f ]]; then printf 200; else printf 404; fi; return 0; fi
@@ -1251,12 +1255,19 @@ curl() {
   cp "$f" "$out"
 }
 rpmkeys() {
+  if [[ $1 == --delete ]]; then  # the system's key store: $U/keystore
+    echo "$2" >> "$U/deleted-keys"
+    [[ ! -e $U/delete-fails ]] && grep -qxF "$2" "$U/keystore" || return 1
+    sed -i "/^$2\$/d" "$U/keystore"; return 0
+  fi
   if [[ " $* " == *" --import "* ]]; then return 0; fi
   [[ " $* " == *"_pkgverify_level all"* ]] || return 0
   [[ $(head -n1 "${!#}") == fedora ]]
 }
 rpm() {
   case " $* " in
+    " -qa gpg-pubkey "*) [[ ! -e $U/rpmdb-broken ]] || return 1; cat "$U/keystore" ;;
+    *"/negativo17-db "*" gpg-pubkey "*) echo 0c5d0f470484ae2fc40a9b6597f3008993e8909b ;;
     *" gpg-pubkey "*) echo 4f50a6114cd5c6976a7f1179655a4b02f577861e ;;
     *" -qpl "*) echo /lib/modules/7.3.6-300.fc45.x86_64/extra/nvidia/nvidia.ko.xz ;;
     *" -qp "*"NAME"*) sed -n 2p "${!#}" ;;
@@ -1269,6 +1280,15 @@ rpm() {
 }
 dnf() {
   [[ $1 == --setopt=disable_excludes=\* ]] || { echo "excludes not lifted: $*" >> "$U/log"; return 1; }
+  if [[ " $* " == *" install "* ]]; then  # like dnf5: caches the repo, imports its key
+    local k; k=$(grep -o 'signed-nvidia-negativo17.gpgkey=file://[^ ]*' <<<"$*"); k=${k#*file://}
+    [[ $(cat "$k") == negativo17 ]] || echo "no key file for dnf" >> "$U/log"
+    mkdir -p "$DNF_CACHE/signed-nvidia-negativo17-759167a0c108b699/repodata"
+    if [[ " $* " != *" --downloadonly "* ]]; then
+      for k in "$SN_NEG" "$SN_FED"; do grep -qxF "$k" "$U/keystore" || echo "$k" >> "$U/keystore"; done
+      [[ ! -e $U/killed ]] || kill -KILL $BASHPID
+    fi
+  fi
   case " $* " in
     *" repoquery "*" zstd ") echo 1.6.0-1.fc45 ;;
     *" repoquery "*) [[ ! -e $U/offline-fedora ]] || return 1
@@ -1293,6 +1313,7 @@ offer() {  # SOURCE SIGNER
 new_machine() {  # a fresh machine: no NVIDIA driver, an older kernel, odd dnf.conf
   rm -rf "$U" "$T/state" "$M/lib-modules"; rm -f "$T/reboot-required"
   mkdir -p "$U/keys" "$U/repos" "$T/pki" "$T/state"
+  rm -rf "${T:?}/dnf-cache"; mkdir -p "$T/dnf-cache/fedora-0123456789abcdef"; : > "$U/keystore"
   : > "$T/pki/key.der"; : > "$U/keys/RPM-GPG-KEY-fedora-45-x86_64"; : > "$U/installed"; : > "$U/log"; : > "$U/fetched"
   echo 7.2.11-300.fc45.x86_64 > "$U/newest"; echo 1.5.7-6.fc45 > "$U/zstd"
   printf '[main]\n# mine\nexclude = foo  bar\ngpgcheck=1' > "$T/dnf.conf"   # no final newline
@@ -1324,6 +1345,67 @@ new_machine; offer koji fedora; echo 1.6.0-1.fc45 > "$U/zstd"; update
 expect "zstd already current: not named" eval '[[ $RC = 20 ]] && grep -q "left behind" "$U/log"'
 new_machine; printf '%s\n' "${KP[@]/%/-$UK}" > "$U/installed"; update
 expect "kernel already installed: no kernel download" test "$RC $(cat "$U/fetched")" = "20 image"
+
+# negativo17's key and cache: removed again, unless the key was there before.
+# shellcheck disable=SC2034  # used inside eval
+NEG=0c5d0f470484ae2fc40a9b6597f3008993e8909b FED=4f50a6114cd5c6976a7f1179655a4b02f577861e
+OTHER=$(printf '1%.0s' {1..40})
+MARK="$T/state/negativo17-key-added"
+only_ours_gone() { [[ ! -e $T/dnf-cache/signed-nvidia-negativo17-759167a0c108b699 && -d $T/dnf-cache/fedora-0123456789abcdef && ! -e $MARK ]]; }
+keys_are() { [[ $(sort "$U/keystore") == "$(printf '%s\n' "$@" | sort)" ]]; }
+new_machine; offer koji fedora; echo "$OTHER" > "$U/keystore"
+mkdir -p "$T/dnf-cache/signed-nvidia-negativo17-mine" "$T/dnf-cache/negativo17-nvidia-759167a0c108b699"; update
+expect "we added negativo17's key: removed after the install" eval '[[ $RC = 20 ]] && keys_are "$OTHER" "$FED"'
+expect "we added it: nothing else deleted" test "$(cat "$U/deleted-keys")" = "$NEG"
+expect "our cache removed, every other one kept" eval 'only_ours_gone && [[ -d $T/dnf-cache/signed-nvidia-negativo17-mine && -d $T/dnf-cache/negativo17-nvidia-759167a0c108b699 ]]'
+new_machine; offer koji fedora; printf '%s\n' "$NEG" "$OTHER" > "$U/keystore"; update
+expect "negativo17's key was there before: stays" eval '[[ $RC = 20 ]] && keys_are "$NEG" "$OTHER" "$FED"'
+expect "key was there before: no delete tried, cache still cleaned" eval '[[ ! -e $U/deleted-keys ]] && only_ours_gone'
+new_machine; offer koji fedora; touch "$U/install-fails"; update
+expect "failed install, we added the key: removed" eval '[[ $RC = 1 ]] && keys_are "$FED" && only_ours_gone'
+new_machine; offer koji fedora; touch "$U/install-fails"; echo "$NEG" > "$U/keystore"; update
+expect "failed install, key was there before: stays" eval '[[ $RC = 1 ]] && keys_are "$NEG" "$FED" && only_ours_gone'
+new_machine; offer koji fedora; touch "$U/killed"; update 2>/dev/null
+expect "cut off in the middle: the key is left, and noted as ours" eval 'grep -qxF "$NEG" "$U/keystore" && [[ $(cat "$MARK") = "$NEG" ]]'
+rm -rf "${T:?}"/tmp/signed-nvidia.*   # a killed run can't remove its work folder
+rm "$U/killed"; update
+expect "next update: removes the key the cut-off run left" eval '[[ $RC = 20 ]] && keys_are "$FED" && only_ours_gone'
+new_machine; offer koji fedora; touch "$U/delete-fails"; update
+expect "key can't be removed: install is fine, warns, tries again later" eval '[[ $RC = 20 && $(cat "$MARK") = "$NEG" ]] && grep -q "couldn.t be removed" <<<"$ERR"'
+new_machine; offer koji fedora; touch "$U/rpmdb-broken"; update
+expect "keys can't be listed: stops before anything, deletes nothing" eval '[[ $RC = 1 && ! -e $U/deleted-keys ]] && untouched'
+new_machine; offer koji fedora; touch "$U/no-negativo"; update
+expect "negativo17's key can't be downloaded: exit 42, nothing changed" eval '[[ $RC = 42 ]] && untouched'
+# Uninstall: the same rule.
+uninstall_with_key() {  # [1: noted as ours]
+  purge_reset; new_machine; mkdir -p "$T/dnf-cache/signed-nvidia-negativo17-759167a0c108b699"
+  printf '[main]\n' > "$T/dnf.conf"; printf '%s\n' "$NEG" "$OTHER" > "$U/keystore"
+  if [[ ${1:-} ]]; then echo "$NEG" > "$MARK"; fi
+  sn "$T/up.sh" purge --yes
+}
+uninstall_with_key 1
+expect "uninstall, we added the key: removed, with our cache" eval '[[ $RC = 0 ]] && keys_are "$OTHER" && only_ours_gone'
+uninstall_with_key
+expect "uninstall, key was there before: stays, our cache removed" eval '[[ $RC = 0 ]] && keys_are "$NEG" "$OTHER" && only_ours_gone'
+
+# A check that can't confirm the image is genuine (e.g. a new Universal Blue key).
+new_machine; offer koji fedora; echo 7.3.5-300.fc45.x86_64 > "$U/working"
+sn "$T/up.sh" check-update --json
+expect "check, genuine image: offered, unverified false" test "$RC $(jqv '"\(.update_available) \(.unverified)"')" = "10 true false"
+for why in bad-signature unsigned-image; do
+  sed -i 's/^DIGEST=.*/DIGEST=old/' "$T/state/available.state"
+  touch "$U/$why"; sn "$T/up.sh" check-update --json
+  expect "check can't verify ($why): exit 41, nothing offered" test "$RC $(jqv '"\(.update_available) \(.unverified)"')" = "41 null true"
+  expect "check can't verify ($why): the reason is in error" grep -q "isn't signed with Universal Blue's key" <<<"$(jqv .error)"
+  rm "${U:?}/${why:?}"
+done
+touch "$U/offline"; sn "$T/up.sh" check-update --json
+expect "check offline: exit 1, not 'unverified'" test "$RC $(jqv .unverified)" = "1 false"
+rm "$U/offline"; sn "$T/up.sh" check-update --json
+expect "genuine again: offered again" test "$RC $(jqv '"\(.update_available) \(.unverified)"')" = "10 true false"
+printf 'modinfo() { echo somebody; }\n' | cat "$T/up.sh" - > "$T/up-signer.sh"
+sed -i 's/^DIGEST=.*/DIGEST=old/' "$T/state/available.state"; sn "$T/up-signer.sh" check-update --json
+expect "check, driver module signed by someone else: exit 41" test "$RC $(jqv .unverified)" = "41 true"
 
 # Install clicked while the daily check is running.
 new_machine; offer koji fedora; hold_lock 1; update; wait "$HOLDER"

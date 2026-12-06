@@ -14,7 +14,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.4.4"
+readonly PROG_VERSION="0.4.5"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -37,6 +37,8 @@ FEDORA_ARCHIVE_BASE="https://fedoraproject-updates-archive.fedoraproject.org/fed
 KOJI_BASE="https://kojipkgs.fedoraproject.org/packages"
 NEGATIVO_REPO_BASE="https://negativo17.org/repos/nvidia/fedora-%s/x86_64/"
 NEGATIVO_GPGKEY="https://negativo17.org/repos/RPM-GPG-KEY-slaanesh"
+readonly NEGATIVO_REPO_ID="signed-nvidia-negativo17"   # only on dnf's command line, never a repo file
+DNF_CACHE="/var/cache/libdnf5"
 # Kernel command-line arguments EAC v2 needs. `kargs --apply` adds them to
 # every boot entry; `update` copies them onto new kernels if they're missing.
 # Epic requires lockdown in integrity mode and kexec disabled, both set at
@@ -130,6 +132,8 @@ PUT_BACK_OLD=0
 APPLY=0
 NO_TIMER=0
 WORKDIR=""
+NEGATIVO_USED=0
+KEYS_BEFORE=""
 GRUB_RESTORE=""
 HASH_FILE=""
 MOK_PW=""
@@ -188,6 +192,7 @@ cleanup() {
   local rc=$?
   if (( TX_ACTIVE && rc != 0 )); then tx_rollback; fi
   wipe_password
+  if (( NEGATIVO_USED )); then negativo_cleanup || true; fi
   [[ -n $EXCL_STAGE && -d $EXCL_STAGE ]] && rm -rf "$EXCL_STAGE"
   [[ -n $WORKDIR && -d $WORKDIR ]] && rm -rf "$WORKDIR"
   if [[ -n $GRUB_RESTORE && $rc -ne 0 ]]; then
@@ -1034,7 +1039,7 @@ inspect_kmod() {
   local signer
   signer=$(modinfo -F signer "$WORKDIR/ko$ko" 2>/dev/null || true)
   [[ ${signer,,} == *"${UBLUE_SIGNER_MATCH,,}"* ]] \
-    || die "nvidia.ko in the image is signed by '${signer:-nobody}', not Universal Blue; refusing"
+    || die_code "$EX_UNVERIFIED" "nvidia.ko in the image is signed by '${signer:-nobody}', not Universal Blue; refusing"
   info "kernel $KVER, NVIDIA $DRIVER_VER, module signer: $signer"
 }
 
@@ -1234,6 +1239,7 @@ available_json() {
   printf '"kernel_available":%s,' "$(json_bool "${KERNEL_AVAILABLE:-}")"
   printf '"kernel_source":%s,' "$(json_opt "${KERNEL_SOURCE:-}")"
   printf '"flatpak_runtime_available":%s,' "$(json_bool "${CU_FP_AVAIL:-}")"
+  printf '"unverified":%s,' "$(json_bool "${CU_UNVERIFIED:-0}")"
   printf '"error":%s' "$(json_opt "$CU_ERROR")"
   printf '}\n'
 }
@@ -1304,7 +1310,7 @@ cmd_check_update() {
   load_state
   load_available
   WORKDIR=$(mktemp -d "$WORK_BASE/${PROG}.XXXXXXXX")
-  CU_CHECKED_AT=$(date -Is) CU_ERROR="" CU_NOTE=""
+  CU_CHECKED_AT=$(date -Is) CU_ERROR="" CU_NOTE="" CU_UNVERIFIED=0
 
   # Facts first: what is installed and is it Universal Blue-signed?
   installed_kmod_info
@@ -1324,6 +1330,11 @@ cmd_check_update() {
     read -r AV_KERNEL AV_DRIVER <<<"$result"
     AV_DIGEST=$digest
   else
+    if (( $? == EX_UNVERIFIED )); then
+      # Not genuine, or Universal Blue changed its key and this version doesn't
+      # know the new one. An update found earlier can't be installed either.
+      CU_UNVERIFIED=1 AV_UPDATE=""
+    fi
     CU_ERROR="could not inspect $(image_ref): $(last_error_line "$errf")"
   fi
 
@@ -1369,6 +1380,7 @@ cmd_check_update() {
 
   if [[ -n $CU_ERROR ]]; then
     printf '%s\n' "${C_R}error:${C_0} $CU_ERROR" >&2
+    if (( CU_UNVERIFIED )); then return "$EX_UNVERIFIED"; fi
     return 1
   fi
   if [[ $AV_UPDATE == 1 ]]; then return "$EX_UPDATE_AVAILABLE"; fi
@@ -1425,6 +1437,56 @@ cmd_can_install() {
 # ---------------------------------------------------------------------------
 readonly UPDATE_STEPS=10
 
+# One package comes from negativo17. To check it, dnf imports negativo17's
+# signing key into the system's key store and leaves it there, along with a
+# cache of the repo. Both are removed after every run, but the key only if it
+# wasn't there before. Keys that are ours to remove are listed in
+# $STATE_DIR/negativo17-key-added before dnf runs, so after a crash the next
+# update or the uninstall still removes them.
+system_keys() { rpm -qa gpg-pubkey --qf '%{VERSION}\n'; }  # exit 0 and nothing if there are none
+
+negativo_prepare() {
+  local key="$WORKDIR/negativo17.key" db="$WORKDIR/negativo17-db" id ids=""
+  curl -fsSL --retry 3 -o "$key" "$NEGATIVO_GPGKEY" \
+    || die_code "$EX_NOT_FETCHED" "couldn't download negativo17's signing key"
+  mkdir -p "$db"
+  if rpmkeys --dbpath "$db" --import "$key"; then
+    ids=$(rpm --dbpath "$db" -qa gpg-pubkey --qf '%{VERSION}\n') || ids=""
+  fi
+  [[ -n $ids ]] || die_code "$EX_NOT_FETCHED" "negativo17's signing key can't be read"
+  NEGATIVO_USED=1
+  if (( DRY_RUN )); then return 0; fi
+  for id in $ids; do
+    if ! grep -qxF "$id" <<<"$KEYS_BEFORE"; then printf '%s\n' "$id"; fi
+  done > "$STATE_DIR/negativo17-key-added"
+}
+
+negativo_cleanup() {
+  local mark="$STATE_DIR/negativo17-key-added" id now="" d failed=0
+  if [[ -s $mark ]]; then
+    now=$(system_keys) || failed=1
+    while read -r id; do
+      if [[ ! $id =~ ^[0-9a-f]{40,64}$ ]] || ! grep -qxF "$id" <<<"$now"; then continue; fi
+      if rpmkeys --delete "$id" >/dev/null 2>&1; then
+        info "removed: negativo17's signing key (added by this tool)"
+      else
+        failed=1
+      fi
+    done < "$mark"
+  fi
+  if (( failed )); then
+    warn "negativo17's signing key couldn't be removed from the system's key store"
+  else
+    rm -f "$mark"
+  fi
+  # dnf names a repo's cache folder <repo id>-<16 hex digits>.
+  for d in "$DNF_CACHE/$NEGATIVO_REPO_ID"-*; do
+    if [[ -d $d && ! -L $d && ${d##*/} =~ ^$NEGATIVO_REPO_ID-[0-9a-f]{16}$ ]]; then
+      rm -rf --one-file-system "${DNF_CACHE:?}/${d##*/}"
+    fi
+  done
+}
+
 # The driver's 32-bit libraries can pull in a newer libzstd, and the zstd
 # program refuses to run with one that isn't its own version. dracut needs it
 # for the startup image, so on a machine without all updates it must come
@@ -1439,15 +1501,15 @@ zstd_update() {  # sets ZSTD_PKG to zstd-VERSION, or nothing if it's current
 }
 
 # The one dnf transaction, with the user's and our excludes lifted for it.
-dnf_install_driver() {  # extra dnf options...
+dnf_install_driver() {  # extra dnf options... (after negativo_prepare)
   local neg_repo
   # shellcheck disable=SC2059
   neg_repo=$(printf "$NEGATIVO_REPO_BASE" "$(fedora_release)")
   dnf_noexcl install --allowerasing \
-    --repofrompath="signed-nvidia-negativo17,$neg_repo" \
-    --setopt=signed-nvidia-negativo17.gpgcheck=1 \
-    --setopt=signed-nvidia-negativo17.gpgkey="$NEGATIVO_GPGKEY" \
-    --setopt=signed-nvidia-negativo17.includepkgs=nvidia-driver-selinux \
+    --repofrompath="$NEGATIVO_REPO_ID,$neg_repo" \
+    --setopt="$NEGATIVO_REPO_ID.gpgcheck=1" \
+    --setopt="$NEGATIVO_REPO_ID.gpgkey=file://$WORKDIR/negativo17.key" \
+    --setopt="$NEGATIVO_REPO_ID.includepkgs=nvidia-driver-selinux" \
     "$@" "${ZSTD_PKG[@]}" "${KERNEL_FILES[@]}" "$KMOD_RPM" "${NVRPMS[@]}"
 }
 
@@ -1456,6 +1518,9 @@ cmd_update() {
   preflight
   wait_for_lock "$UPDATE_LOCK_WAIT"
   mkdir -p "$STATE_DIR"
+  # Before the first dnf command: which signing keys does the system have?
+  if (( ! DRY_RUN )); then negativo_cleanup; fi   # left by a run that was cut off
+  KEYS_BEFORE=$(system_keys) || die "can't read the system's signing keys (rpm -qa gpg-pubkey)"
   progress 1 "$UPDATE_STEPS" "Checking the Universal Blue security key"
   [[ -r $KEY_PATH ]] || fetch_key
   key_enrolled || die "the Universal Blue key is not enrolled yet. Run: sudo $PROG setup"
@@ -1511,6 +1576,7 @@ cmd_update() {
   log "Getting kernel $KVER"
   fetch_kernel "$KVER"
   zstd_update
+  negativo_prepare
 
   log "Plan"
   info "kernel:  $KVER  (newest installed: ${newest:-none})"
@@ -2658,6 +2724,8 @@ cmd_purge() {
   [[ ! -e $PROTECT_FILE ]] || die "$PROTECT_FILE is still there, so the restore didn't finish. Run: sudo $PROG restore"
   confirm "Remove everything $PROG added?" || die "cancelled"
 
+  if (( ! DRY_RUN )); then negativo_cleanup; fi   # the key only if an update was cut off
+
   local u f files=() dirs=() d
   for u in "$CHECK_TIMER" "${PROG}-check.service" "$UPDATE_TIMER" "${PROG}-update.service" "$FP_FINISH_SERVICE"; do
     if [[ $(unit_state "$u") == enabled ]]; then run systemctl disable --now "$u" || true; fi
@@ -3169,7 +3237,8 @@ Exit codes:
   30  setup incomplete (check, kargs, mok-cleanup --json)
   40  not available right now: no driver image, or Fedora doesn't offer its exact
       kernel (update, can-install); nothing was changed
-  41  a signature is missing, wrong or can't be checked (update); nothing was changed
+  41  a signature is missing, wrong or can't be checked (update, check-update);
+      nothing was changed
   42  a download or the test run of the install failed (update); nothing was changed
   50  another run is still in progress (check-update after waiting a minute,
       update after 30 minutes); nothing was changed
