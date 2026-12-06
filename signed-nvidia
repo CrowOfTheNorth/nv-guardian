@@ -14,7 +14,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.4.0"
+readonly PROG_VERSION="0.4.1"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -301,6 +301,30 @@ mok_is_ublue()     { [[ ${1,,} == *"o=universal blue"* ]]; }
 mok_is_fedora_ca() { [[ ${1,,} == *"ou=fedora secure boot ca"* ]]; }
 mok_trusted()      { mok_is_ublue "$1" || mok_is_fedora_ca "$1"; }
 
+# mok_test_key CERT PATTERN: does `mokutil --test-key` say PATTERN? It exits 1
+# when the key IS enrolled or queued, so its exit code must not reach a pipe
+# (pipefail would turn every "yes" into a "no").
+mok_test_key() {
+  local out
+  out=$(mokutil --test-key "$1" 2>&1) || true
+  grep -qi -- "$2" <<<"$out"
+}
+
+# Queued requests (MokNew, MokDel) are readable by root only, so without root
+# mokutil lists nothing, as if none were queued. Their files still show in
+# efivars: unreadable file + queued by us in this boot = pending.
+# mok_request_hidden VAR: the request exists but we can't read it.
+MOK_GUID="605dab50-e046-4300-abb6-3dd810dd8b23"
+mok_request_hidden() {
+  local f="$EFI_DIR/efivars/$1-$MOK_GUID"
+  [[ -e $f && ! -r $f ]]
+}
+requested_this_boot() {
+  local now
+  now=$(boot_id)
+  [[ -n $now && $(request_boot "$1") == "$now" ]]
+}
+
 mok_subjects() { mokutil "$1" 2>/dev/null | sed -n 's/^ *Subject: *//p' || true; }
 
 secure_boot_state() {
@@ -330,7 +354,16 @@ collect_mok_facts() {
   for s in "${pending[@]}"; do
     if mok_is_ublue "$s"; then UB_PENDING=1; fi
   done
-  if mokutil --list-delete 2>/dev/null | grep -q 'Subject:'; then MOK_DELETE_PENDING=1; fi
+  if [[ -n $(mok_subjects --list-delete) ]]; then MOK_DELETE_PENDING=1; fi
+  # "" (unknown) when something is queued that we can't read and didn't queue.
+  if mok_request_hidden MokNew; then
+    UB_PENDING=""
+    if requested_this_boot ENROLL; then UB_PENDING=1; fi
+  fi
+  if mok_request_hidden MokDel; then
+    MOK_DELETE_PENDING=""
+    if requested_this_boot DELETE; then MOK_DELETE_PENDING=1; fi
+  fi
 }
 
 # One-time MOK password, read from stdin (never from the command line).
@@ -381,12 +414,12 @@ fetch_key() {
 
 key_enrolled() {
   [[ -r $KEY_PATH ]] || return 1
-  mokutil --test-key "$KEY_PATH" 2>&1 | grep -qi "already enrolled"
+  mok_test_key "$KEY_PATH" "already enrolled"
 }
 
 key_pending() {
   [[ -r $KEY_PATH ]] || return 1
-  mokutil --test-key "$KEY_PATH" 2>&1 | grep -qi "enrollment request"
+  mok_test_key "$KEY_PATH" "enrollment request"
 }
 
 # ---------------------------------------------------------------------------
@@ -904,7 +937,7 @@ notify_desktop() {
 BOOT_ID_FILE="/proc/sys/kernel/random/boot_id"
 boot_id() { cat "$BOOT_ID_FILE" 2>/dev/null || true; }
 
-record_request() {  # ENROLL | DELETE | KARGS
+record_request() {  # ENROLL | ENROLL_AKMODS | DELETE | KARGS
   (( DRY_RUN )) && return 0
   mkdir -p "$STATE_DIR"
   local f="$STATE_DIR/requests" id
@@ -1645,7 +1678,7 @@ cmd_mok_cleanup() {
     fi
   done
   local del_pending=0
-  if mokutil --list-delete 2>/dev/null | grep -q 'Subject:'; then del_pending=1; fi
+  if [[ -n $(mok_subjects --list-delete) ]]; then del_pending=1; fi
 
   if (( JSON )); then
     local i first
@@ -2098,20 +2131,22 @@ cmd_flatpak_sync() {
 
 # ---------------------------------------------------------------------------
 # Protection: while the Universal Blue driver is installed, dnf (and
-# PackageKit/Discover, which use it) refuse to remove signed-nvidia, so the
-# hold can't lose its manager. Removed by restore once it has succeeded.
+# PackageKit/Discover, which use it) refuse to remove nv-guardian, the one
+# package this tool ships in, so the hold can't lose its manager. Removed by
+# restore once it has succeeded.
 # ---------------------------------------------------------------------------
-PROTECT_FILE="/etc/dnf/protected.d/${PROG}.conf"
+readonly PROTECT_PKG="nv-guardian"
+PROTECT_FILE="/etc/dnf/protected.d/${PROTECT_PKG}.conf"
 
 protect_backend() {
   [[ -e $PROTECT_FILE ]] && return 0
-  if (( DRY_RUN )); then info "[dry-run] would protect $PROG from removal ($PROTECT_FILE)"; return 0; fi
+  if (( DRY_RUN )); then info "[dry-run] would protect $PROTECT_PKG from removal ($PROTECT_FILE)"; return 0; fi
   mkdir -p "$(dirname "$PROTECT_FILE")"
   printf '# Written by %s while the Universal Blue signed driver is installed.\n# Removed by "%s restore" (or NV Guardian'"'"'s uninstall) after the driver is put back.\n%s\n' \
-    "$PROG" "$PROG" "$PROG" > "$PROTECT_FILE"
+    "$PROG" "$PROG" "$PROTECT_PKG" > "$PROTECT_FILE"
   chmod 0644 "$PROTECT_FILE"
   tx_push "" rm -f "$PROTECT_FILE"
-  info "$PROG is now protected from removal while this driver is installed"
+  info "$PROTECT_PKG is now protected from removal while this driver is installed"
 }
 
 unprotect_backend() {
@@ -2181,13 +2216,25 @@ nouveau_kargs() {
   if (( ${#present[@]} )); then info "the running kernel had: ${present[*]} (gone after the restart)"; fi
 }
 
+# Installed NVIDIA driver packages, one name per line.
+nvidia_packages() { rpm -qa --qf '%{NAME}\n' "${NVIDIA_PKG_GLOBS[@]}" 2>/dev/null | sort -u; }
+
+# Any NVIDIA GL/GL32 Flatpak runtime in the installations we'd clean up?
+fp_any_runtime() {
+  local inst
+  while read -r inst; do
+    if [[ -n $(fp_list "$inst") ]]; then return 0; fi
+  done < <(fp_installations)
+  return 1
+}
+
 restore_to_nouveau() {
   log "This removes every NVIDIA driver package and goes back to Fedora's built-in nouveau driver."
   info "Anti-cheat games, CUDA and NVIDIA's full gaming performance won't be available with nouveau."
   confirm "Continue?" || die "cancelled"
   remove_excludes
   local pkgs=()
-  mapfile -t pkgs < <(rpm -qa --qf '%{NAME}\n' "${NVIDIA_PKG_GLOBS[@]}" 2>/dev/null | sort -u)
+  mapfile -t pkgs < <(nvidia_packages)
   if (( ${#pkgs[@]} )); then
     log "Removing the NVIDIA driver packages: ${pkgs[*]}"
     run dnf_noexcl remove -y --noautoremove "${pkgs[@]}"
@@ -2197,8 +2244,12 @@ restore_to_nouveau() {
   nouveau_kargs
   log "Rebuilding the startup images so nouveau can load"
   run dracut --force --regenerate-all
-  log "Removing the Flatpak NVIDIA graphics runtimes"
-  fp_remove_all
+  if fp_any_runtime; then
+    log "Removing the Flatpak NVIDIA graphics runtimes"
+    fp_remove_all
+  else
+    info "no Flatpak NVIDIA graphics runtimes are installed"
+  fi
   local left
   left=$(modprobe_config 2>/dev/null | grep -E '^blacklist (nouveau|nova_core)$' || true)
   if [[ -n $left ]]; then
@@ -2221,7 +2272,7 @@ restore_to_rpmfusion() {
   if [[ ! -r $AKMODS_CERT ]]; then
     run kmodgenca -a
   fi
-  if ! mokutil --test-key "$AKMODS_CERT" 2>&1 | grep -qi "already enrolled"; then
+  if ! mok_test_key "$AKMODS_CERT" "already enrolled"; then
     log "Queuing the akmods key; enroll it on the blue screen at next boot"
     if (( PASSWORD_STDIN )); then
       make_hash_file
@@ -2231,7 +2282,7 @@ restore_to_rpmfusion() {
       info "You'll pick a one-time password now and type it again on the blue MOK screen at next boot."
       run mokutil --import "$AKMODS_CERT"
     fi
-    record_request ENROLL
+    record_request ENROLL_AKMODS   # not ENROLL: that one means the Universal Blue key
   fi
   run akmods --force
 }
@@ -2269,10 +2320,16 @@ cmd_remove_key() {
   if installed_is_ublue; then
     die "the Universal Blue-signed driver is still installed; its key is needed. Run: sudo $PROG restore"
   fi
-  [[ -r $KEY_PATH ]] || fetch_key
-  if ! key_enrolled; then
+  # The same facts status reports, so the two can't disagree.
+  collect_mok_facts
+  if [[ $UB_ENROLLED != 1 ]]; then
     info "The Universal Blue key isn't enrolled; nothing to remove"
     return 0
+  fi
+  [[ -r $KEY_PATH ]] || fetch_key   # mokutil --delete needs the certificate file
+  if [[ $MOK_DELETE_PENDING == 1 ]]; then
+    log "Replacing the pending deletion request"
+    run mokutil --revoke-delete
   fi
   confirm "Queue the Universal Blue key for removal at the next boot?" || die "cancelled"
   log "Queuing the Universal Blue key for removal; confirm it on the blue screen at next boot"
@@ -2603,6 +2660,11 @@ cmd_status() {
   mapfile -t backups < <(old_tool_backups)
   local akmods_mok=""
   if [[ -n $UB_ENROLLED ]]; then akmods_mok=$(( ${#FOREIGN_MOKS[@]} > 0 )); fi
+  # What a front end needs to describe a restore truthfully ("" = unknown).
+  local gpu="" nvpkgs="" fpruntimes=0
+  if command -v lspci >/dev/null; then gpu=0; if nvidia_gpu_present; then gpu=1; fi; fi
+  if command -v rpm >/dev/null; then nvpkgs=0; if [[ -n $(nvidia_packages) ]]; then nvpkgs=1; fi; fi
+  if fp_any_runtime; then fpruntimes=1; fi
 
   if (( JSON )); then
     {
@@ -2637,6 +2699,9 @@ cmd_status() {
     printf '"nvidia_flatpak_sync":%s,' "$(json_bool "$nfs")"
     printf '"old_tool_backups":%s,' "$(json_str_array "${backups[@]}")"
     printf '"protected":%s,' "$(json_bool "$protected")"
+    printf '"nvidia_gpu":%s,' "$(json_bool "$gpu")"
+    printf '"nvidia_packages":%s,' "$(json_bool "$nvpkgs")"
+    printf '"flatpak_nvidia_runtimes":%s,' "$(json_bool "$fpruntimes")"
     printf '"test_no_gpu":%s,' "$(json_bool "$(( ${TEST_NO_GPU:-0} == 1 ))")"
     printf '"flatpak_sync_pending":%s,' "$(json_opt "$(cat "$(fp_pending_file)" 2>/dev/null || true)")"
     printf '"boot_id":%s,' "$(json_opt "$(boot_id)")"

@@ -6,8 +6,6 @@ SBINDIR ?= $(PREFIX)/sbin
 UNITDIR ?= /etc/systemd/system
 
 VERSION := $(shell sed -n 's/^readonly PROG_VERSION="\(.*\)"/\1/p' signed-nvidia)
-SPEC_VERSION := $(shell sed -n 's/^Version: *//p' signed-nvidia.spec)
-MOCK_ROOT ?= fedora-45-x86_64
 DIST ?= $(CURDIR)/dist
 TARBALL := $(DIST)/signed-nvidia-$(VERSION).tar.gz
 TARBALL_REF ?= HEAD
@@ -16,7 +14,7 @@ TARBALL_REF ?= HEAD
 # the RPM's %{_sbindir} (/usr/bin on Fedora 45) for the package.
 UNIT_SED := sed 's|/usr/local/sbin/signed-nvidia|$(SBINDIR)/signed-nvidia|'
 
-.PHONY: install install-auto-update uninstall lint test tarball srpm rpm rpm-local clean
+.PHONY: install install-auto-update uninstall lint test tarball version clean
 
 # Installs the tool and the daily *check* timer (never installs drivers).
 # Enable the timer with: sudo signed-nvidia timer on
@@ -56,28 +54,16 @@ lint:
 test:
 	bash tests/run.sh
 
-# ---- RPM (Fedora 45, x86_64) -------------------------------------------------
-# Built from the last commit (git archive HEAD), never from uncommitted files.
-# Needs mock (sudo dnf install mock; sudo usermod -aG mock $$USER; log in again).
+# ---- Source tarball for NV Guardian's RPM --------------------------------------
+# signed-nvidia has no package of its own: nv-guardian.spec (in the nv-guardian
+# repo) builds it in. Made from the last commit, never from uncommitted files.
 tarball:
-	@test "$(VERSION)" = "$(SPEC_VERSION)" || { echo "signed-nvidia is $(VERSION) but signed-nvidia.spec says $(SPEC_VERSION)"; exit 1; }
-	@git diff --quiet HEAD || echo "warning: uncommitted changes are NOT in the RPM (it builds from HEAD)"
+	@git diff --quiet HEAD || echo "warning: uncommitted signed-nvidia changes are NOT in the tarball (it's made from $(TARBALL_REF))"
 	mkdir -p $(DIST)
 	git archive --format=tar.gz --prefix=signed-nvidia-$(VERSION)/ -o $(TARBALL) $(TARBALL_REF)
 
-srpm: tarball
-	mock -r $(MOCK_ROOT) --buildsrpm --spec signed-nvidia.spec --sources $(DIST) --resultdir $(DIST)
-
-rpm: srpm
-	mock -r $(MOCK_ROOT) --rebuild $(DIST)/signed-nvidia-$(VERSION)-1.*.src.rpm --resultdir $(DIST)
-	@ls -1 $(DIST)/*.noarch.rpm
-
-# Quick check without mock (builds with this machine's packages, not a clean
-# Fedora 45 root): rpmbuild in $(DIST)/rpmbuild.
-rpm-local: tarball
-	rpmbuild -ba signed-nvidia.spec --define "_topdir $(DIST)/rpmbuild" \
-	  --define "_sourcedir $(DIST)" --define "_rpmdir $(DIST)" \
-	  --define "_srcrpmdir $(DIST)" --define "_build_name_fmt %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm"
+version:
+	@echo $(VERSION)
 
 clean:
 	rm -rf $(DIST)

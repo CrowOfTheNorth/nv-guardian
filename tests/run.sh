@@ -93,7 +93,7 @@ OLD_TOOL_DATA="$SN_T/old/fortnite-data"
 OLD_FLATPAK_ACTIONS="$SN_T/old/actions.d/nvidia-flatpak-sync.actions"
 OLD_FLATPAK_SCRIPT="$SN_T/old/bin/nvidia-flatpak-sync.sh"
 OLD_FLATPAK_LOG="$SN_T/old/log/nvidia-flatpak-sync.log"
-PROTECT_FILE="$SN_T/protected.d/signed-nvidia.conf"
+PROTECT_FILE="$SN_T/protected.d/nv-guardian.conf"
 NVIDIA_VERSION_FILE="$SN_T/nvidia_version"
 GRUB_DEFAULTS="$SN_T/grub"
 KERNEL_CMDLINE="$SN_T/kernel_cmdline"
@@ -930,7 +930,7 @@ sn "$T/adopt.sh" adopt
 expect "adopt (nvidia-flatpak-sync): exit 0" test "$RC" = 0
 expect "adopt: its boot service disabled" grep -qx 'systemctl disable nvidia-flatpak-sync.service' "$T/systemctl_calls"
 expect "adopt: its dnf hook moved aside" test ! -e "$T/old/actions.d/nvidia-flatpak-sync.actions" -a -e "$T/state/nvidia-flatpak-sync.actions.bak"
-expect "adopt: signed-nvidia protected from removal" grep -qx 'signed-nvidia' "$T/protected.d/signed-nvidia.conf"
+expect "adopt: nv-guardian protected from removal" grep -qx 'nv-guardian' "$T/protected.d/nv-guardian.conf"
 
 adopt_reset enabled; rm -rf "$T/protected.d"
 cp "$T/actions.orig" "$T/old/actions.d/nvidia-flatpak-sync.actions"
@@ -938,7 +938,7 @@ sn "$T/adopt-fail.sh" adopt
 expect "adopt rollback: exit 1" test "$RC" = 1
 expect "adopt rollback: dnf hook back byte for byte" cmp -s "$T/old/actions.d/nvidia-flatpak-sync.actions" "$T/actions.orig"
 expect "adopt rollback: boot service back on" grep -qx 'systemctl enable nvidia-flatpak-sync.service' "$T/systemctl_calls"
-expect "adopt rollback: no protection file left" test ! -e "$T/protected.d/signed-nvidia.conf"
+expect "adopt rollback: no protection file left" test ! -e "$T/protected.d/nv-guardian.conf"
 rm -f "$T/old_fsvc" "$T/old_fsvc_on"
 
 nfs_reset() {
@@ -1009,7 +1009,11 @@ modprobe() { :; }
 mokutil() {
   case $1 in
     --generate-hash) local p; IFS= read -r p; openssl passwd -6 -stdin <<<"$p" ;;
-    --test-key) if [[ -e $SN_T/ub_enrolled ]]; then echo "is already enrolled"; else echo "not enrolled"; fi ;;
+    # As the real mokutil: exit 1 when the key IS enrolled, 0 when it isn't.
+    --test-key) if [[ -e $SN_T/ub_enrolled ]]; then echo "$2 is already enrolled"; return 1; fi; echo "$2 is not enrolled" ;;
+    --list-enrolled) if [[ -e $SN_T/ub_enrolled ]]; then echo "  Subject: O=Universal Blue, OU=kernel signing, CN=ublue kernel"; fi ;;
+    --list-new) ;;
+    --list-delete) if [[ -e $SN_T/del_pending ]]; then echo "  Subject: O=Universal Blue"; fi ;;
     *) echo "mokutil $*" >> "$SN_T/calls" ;;
   esac
 }
@@ -1022,7 +1026,7 @@ EOF
 nouveau_reset() {
   rm -rf "${T:?}/calls" "${T:?}/state" "${T:?}/protected.d" "${T:?}/no_pkgs" "${T:?}/ub_enrolled"
   mkdir -p "$T/state" "$T/protected.d"
-  echo signed-nvidia > "$T/protected.d/signed-nvidia.conf"
+  echo nv-guardian > "$T/protected.d/nv-guardian.conf"
   printf 'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="rhgb quiet rd.driver.blacklist=nouveau modprobe.blacklist=nouveau nvidia-drm.modeset=1"\nGRUB_DISABLE_RECOVERY="true"\n' > "$T/grub"
   printf 'root=UUID=abc ro rd.driver.blacklist=nouveau rhgb quiet\n' > "$T/kernel_cmdline"
   printf '[main]\ngpgcheck=True\n' > "$T/dnf.conf"
@@ -1030,7 +1034,7 @@ nouveau_reset() {
 }
 nouveau_reset
 sn "$T/nouveau.sh" restore --to nouveau
-expect "restore --to nouveau without --yes and no terminal: refused" test "$RC" = 1 -a -e "$T/protected.d/signed-nvidia.conf"
+expect "restore --to nouveau without --yes and no terminal: refused" test "$RC" = 1 -a -e "$T/protected.d/nv-guardian.conf"
 sn "$T/nouveau.sh" restore --to nowhere --yes
 expect "restore --to something else: usage error" test "$RC" = 2
 sn "$T/nouveau.sh" restore --to nouveau --yes
@@ -1040,7 +1044,7 @@ expect "nouveau: blacklist arguments removed from boot entries" grep -q 'grubby 
 expect "nouveau: /etc/default/grub keeps everything else" test "$(cat "$T/grub")" = $'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="rhgb quiet"\nGRUB_DISABLE_RECOVERY="true"'
 expect "nouveau: /etc/kernel/cmdline keeps everything else" test "$(cat "$T/kernel_cmdline")" = 'root=UUID=abc ro rhgb quiet'
 expect "nouveau: startup images rebuilt" grep -q 'dracut --force --regenerate-all' "$T/calls"
-expect "nouveau: protection removed after the restore" test ! -e "$T/protected.d/signed-nvidia.conf"
+expect "nouveau: protection removed after the restore" test ! -e "$T/protected.d/nv-guardian.conf"
 expect "nouveau: state forgotten" test ! -e "$T/state/state"
 
 nouveau_reset
@@ -1049,7 +1053,7 @@ source "$SN_T/nouveau.sh"
 dnf() { if [[ $1 == repolist ]]; then return 0; fi; echo "dnf $*" >> "$SN_T/calls"; }
 EOF
 sn "$T/rf-fail.sh" restore --yes
-expect "restore to RPM Fusion fails (repo off): protection stays" test "$RC" = 1 -a -e "$T/protected.d/signed-nvidia.conf"
+expect "restore to RPM Fusion fails (repo off): protection stays" test "$RC" = 1 -a -e "$T/protected.d/nv-guardian.conf"
 
 nouveau_reset; : > "$T/ub_enrolled"
 printf 'source "$SN_T/nouveau.sh"\ninstalled_kmod_info() { INST_DRIVER=620.85.02 INST_KERNEL=k INST_SIGNER="ublue kernel"; }\n' > "$T/rk-ub.sh"
@@ -1060,6 +1064,33 @@ expect "remove-key: exit 20 (restart to confirm)" test "$RC" = 20
 expect "remove-key: queued with a hash file" grep -q -- 'mokutil --delete .* --hash-file ' "$T/calls"
 expect "remove-key: password not on the command line" bash -c '! grep -qF "$1" "$2"' _ "$PW" "$T/calls"
 expect "remove-key: request recorded" grep -q '^DELETE=' "$T/state/requests"
+expect "remove-key: deletes with the certificate, still there" grep -q -- "mokutil --delete $T/pki/key.der" "$T/calls"
+# A retry with a new password replaces the queued request.
+: > "$T/del_pending"; : > "$T/calls"
+SN_STDIN="$T/pw" sn "$T/nouveau.sh" remove-key --password-stdin --yes
+expect "remove-key again: old request revoked first" test "$RC" = 20 -a "$(grep -m1 mokutil "$T/calls")" = "mokutil --revoke-delete"
+rm -f "$T/del_pending"
+# Enrolled, but our certificate copy is gone: still found (as status does), fetched again.
+rm -rf "$T/pki"; : > "$T/calls"
+SN_STDIN="$T/pw" sn "$T/nouveau.sh" remove-key --password-stdin --yes
+expect "remove-key without the certificate copy: still queued" grep -q -- 'mokutil --delete' "$T/calls"
+rm -f "$T/ub_enrolled"; : > "$T/calls"
+SN_STDIN="$T/pw" sn "$T/nouveau.sh" remove-key --password-stdin --yes
+expect "remove-key, not enrolled: nothing to do" test "$RC" = 0 -a -z "$(cat "$T/calls")"
+
+echo "# mokutil --test-key exits 1 for yes"
+cat > "$T/tk.sh" <<'EOF'
+main() { "$@"; }
+mokutil() { echo "$2 is $(cat "$SN_T/tk")"; return "$(cat "$SN_T/tkrc")"; }
+EOF
+mkdir -p "$T/pki"; : > "$T/pki/key.der"
+echo "already enrolled" > "$T/tk"; echo 1 > "$T/tkrc"
+sn "$T/tk.sh" key_enrolled; expect "enrolled key (exit 1): key_enrolled says yes" test "$RC" = 0
+echo "already in the enrollment request" > "$T/tk"
+sn "$T/tk.sh" key_pending;  expect "queued key (exit 1): key_pending says yes" test "$RC" = 0
+sn "$T/tk.sh" key_enrolled; expect "queued key: not enrolled yet" test "$RC" = 1
+echo "not enrolled" > "$T/tk"; echo 0 > "$T/tkrc"
+sn "$T/tk.sh" key_enrolled; expect "key not enrolled (exit 0): key_enrolled says no" test "$RC" = 1
 
 purge_reset() {
   nouveau_reset; rm -rf "$T/protected.d" "$T/units" "$T/libexec" "$T/polkit" "$T/self" "$T/pki"
@@ -1078,7 +1109,7 @@ cat > "$T/purge.sh" <<'EOF'
 source "$SN_T/nouveau.sh"
 rpm() { [[ $1 == -qa ]] && return 0; return 1; }
 EOF
-purge_reset; echo signed-nvidia > "$T/protect"; mkdir -p "$T/protected.d"; echo x > "$T/protected.d/signed-nvidia.conf"
+purge_reset; mkdir -p "$T/protected.d"; echo x > "$T/protected.d/nv-guardian.conf"
 sn "$T/purge.sh" purge --yes
 expect "purge before a finished restore: refused" test "$RC" = 1 -a -e "$T/state/state"
 purge_reset; printf '[main]\n# >>> signed-nvidia managed block (do not edit) >>>\nexcludepkgs=kernel\n# <<< signed-nvidia managed block <<<\n' > "$T/dnf.conf"
@@ -1128,7 +1159,7 @@ mokutil() {
   case $1 in
     --sb-state) echo "SecureBoot enabled" ;;
     --list-enrolled) printf '[key 1]\n  Subject: O=Universal Blue, OU=kernel signing, CN=ublue kernel\n' ;;
-    --test-key) echo "is already enrolled" ;;
+    --test-key) echo "is already enrolled"; return 1 ;;
   esac
 }
 rpm() { [[ $* == "-E %fedora" ]] && echo 45; return 1; }
@@ -1149,6 +1180,32 @@ sn "$T/healthy.sh" status --json
 expect "status --json is valid JSON" json_ok
 expect "status --json has the planned fields" jq -e 'has("ublue_key_enrolled") and has("akmods_mok_enrolled") and has("secure_boot") and has("reboot_required") and has("module_signer")' <<<"$OUT"
 expect "status: facts come from the fake machine" test "$(jqv '[.running_kernel,.loaded_driver,.module_signer,.boot_id,(.secure_boot|tostring),(.ublue_key_enrolled|tostring),.fedora_release]|join(" ")')" = "7.3.6-300.fc45.x86_64 620.85.02 ublue kernel boot-H true true 45"
+expect "status: no NVIDIA packages or Flatpak runtimes" test "$(jqv '[.nvidia_gpu,.nvidia_packages,.flatpak_nvidia_runtimes]|map(tostring)|join(",")')" = "null,false,false"
+printf 'source "$SN_T/healthy.sh"\nlspci() { echo "01:00.0 VGA compatible controller: NVIDIA"; }\nrpm() { [[ $1 == -qa ]] && echo nvidia-driver; return 0; }\n' > "$T/withgpu.sh"
+sn "$T/withgpu.sh" status --json
+expect "status: NVIDIA card and packages reported" test "$(jqv '[.nvidia_gpu,.nvidia_packages]|map(tostring)|join(",")')" = "true,true"
+
+# Queued requests are root-only (0600): what status says without root.
+GUID=605dab50-e046-4300-abb6-3dd810dd8b23
+cat > "$T/hidden.sh" <<'EOF'
+source "$SN_T/healthy.sh"
+mokutil() { [[ $1 == --sb-state ]] && echo "SecureBoot enabled"; return 0; }
+mok_request_hidden() { [[ -e $EFI_DIR/efivars/$1-$MOK_GUID ]]; }   # as for a normal user
+EOF
+pend() { jqv '[.ublue_key_pending,.mok_delete_pending]|map(tostring)|join(",")'; }
+mkdir -p "$M/efi/efivars" "$T/state"; rm -f "$T/state/requests"
+sn "$T/hidden.sh" status --json
+expect "no root, nothing queued: not pending" test "$(pend)" = "false,false"
+: > "$M/efi/efivars/MokNew-$GUID"; : > "$M/efi/efivars/MokDel-$GUID"
+sn "$T/hidden.sh" status --json
+expect "no root, queued by something else: unknown" test "$(pend)" = "null,null"
+printf 'ENROLL=boot-H\nDELETE=boot-H\n' > "$T/state/requests"
+sn "$T/hidden.sh" status --json
+expect "no root, queued by us in this boot: pending" test "$(pend)" = "true,true"
+printf 'ENROLL=boot-G\nENROLL_AKMODS=boot-H\n' > "$T/state/requests"
+sn "$T/hidden.sh" status --json
+expect "no root, only the akmods key queued in this boot: unknown" test "$(pend)" = "null,null"
+rm -rf "$M/efi/efivars" "$T/state/requests"
 printf 'TEST_NO_GPU=1\n' > "$M/signed-nvidia.conf"
 sn "$T/healthy.sh" status --json
 expect "settings file comes from the fake machine" test "$(jqv .test_no_gpu)" = true
