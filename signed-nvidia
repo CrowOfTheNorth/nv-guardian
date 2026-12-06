@@ -633,6 +633,7 @@ remove_excludes() {
   fi
   install_over "$out" "$DNF_CONF"
   rm -rf "$work" "$sdir"
+  info "changed: $DNF_CONF (the hold on kernel and NVIDIA packages is removed)"
 }
 
 # ---------------------------------------------------------------------------
@@ -836,14 +837,18 @@ carry_kernel_args() {
   fi
 }
 
+# When NV Guardian is installed, its notifications carry its name and logo.
+GUARDIAN_ICON="/usr/share/icons/hicolor/128x128/apps/nvidia-guardian.png"
+
 notify_desktop() {
   (( NOTIFY )) || return 0
-  local title=$1 body=$2 user uid
+  local title=$1 body=$2 user uid app=$PROG icon=system-software-update
+  if [[ -e $GUARDIAN_ICON ]]; then app="NV Guardian" icon=$GUARDIAN_ICON; fi
   while read -r _ uid user _; do
     [[ -S /run/user/$uid/bus ]] || continue
     command -v notify-send >/dev/null || return 0
     sudo -u "$user" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-      notify-send -a "$PROG" -i system-software-update "$title" "$body" >/dev/null 2>&1 || true
+      notify-send -a "$app" -i "$icon" "$title" "$body" >/dev/null 2>&1 || true
   done < <(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1, $2, $3}')
 }
 
@@ -1969,6 +1974,7 @@ fp_remove_all() {
       log "Removing the Flatpak graphics runtime $id ($inst)"
       if run fp_in "$inst" uninstall -y --noninteractive "runtime/$id/$arch/$branch"; then
         FP_REMOVED+=("$inst:$id")
+        (( DRY_RUN )) || info "removed: Flatpak runtime $id ($inst)"
       else
         warn "$inst: removing $id failed"
       fi
@@ -2125,6 +2131,7 @@ nouveau_kargs() {
   if command -v grubby >/dev/null; then
     log "Letting nouveau load again: removing ${NOUVEAU_OFF_ARGS[*]} from every boot entry"
     run grubby --update-kernel=ALL --remove-args="${NOUVEAU_OFF_ARGS[*]}"
+    (( DRY_RUN )) || info "changed: boot entries (removed ${NOUVEAU_OFF_ARGS[*]} where present)"
   fi
   drop_cmdline_tokens "$GRUB_DEFAULTS" "${NOUVEAU_OFF_ARGS[@]}"
   drop_cmdline_tokens "$KERNEL_CMDLINE" "${NOUVEAU_OFF_ARGS[@]}"

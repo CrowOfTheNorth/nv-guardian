@@ -468,6 +468,7 @@ sn "$T/excl.sh" write_excludes
 expect "no exclude line: block added" test "$RC" = 0 -a "$(merged_line | cut -c1-7)" = "kernel "
 sn "$T/excl.sh" remove_excludes
 expect "no exclude line: restore is byte-exact" cmp -s "$T/dnf.conf" "$T/dnf.orig"
+expect "restore says dnf.conf changed" grep -q "changed: .*dnf.conf (the hold on kernel and NVIDIA packages is removed)" <<<"$OUT$ERR"
 expect "no exclude line: restore leaves no exclude line" bash -c '! grep -Eq "exclude" "$1"' _ "$T/dnf.conf"
 expect "no exclude line: state cleaned up" test ! -e "$T/state/dnf-excludes"
 
