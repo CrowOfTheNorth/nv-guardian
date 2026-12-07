@@ -2200,6 +2200,15 @@ working_machine; rm -rf "${COPY:?}"; update
 expect "no copy anywhere: exit 51 before any download, nothing changed" eval '[[ $RC = 51 && ! -s $U/fetched && ! -s $U/log && ! -e $U/syslog ]] && as_before && grep -q "to go back to" <<<"$ERR"'
 sn "$T/up.sh" update --yes --progress --without-copy
 expect "no copy, confirmed: updates, and the system log says so" eval '[[ $RC = 20 ]] && grep -q "without a safety copy, as confirmed by the user" "$U/syslog" && grep -q "WITHOUT A WAY BACK" <<<"$ERR"'
+# shellcheck disable=SC2034  # used in the eval strings below
+NOCOPY=$'@@PROGRESS-SKIP 4 11 Saving a copy of your current driver\tno copy available'
+expect "no copy, confirmed: that step is skipped, never shown as done" eval 'grep -qxF "$NOCOPY" <<<"$OUT" && ! grep -q "^@@PROGRESS 4 " <<<"$OUT"'
+bad_copy missing; touch "$U/files-differ"; sn "$T/up.sh" update --yes --progress --without-copy
+expect "the download doesn't match, confirmed: that step ends as skipped" eval '[[ $RC = 20 && $(grep "^@@PROGRESS[A-Z-]* 4 " <<<"$OUT" | tail -n1) = "$NOCOPY" ]]'
+working_machine; touch "$U/way-back-fails"; sn "$T/up.sh" update --yes --progress --without-copy
+expect "rpm wouldn't take the copy, confirmed: that step ends as skipped" eval '[[ $RC = 20 && $(grep "^@@PROGRESS[A-Z-]* 4 " <<<"$OUT" | tail -n1) = "$NOCOPY" ]]'
+working_machine; sn "$T/up.sh" update --yes --progress --without-copy
+expect "a good copy: that step isn't skipped" eval '[[ $RC = 20 ]] && grep -q "^@@PROGRESS 4 " <<<"$OUT" && ! grep -q "^@@PROGRESS-SKIP 4 " <<<"$OUT"'
 working_machine; sn "$T/up.sh" update --yes --without-copy
 expect "--without-copy with a good copy: still uses it" eval '[[ $RC = 20 && ! -e $U/syslog ]] && grep -q "enable signed-nvidia-recover" "$U/units"'
 working_machine; printf '%s\n' "${KP[@]/%/-$UK}" >> "$U/installed"; echo kernel > "$M/boot/vmlinuz-$UK"; echo "image $UK" > "$M/boot/initramfs-$UK.img"; echo "options ro" > "$M/boot/loader/entries/id-$UK.conf"; update

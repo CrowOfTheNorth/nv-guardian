@@ -302,7 +302,8 @@ the blue MOK screen was missed), so offer to try again. Stored in
 `update --progress` and `restore --progress` add lines like `@@PROGRESS 4 10 Getting the matching Fedora kernel`.
 The message is shown to end users as is, so it uses plain words (no package or tool names).
 `@@PROGRESS-SKIP <step> <total> <message>` names a step that isn't needed (no old driver
-to remove). With `--progress`, `update` sends no desktop notification; that's up to the
+to remove). After a tab it can say why: `no copy available` with `--without-copy`, also for a
+step 4 that had already begun or ended. With `--progress`, `update` sends no desktop notification; that's up to the
 front end. If an install or update fails part way, `@@PROGRESS-UNDO <step> <total> <message>` means that
 the running step failed and is being undone. With exit code 44, each `@@LEFT <text>`
 line names one thing that couldn't be put back or, for `restore`, says how the PC is now.

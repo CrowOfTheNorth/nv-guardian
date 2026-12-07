@@ -203,9 +203,9 @@ progress() {
   printf '@@PROGRESS %d %d %s\n' "$1" "$2" "$3"
 }
 # This step isn't needed here.
-progress_skip() {
+progress_skip() {  # STEP TOTAL NAME [WHY]; also for a step that began but turned out not to work
   (( PROGRESS )) || return 0
-  printf '@@PROGRESS-SKIP %d %d %s\n' "$1" "$2" "$3"
+  printf '@@PROGRESS-SKIP %d %d %s%s\n' "$1" "$2" "$3" "${4:+$'\t'$4}"
 }
 # The running step failed; what follows is the undo.
 progress_undo() {
@@ -1899,12 +1899,15 @@ online() {
   done
 }
 
+skip_copy() { progress_skip 4 "$UPDATE_STEPS" "Saving a copy of your current driver" "no copy available"; }
+
 # Stops, unless the user decided to go on without a way back.
 no_copy() {  # WHY
   COPY_FROM=none
   if (( WITHOUT_COPY )); then
     warn "updating WITHOUT A WAY BACK, as confirmed: $1. If the update fails, driver $INST_DRIVER can't be put back."
     logger -t "$PROG" -p user.warning -- "updating NVIDIA $INST_DRIVER without a safety copy, as confirmed by the user: $1" || true
+    if (( PROGRESS_STEP >= 4 )); then skip_copy; fi   # before that, its turn is still to come
     return 0
   fi
   die_code "$EX_NO_COPY" "there's no copy of your current driver $INST_DRIVER to go back to if the update fails: $1. Nothing was changed. To update anyway: sudo $PROG update --without-copy"
@@ -2554,7 +2557,9 @@ cmd_update() {
   NVRPMS=("$RPMDIR"/nvidia/*.rpm)
   (( ${#NVRPMS[@]} )) || die "image has no driver RPMs in /rpms/nvidia"
 
-  if [[ -n $UPDATING_FROM ]]; then
+  if [[ -n $UPDATING_FROM && $COPY_FROM == none ]]; then
+    skip_copy
+  elif [[ -n $UPDATING_FROM ]]; then
     progress 4 "$UPDATE_STEPS" "Saving a copy of your current driver"
     if [[ -z $COPY_FROM ]]; then find_copy; need_space "$KVER"; fi   # the same image, but something is missing
     if (( DRY_RUN )); then info "way back: ${COPY_FROM}"; else get_copy; fi
