@@ -21,6 +21,7 @@ from nv_guardian.setup_stage import (
 )
 from nv_guardian.ui import setup_assistant as sa
 from nv_guardian.ui.log_view import LogView
+from nv_guardian.ui.resources import tooltip
 from test_phase4 import runs  # noqa: F401
 from test_setup import click, open_at, setup_env  # noqa: F401
 
@@ -125,7 +126,7 @@ def test_updates_that_fail(qapp, at_updates, code, words, details):
     assert a.page_name == sa.PAGE_UPDATES and words in a.status_text()
     assert a.details_visible() is details
     b = a.page.buttons
-    assert b["updates"].isEnabled() and b["discover"].isEnabled()
+    assert b["updates"].isEnabled() and b["later"].isEnabled()
     assert b["updates"].text() == ("Install updates" if code == 126 else "Try again")
 
 
@@ -242,7 +243,18 @@ def test_wait_help(qapp, at_guide, monkeypatch):
     shown = []
     monkeypatch.setattr(QToolTip, "showText", staticmethod(lambda pos, text, w: shown.append(text)))
     a.wait_info.click()
-    assert shown == [sa.WAIT_HELP] == [a.wait_info.toolTip()]
+    assert shown == [tooltip(sa.WAIT_HELP)] == [a.wait_info.toolTip()] == [a.wait_box.toolTip()]
+    assert sa.WAIT_HELP.endswith(" This only applies when you use Restart now.")
+
+
+def test_long_tooltips_are_a_box(qapp, at_guide):
+    _, a, _ = at_guide
+    a.wait_info.click()
+    tip = next(w for w in qapp.topLevelWidgets() if w.metaObject().className() == "QTipLabel")
+    line = tip.fontMetrics()
+    assert tip.width() < 340 < line.horizontalAdvance(sa.WAIT_HELP)
+    assert tip.height() >= 3 * line.height()
+    QToolTip.hideText()
 
 
 def test_wait_also_when_adding_the_key(qapp, setup_env):  # noqa: F811
@@ -258,3 +270,21 @@ def test_wait_also_when_adding_the_key(qapp, setup_env):  # noqa: F811
 def test_only_10_to_30_seconds_reach_the_helper():
     waits = {a for a in HELPER_ACTIONS if a.startswith("reboot-wait-")}
     assert waits == {f"reboot-wait-{n}" for n in range(10, 31)}
+
+
+# ---- the bar while dnf installs the updates ------------------------------------------------------
+
+def test_bar_follows_dnf(qapp, at_updates):
+    """Lines as dnf5 5.4.9 prints them into a pipe."""
+    ctl, a, d = at_updates
+    line = "{} 100% |   0.0   B/s |   0.0   B |  00m00s\n"
+    (d / "fedora-updates.out").write_text(
+        "@@PROGRESS 2 3 Downloading 5 updates (2 MiB)\n" + line.format("[4/5] tzdata-0:2026f-1.fc45.noarch")
+        + "@@PROGRESS 3 3 Installing the updates\n" + line.format("[5/5] Total") + "Running transaction\n"
+        + "".join(line.format(f"[{n:2}/12] Upgrading x") for n in (1, 6, 3, 12)))
+    (d / "fedora-updates.exit").write_text("1\n")
+    seen = []
+    a.progress.bar.valueChanged.connect(seen.append)
+    a.page.buttons["updates"].click()
+    assert wait_until(qapp, lambda: not ctl.busy())
+    assert seen == [33, 66, 69, 83, 99]  # downloads don't count, never back, 100 only at the end

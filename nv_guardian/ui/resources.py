@@ -12,11 +12,21 @@ needed, red = problem, blue = working.
 
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import QRectF, QSize
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
 from nv_guardian.icons import ICON_SIZES, asset_path, icon_file  # noqa: F401 (re-export)
 from nv_guardian.snapshot import TRAY_BUSY, TRAY_OK, TRAY_REBOOT, TRAY_UPDATE, TRAY_WARNING
+
+TOOLTIP_WIDTH = 300
+
+
+def tooltip(text: str) -> str:
+    """Qt shows a plain tooltip as one long line; this is a box a few lines high."""
+    return f'<table width="{TOOLTIP_WIDTH}"><tr><td>{html.escape(text)}</td></tr></table>'
+
 
 BADGE_COLOURS: dict[str, str] = {
     TRAY_UPDATE: "#f5a623",

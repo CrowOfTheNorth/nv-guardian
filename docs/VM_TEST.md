@@ -177,7 +177,8 @@ changes all of it to Plasma's colors and back, without a restart.
 6. After the restart, setup should move on to installing the driver. Click
    **Install**. On a Fedora that isn't up to date, it must stop within a minute
    and show "Install Fedora updates first", with the number of updates, their size, **Install
-   updates** and **Open Discover** (it should open on Updates). Click **Install updates**.
+   updates** and **Later**. Click **Install updates**. While it installs, the bar must move from
+   66% towards 100%.
    It must end with "Restart to finish the updates", not go back to the same page.
    Restart; NV Guardian opens by itself. Click **Install**. "Replacing the old
    driver" must show as skipped, and no notification may appear while the window

@@ -2,44 +2,47 @@
 Total size of inbound packages is 900 MiB. Need to download 729 MiB.
 @@PROGRESS 2 3 Downloading 412 updates (729 MiB)
 @@PROGRESS 3 3 Installing the updates
-[1/824] Upgrading package-1
-[2/824] Upgrading package-2
-[3/824] Upgrading package-3
-[4/824] Upgrading package-4
-[5/824] Upgrading package-5
-[6/824] Upgrading package-6
-[7/824] Upgrading package-7
-[8/824] Upgrading package-8
-[9/824] Upgrading package-9
-[10/824] Upgrading package-10
-[11/824] Upgrading package-11
-[12/824] Upgrading package-12
-[13/824] Upgrading package-13
-[14/824] Upgrading package-14
-[15/824] Upgrading package-15
-[16/824] Upgrading package-16
-[17/824] Upgrading package-17
-[18/824] Upgrading package-18
-[19/824] Upgrading package-19
-[20/824] Upgrading package-20
-[21/824] Upgrading package-21
-[22/824] Upgrading package-22
-[23/824] Upgrading package-23
-[24/824] Upgrading package-24
-[25/824] Upgrading package-25
-[26/824] Upgrading package-26
-[27/824] Upgrading package-27
-[28/824] Upgrading package-28
-[29/824] Upgrading package-29
-[30/824] Upgrading package-30
-[31/824] Upgrading package-31
-[32/824] Upgrading package-32
-[33/824] Upgrading package-33
-[34/824] Upgrading package-34
-[35/824] Upgrading package-35
-[36/824] Upgrading package-36
-[37/824] Upgrading package-37
-[38/824] Upgrading package-38
-[39/824] Upgrading package-39
-[40/824] Upgrading package-40
+[412/412] Total 100% |   0.0   B/s |   0.0   B |  00m00s
+Running transaction
+[ 20/824] Upgrading package-20
+[ 40/824] Upgrading package-40
+[ 60/824] Upgrading package-60
+[ 80/824] Upgrading package-80
+[100/824] Upgrading package-100
+[120/824] Upgrading package-120
+[140/824] Upgrading package-140
+[160/824] Upgrading package-160
+[180/824] Upgrading package-180
+[200/824] Upgrading package-200
+[220/824] Upgrading package-220
+[240/824] Upgrading package-240
+[260/824] Upgrading package-260
+[280/824] Upgrading package-280
+[300/824] Upgrading package-300
+[320/824] Upgrading package-320
+[340/824] Upgrading package-340
+[360/824] Upgrading package-360
+[380/824] Upgrading package-380
+[400/824] Upgrading package-400
+[420/824] Upgrading package-420
+[440/824] Upgrading package-440
+[460/824] Upgrading package-460
+[480/824] Upgrading package-480
+[500/824] Upgrading package-500
+[520/824] Upgrading package-520
+[540/824] Upgrading package-540
+[560/824] Upgrading package-560
+[580/824] Upgrading package-580
+[600/824] Upgrading package-600
+[620/824] Upgrading package-620
+[640/824] Upgrading package-640
+[660/824] Upgrading package-660
+[680/824] Upgrading package-680
+[700/824] Upgrading package-700
+[720/824] Upgrading package-720
+[740/824] Upgrading package-740
+[760/824] Upgrading package-760
+[780/824] Upgrading package-780
+[800/824] Upgrading package-800
+[820/824] Upgrading package-820
 ==> The updates are installed. Restart to use them.

@@ -49,7 +49,7 @@ def discover(monkeypatch):
     return started
 
 
-def test_setup_updates_first(qapp, at_install, discover):
+def test_setup_updates_first(qapp, at_install):
     """Its own page, with the button that installs them (test_release16 has the rest)."""
     ctl, a, titles, d = at_install
     stop_for_updates(d)
@@ -58,8 +58,7 @@ def test_setup_updates_first(qapp, at_install, discover):
     b = a.page.buttons
     assert b["updates"].isDefault() and b["updates"].text() == "Install updates"
     assert ctl.autostart_on()  # setup carries on after the updates' restart
-    b["discover"].click()
-    assert discover == [["plasma-discover", "--mode", "update"]]
+    assert set(b) == {"later", "updates"} and "in Discover" in a.page.text_label.text()
 
 
 def test_update_page_updates_first(qapp, app_env, discover):  # noqa: F811
@@ -71,7 +70,7 @@ def test_update_page_updates_first(qapp, app_env, discover):  # noqa: F811
     assert page.update_button.text() == "Check again" and not page.discover_button.isHidden()
     assert list(page.step_statuses().values()) == [STEP_STOPPED]
     page.discover_button.click()
-    assert len(discover) == 1
+    assert discover == [["plasma-discover", "--mode", "update"]]
 
 
 def test_discover_missing_says_so(at_install, monkeypatch):

@@ -50,6 +50,7 @@ class ProgressPanel(QWidget):
         self._steps: dict[str, str] = {}
         self._why: dict[str, str] = {}  # why a step was skipped
         self._counter = StepCounter()
+        self._at = (1, 1)  # the running step, and how many there are
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
         self.step_label = QLabel()
@@ -78,6 +79,7 @@ class ProgressPanel(QWidget):
         """``expected``: unnumbered steps that will follow the first one (a repair)."""
         self._steps, self._why = {}, {}
         self._counter = StepCounter(expected)
+        self._at = (1, 1)
         self.bar.setFormat("%p%")
         self._refresh()
         self.bar.setValue(0)
@@ -101,8 +103,16 @@ class ProgressPanel(QWidget):
         if p.undo:
             self.step_label.setText(p.message)
             return
+        self._at = (step, total)
         self.bar.setValue(max(0, min(100, (step - 1) * 100 // total)))
         self.step_label.setText(f"Step {step} of {total}: {p.message}")
+
+    def on_package(self, n: int, of: int) -> None:
+        """Move on within the running step. Never back, and 100% only when it's finished."""
+        step, total = self._at
+        if 0 < n <= of:
+            value = ((step - 1) * of + n) * 100 // (total * of)
+            self.bar.setValue(max(self.bar.value(), min(99, value)))
 
     def wait_for_choice(self) -> None:
         """Nothing failed and nothing runs: the user has to decide first."""

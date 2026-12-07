@@ -308,7 +308,9 @@ def main() -> None:
         "Total size of inbound packages is 900 MiB. Need to download 729 MiB.",
         "@@PROGRESS 2 3 Downloading 412 updates (729 MiB)",
         "@@PROGRESS 3 3 Installing the updates",
-        *(f"[{n}/824] Upgrading package-{n}" for n in range(1, 41)),
+        "[412/412] Total 100% |   0.0   B/s |   0.0   B |  00m00s",  # already downloaded
+        "Running transaction",
+        *(f"[{n:3}/824] Upgrading package-{n}" for n in range(20, 821, 20)),
         "==> The updates are installed. Restart to use them."], 20)
     write_state(d / "after-fedora-updates", rpmfusion("boot-1", requested={"updates": "boot-1"}, **nouveau),
                 check("gpu_blacklist"), kargs(False))

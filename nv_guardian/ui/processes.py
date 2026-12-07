@@ -39,6 +39,8 @@ READ_TIMEOUT_MS = 60_000
 # Colors and the like, which some tools print even when nobody sees a terminal.
 _TERMINAL_CODES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\^_])")
 
+_DNF_COUNT = re.compile(r"\[ *(\d+)/(\d+)\] ")  # "[ 4/12] Upgrading curl-…"
+
 
 def _make_process(parent: QObject, cmd: Command) -> QProcess:
     proc = QProcess(parent)
@@ -56,6 +58,7 @@ class ActionRunner(QObject):
     started = Signal(str)            # action
     output = Signal(str)             # one line (stdout or stderr), progress lines excluded
     progress = Signal(object)        # backend.Progress
+    package = Signal(int, int)       # dnf is done with package N of M (while it installs)
     finished = Signal(str, int)      # action, exit code (EXIT_NOT_STARTED if it never ran)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -67,6 +70,7 @@ class ActionRunner(QObject):
         self.left: list[str] = []  # what a failed install couldn't put back
         self.updates: tuple[int, str] | None = None  # missing Fedora updates: how many, how big
         self._buffers = {"out": b"", "err": b""}
+        self._installing = False  # dnf has begun to change packages
         self._stdin: bytes | None = None
         self._last_proc: QProcess | None = None
 
@@ -80,6 +84,7 @@ class ActionRunner(QObject):
         self._action = action
         self._counter, self.extra_steps = StepCounter(self.extra_steps), 0
         self.left, self.updates = [], None
+        self._installing = False
         if cmd is None:
             self.output.emit("The backend or helper was not found, so this can't run.")
             self.finished.emit(action, EXIT_NOT_STARTED)
@@ -121,6 +126,7 @@ class ActionRunner(QObject):
         line = _TERMINAL_CODES.sub("", raw.decode("utf-8", "replace")).rstrip("\r")
         prog = parse_progress(line)
         if prog is not None:
+            self._installing = False
             self.progress.emit(prog)
             step, total = self._counter.number(prog)
             self.output.emit(f"[{step}/{total}] {prog.message}"
@@ -133,6 +139,11 @@ class ActionRunner(QObject):
                 self.updates = (int(count), size)
         elif line and not line.startswith(LEFT_MARK):
             self.output.emit(line)
+            # Before this line, dnf numbers downloads the same way.
+            if line == "Running transaction":
+                self._installing = True
+            elif self._installing and (m := _DNF_COUNT.match(line)):
+                self.package.emit(int(m[1]), int(m[2]))
         elif line:
             self.left.append(line.removeprefix(LEFT_MARK))
 

@@ -56,7 +56,6 @@ from nv_guardian.constants import (
     EXIT_UNDONE,
     EXIT_UPDATES_FIRST,
     NOTHING_CHANGED_TEXT,
-    OPEN_DISCOVER,
     PKEXEC_CANCELLED_EXITS,
     SUCCESS_EXITS,
     key_in_use_text,
@@ -94,7 +93,7 @@ from nv_guardian.ui.log_view import LogView
 from nv_guardian.ui.main_window import PAGE_HOME, PAGE_SETUP, title_font
 from nv_guardian.ui.progress import ProgressPanel
 from nv_guardian.ui.qr import qr_pixmap
-from nv_guardian.ui.resources import status_colour
+from nv_guardian.ui.resources import status_colour, tooltip
 
 log = logging.getLogger(__name__)
 
@@ -319,7 +318,7 @@ REBOOT_NOTE = f"{APP_NAME} will open again after the restart to continue."
 
 WAIT_LABEL = "MOK Manager timeout:"
 WAIT_HELP = ("How long the blue screen waits for you to press a key after the restart. If you need "
-             "more time to get to your keyboard, raise it.")
+             "more time to get to your keyboard, raise it. This only applies when you use Restart now.")
 WAIT_FAILED = ("The timeout couldn't be changed, so your computer wasn't restarted. Try again, or "
                f"set it back to {BLUE_SCREEN_WAIT} seconds.")
 
@@ -483,6 +482,7 @@ class SetupAssistant(QObject):
         runner = controller.runner
         runner.output.connect(self._on_output)
         runner.progress.connect(self._on_progress)
+        runner.package.connect(self._on_package)
         runner.finished.connect(self._on_finished)
 
     # ---- public ---------------------------------------------------------------
@@ -748,17 +748,17 @@ class SetupAssistant(QObject):
         self.wait_box = QSpinBox()
         self.wait_box.setRange(BLUE_SCREEN_WAIT, BLUE_SCREEN_WAIT_MAX)
         self.wait_box.setValue(self._wait)
-        self.wait_box.setToolTip(WAIT_HELP)
+        self.wait_box.setToolTip(tooltip(WAIT_HELP))
         self.wait_box.valueChanged.connect(self._wait_changed)
         label = QLabel(WAIT_LABEL)
         label.setBuddy(self.wait_box)
         info = self.wait_info = QToolButton()
         info.setText("ⓘ")
         info.setAutoRaise(True)
-        info.setToolTip(WAIT_HELP)
+        info.setToolTip(tooltip(WAIT_HELP))
         info.setAccessibleName("What is this?")
         info.clicked.connect(lambda: QToolTip.showText(
-            info.mapToGlobal(QPoint(0, info.height())), WAIT_HELP, info))
+            info.mapToGlobal(QPoint(0, info.height())), info.toolTip(), info))
         for w in (label, self.wait_box, QLabel("seconds"), info):
             rl.addWidget(w)
         rl.addStretch()
@@ -802,7 +802,6 @@ class SetupAssistant(QObject):
         self.progress.setVisible(False)
         p.add_widget(self.progress)
         p.add_button("later", "Later", self._close)
-        p.add_button("discover", OPEN_DISCOVER, lambda: self._controller.open_discover_updates())
         p.add_button("updates", UPDATES_BUTTON, self._start_updates, default=True)
         p.finish_layout()
         return p
@@ -957,6 +956,11 @@ class SetupAssistant(QObject):
     def _on_progress(self, p) -> None:
         if self._action is not None and self.progress is not None:
             self.progress.on_progress(p)
+
+    def _on_package(self, n: int, of: int) -> None:
+        # The driver's steps can have several dnf runs each, so only the updates' one.
+        if self._action == "fedora-updates" and self.progress is not None:
+            self.progress.on_package(n, of)
 
     def _on_finished(self, action: str, code: int) -> None:
         if action != self._action:
