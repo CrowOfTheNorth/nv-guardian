@@ -88,6 +88,11 @@ firmware or without enrolled keys. Recreate it with the `secboot` firmware.
 
 In virt-manager, take a snapshot now: **"fresh"**.
 
+**Snapshots don't include the VM's UEFI keys or its TPM.** After going back to a snapshot, the
+security keys are still the ones from before. A key can then be enrolled already in a "fresh" VM,
+or be missing in "key". Back them up and restore them along with the snapshot. Then check with
+`mokutil --list-enrolled` in the VM before you test.
+
 Turn on the test override (root, in the VM):
 
 ```bash
@@ -165,12 +170,16 @@ changes all of it to Plasma's colors and back, without a restart.
    **Enroll MOK** → **Continue** → **Yes** → type the one-time password →
    **Reboot**. Compare it with the drawings of the blue screen that setup
    showed before the restart.
+   To test **MOK Manager timeout**, set it to 30 before **Restart now**. The steps and the
+   phone page must say 30, and the blue screen must count down from 30. At the next blue
+   screen with the setting left at 10, it must be 10 again.
    Once Fedora has started again, shut it down and take the snapshot **"key"**.
 6. After the restart, setup should move on to installing the driver. Click
    **Install**. On a Fedora that isn't up to date, it must stop within a minute
-   and ask you to install Fedora's updates first, with an orange dot, **Open
-   Discover** (it should open on Updates) and **Check again**. Install the updates
-   and restart; NV Guardian opens by itself. Click **Install**. "Replacing the old
+   and show "Install Fedora updates first", with the number of updates, their size, **Install
+   updates** and **Open Discover** (it should open on Updates). Click **Install updates**.
+   It must end with "Restart to finish the updates", not go back to the same page.
+   Restart; NV Guardian opens by itself. Click **Install**. "Replacing the old
    driver" must show as skipped, and no notification may appear while the window
    shows the result. It downloads about 1 GB. Under **Show details** you should see
    "image signature verified with Universal Blue's key" and, for each kernel
@@ -240,6 +249,10 @@ can't start without a card, so the last step, removing older runtimes, never com
 
 ## 7. The guided uninstall
 
+Before you start, add a boot argument of your own:
+`sudo grubby --update-kernel=ALL --args=modprobe.blacklist=nova_core`. It must still be
+there afterwards.
+
 1. App menu → **Uninstall NV Guardian**.
 2. Choose **nouveau** as the driver (section 8 tests RPM Fusion). It should already be selected and marked as recommended,
    because there's no NVIDIA card. The password fields stay hidden until you
@@ -270,7 +283,7 @@ systemctl list-timers --all | grep nv-guardian     # expect: nothing
 ls /etc/dnf/protected.d/                           # expect: no nv-guardian.conf
 ls -d /var/lib/nv-guardian /etc/pki/nv-guardian 2>&1   # expect: No such file, twice
 mokutil --list-enrolled | grep -i 'universal\|ublue'   # expect: nothing
-cat /proc/cmdline                                  # anti-cheat arguments gone
+cat /proc/cmdline                                  # anti-cheat arguments gone, your own still there
 ls ~/.config/autostart ~/.config/nv-guardian 2>&1
 ```
 

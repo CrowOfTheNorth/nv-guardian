@@ -288,7 +288,8 @@ Privileged actions only go through
 (`update`, `setup`, `mok-cleanup`, `kargs`, `adopt`,
 `adopt-no-timer`, `timer-on`, `timer-off`, `restore` (password on stdin),
 `restore-nouveau`, `remove-key`, `purge`, `purge-put-back`, `remove-packages`,
-`remove-old-tool`, `reboot`;
+`remove-old-tool`, `fedora-updates`, `reboot`, `reboot-wait-10` to `reboot-wait-30`
+(restart, with that many seconds for the blue screen);
 `self-update` is reserved and refused until Phase 4B part 2b) and runs one fixed
 `nv-guardian-cli` command line with a clean environment. It only trusts a
 root-owned, non-writable `nv-guardian-cli` in `/usr/bin`, `/usr/sbin` or
@@ -466,7 +467,7 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   history to keep in sync with the machine. That makes resuming after a
   restart and "jump to the first missing step" the same code path.
 - **"Reboot to finish" vs. "it didn't take"** comes from nv-guardian-cli, not
-  from Guardian's memory: `setup`, `mok-cleanup` and `kargs --apply` record the
+  from Guardian's memory: `setup`, `mok-cleanup`, `kargs --apply` and `fedora-updates` record the
   boot they ran in (`/var/lib/nv-guardian/requests`), and `status --json`
   reports it as `requested_in_boot` next to the current `boot_id`.
 - The only things the assistant remembers are `switched_here` (the user saw
