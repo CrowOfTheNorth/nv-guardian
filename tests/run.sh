@@ -817,27 +817,182 @@ expect "remove: rollback says so" grep -q 'undone: put' <<<"$OUT"
 echo "# restore --password-stdin"
 sn - restore --password-stdin
 expect "restore --password-stdin without --yes: usage error" test "$RC" = 2
+# The switch to RPM Fusion's driver. $R/pkgs: what's installed, as
+# NAME ARCH EPOCH:VERSION-RELEASE VENDOR. R holds one file per thing that goes wrong.
+R="$T/rf"
 cat > "$T/restore.sh" <<'EOF'
 source "$SN_T/common.sh"
-dnf() { [[ $1 == repolist ]] && echo "rpmfusion-nonfree  RPM Fusion"; return 0; }
-rpm() { return 0; }
-kmodgenca() { :; }
-akmods() { :; }
-systemctl() { :; }
+R="$SN_T/rf" K=7.3.6-300.fc45.x86_64 WORK_BASE="$SN_T/tmp"
+BOOT_DIR="$R/boot" MODULES_DIR="$R/modules" MODPROBE_DIRS=("$R/modprobe.d") CACHE_DIR="$R/cache" DNF_CONF="$R/dnf.conf"
+have_efi() { return 0; }
+network_works() { [[ ! -e $R/no-net ]]; }
+fetch_kernel() {
+  [[ "${KERNEL_NAMES[*]}" == "kernel-devel kernel-devel-matched" ]] || echo "wrong kernel packages" >> "$R/log"
+  if grep -q '^kernel-devel ' "$R/pkgs"; then KERNEL_FILES=(); else KERNEL_FILES=(/k/kernel-devel-$1.rpm); fi
+}
+nevras() { awk '{ sub(/^0:/, "", $3); print $1 "-" $3 "." $2 }' "$R/pkgs"; }
+rpm() {
+  case "$*" in
+    "-qa --qf %{NEVRA}"*) nevras ;;
+    "-qa --qf %{NAME}\\t"*) awk -v OFS='\t' '/nvidia/ { v = $4; gsub(/_/, " ", v); print $1, $2, $3, v }' "$R/pkgs" ;;
+    "-q --qf %{NEVRA}"*) shift 3; local n; for n in "$@"; do nevras | grep "^$n-[0-9]"; done ;;
+    "-q "*) shift; local n; for n in "$@"; do grep -q "^$n " "$R/pkgs" || return 1; done ;;
+    *) return 1 ;;
+  esac
+}
+plan() {  # "ACTION REPO NEVRA" lines
+  mkdir -p "$store"; jq -Rn '{rpms: [inputs | split(" ") | {nevra: .[2], action: .[0], repo_id: .[1]}]}' > "$store/transaction.json"
+}
+drop() { grep -vE "$1" "$R/pkgs" > "$R/pkgs.new"; mv "$R/pkgs.new" "$R/pkgs"; }
+dnf() {
+  local a store="" all=" $* "
+  for a in "$@"; do case $a in --store=*) store=${a#*=} ;; esac; done
+  case $all in
+    *" repolist "*) [[ -e $R/no-repo ]] || printf 'repo id  repo name\nrpmfusion-nonfree-updates  RPM Fusion\n'; return 0 ;;
+    *" repoquery "*) [[ ! -e $R/no-net ]] || return 0
+      printf '%s\t%s\t3:620.73.04-1.fc45\n' akmod-nvidia x86_64 xorg-x11-drv-nvidia-cuda x86_64 xorg-x11-drv-nvidia-libs x86_64 \
+        xorg-x11-drv-nvidia-libs i686 nvidia-settings x86_64 kmod-nvidia x86_64
+      printf 'nvidia-modprobe\tx86_64\t3:620.85.02-1.fc45\n'; return 0 ;;
+    *" download "*) for a in "$@"; do case $a in --destdir=*) : > "${a#*=}/akmod-nvidia-620.73.04.rpm" ;; esac; done; return 0 ;;
+    *" remove "*)
+      if [[ $store && $all == *" akmods-"* ]]; then shift 5; printf 'Remove @System %s\n' "$@" | plan; return 0; fi
+      if [[ $store ]]; then { echo "Remove @System nvidia-driver-3:1-1.x86_64"; echo "Remove @System cuda-tools-1-1.x86_64"; } | plan; return 0; fi
+      echo "remove tools" >> "$R/log"; drop '^(akmods|kernel-devel|xorg-x11-drv-nvidia-kmodsrc) '; return 0 ;;
+    *" install "*)
+      echo "install tools" >> "$R/log"
+      printf '%s\n' "akmods noarch 0:0.6.2-14 Fedora" "kernel-devel x86_64 0:${K%.x86_64} Fedora" "xorg-x11-drv-nvidia-kmodsrc x86_64 3:620.73.04-1.fc45 RPM_Fusion" >> "$R/pkgs"; return 0 ;;
+  esac
+  [[ $all == *" do -y --allowerasing "* ]] || { echo "unexpected: $*" >> "$R/log"; return 1; }
+  if [[ $store ]]; then
+    echo "--action${all#*--action}" > "$R/do"
+    [[ ! -e $R/unresolvable ]] || { echo "Problem: conflicting requests"; return 1; }
+    [[ ! -e $R/download-fails ]] || { echo "Curl error"; return 1; }
+    ! grep -q '^akmod-nvidia ' "$R/pkgs" || return 0
+    { printf 'Install rf %s-3:620.73.04-1.fc45.x86_64\n' akmod-nvidia xorg-x11-drv-nvidia xorg-x11-drv-nvidia-kmodsrc
+      echo "Install fedora akmods-0.6.2-14.noarch"; echo "Install @commandline kernel-devel-$K"
+      echo "Downgrade rf nvidia-settings-3:620.73.04-1.fc45.x86_64"; echo "Remove @System cuda-tools-1-1.x86_64"
+      [[ ! -e $R/removes-more ]] || echo "Remove @System steam-1-1.i686"
+      [[ ! -e $R/new-kernel ]] || echo "Install updates kernel-core-7.3.7-300.fc45.x86_64"
+      [[ ! -e $R/needs-updates ]] || echo "Upgrade updates mesa-libGL-2-1.x86_64"; } | plan
+    return 0
+  fi
+  if [[ $all == *" --setopt=tsflags=test "* ]]; then
+    echo "test$([[ $all != *kmod-nvidia-7.3.6* ]] || echo " with the module")" >> "$R/log"
+    [[ ! -e $R/file-conflict ]] || { echo "  - file /x from install of a-1-1.x86_64 conflicts with file from package cuda-nvml-devel-13-1.x86_64"; return 1; }
+    return 0
+  fi
+  echo "swap" >> "$R/log"; excludes_installed && echo "held" >> "$R/log"
+  [[ ! -e $R/swap-fails ]] || return 1
+  drop 'negativo17|^kmod-nvidia '; rm -f "${MODULES_DIR:?}/${K:?}/nvidia.ko.xz"
+  [[ ! -e $R/swap-stops ]] || return 1
+  printf '%s\n' "akmod-nvidia x86_64 3:620.73.04-1.fc45 RPM_Fusion" "xorg-x11-drv-nvidia x86_64 3:620.73.04-1.fc45 RPM_Fusion" \
+    "kmod-nvidia-$K x86_64 3:620.73.04-1.fc45 (none)" >> "$R/pkgs"
+  echo rf > "$MODULES_DIR/$K/nvidia.ko.xz"
+  [[ -e $R/nouveau-on ]] || echo "blacklist nouveau" > "$R/modprobe.d/x.conf"
+}
+rpmkeys() { [[ ! -e $R/bad-signature ]]; }
+rpm2cpio() { echo "$1"; }
+cpio() {
+  local f; f=$(cat)
+  if [[ $f == *akmod-nvidia* ]]; then mkdir -p usr/src/akmods; : > usr/src/akmods/nvidia-kmod.src.rpm
+  else mkdir -p "lib/modules/$K/extra"; if [[ -e $R/odd-module ]]; then echo odd; else echo rf; fi > "lib/modules/$K/extra/nvidia.ko.xz"; fi
+}
+chown() { :; }
+runuser() {
+  echo "build as ${!#}" >> "$R/log"; [[ ! -e $R/build-fails ]] || return 1
+  : > "$BUILD_DIR/out/kmod-nvidia-$K-620.73.04-1.fc45.x86_64.rpm"
+}
+modinfo() {
+  local kind; kind=$(cat "$3")
+  case "$2 $kind" in
+    "version rf") echo 620.73.04 ;; "version "*) echo 620.85.02 ;; vermagic*) echo "$K SMP" ;;
+    "signer rf") echo my-pc_1 ;; signer*) echo "ublue kernel" ;;
+  esac
+}
+openssl() { if [[ $1 == x509 ]]; then echo "subject=CN=my-pc_1"; else command openssl "$@"; fi; }
+kmodgenca() { echo "new key" >> "$R/log"; : > "$AKMODS_CERT"; }
+depmod() { :; }
+dracut() { echo "dracut" >> "$R/log"; [[ ! -e $R/dracut-fails ]]; }
+grubby() { if [[ $1 == --default-kernel ]]; then echo "$BOOT_DIR/vmlinuz-$(cat "$R/default")"; fi; }
 mokutil() {
   case $1 in
     --generate-hash) local p; IFS= read -r p; openssl passwd -6 -stdin <<<"$p" ;;
-    --test-key) echo "not enrolled" ;;
-    *) echo "mokutil $*" >> "$SN_T/mokutil_calls" ;;
+    --test-key) if [[ -e $R/enrolled ]]; then echo "is already enrolled"; return 1; elif [[ -e $R/queued ]]; then echo "already in the enrollment request"; return 1; fi; echo "is not enrolled" ;;
+    --import) echo "mokutil $*" >> "$R/log"; [[ ! -e $R/import-fails ]] || return 1; : > "$R/queued" ;;
+    --revoke-import) rm -f "${R:?}/queued" ;;
+    --list-new) [[ ! -e $R/queued ]] || echo "  Subject: CN=my-pc_1" ;;
   esac
 }
 EOF
-printf '[main]\ngpgcheck=True\n' > "$T/dnf.conf"
-SN_STDIN="$T/pw" sn "$T/restore.sh" restore --dry-run --yes --password-stdin
-expect "restore dry-run: exit 0" test "$RC" = 0
-expect "restore: akmods key queued with a hash file (no prompt)" grep -q -- '\[dry-run\] mokutil --import .*akmods-key.der --hash-file ' <<<"$OUT"
+# Sets the hold first, with the real dnf checking dnf.conf.
+printf 'source "$SN_T/common.sh"\nDNF_CONF="$SN_T/rf/dnf.conf"\nmain() { write_excludes; protect_backend; }\n' > "$T/rf-hold.sh"
+rf_reset() {  # the things that go wrong...
+  local k=7.3.6-300.fc45.x86_64 f
+  rm -rf "${T:?}/rf" "${T:?}/state" "${T:?}/protected.d" "${M:?}/akmods-key.der"; mkdir -p "$R/boot" "$R/modules/$k" "$R/modprobe.d" "$T/state"
+  echo "$k" > "$R/default"; echo ub > "$R/modules/$k/nvidia.ko.xz"; : > "$R/boot/vmlinuz-$k"; : > "$R/boot/initramfs-$k.img"
+  printf '%s\n' "bash x86_64 0:5.3-1 Fedora" "cuda-tools x86_64 0:1-1 NVIDIA" "kmod-nvidia x86_64 3:620.85.02-2.fc45 (none)" \
+    "nvidia-driver x86_64 3:620.85.02-1.fc45 negativo17.org" "nvidia-driver-common i686 3:620.85.02-1.fc45 negativo17.org" \
+    "nvidia-settings x86_64 3:620.85.02-1.fc45 negativo17.org" "nvidia-modprobe x86_64 3:620.85.02-1.fc45 negativo17.org" \
+    "libnvidia-container1 x86_64 0:1.18-1 NVIDIA" > "$R/pkgs"
+  printf '[main]\nexclude=cockpit*\n' > "$R/dnf.conf"; cp "$R/dnf.conf" "$R/dnf.orig"
+  sn "$T/rf-hold.sh"; echo "KVER=x" > "$T/state/state"
+  cp "$R/pkgs" "$R/pkgs.before"; cp "$R/dnf.conf" "$R/dnf.held"; : > "$R/log"
+  for f in "$@"; do : > "$R/$f"; done
+}
+rf_run() { SN_STDIN="$T/pw" sn "$T/restore.sh" restore --yes --password-stdin --progress; }
+rf_held() { cmp -s "$R/dnf.conf" "$R/dnf.held" && [[ -e $T/protected.d/nv-guardian.conf && -e $T/state/state ]]; }
+rf_kept() { rf_held && cmp -s "$R/pkgs" "$R/pkgs.before" && [[ $(cat "$R/modules/7.3.6-300.fc45.x86_64/nvidia.ko.xz") == ub && ! -e $R/queued ]]; }
+
+rf_reset; SN_STDIN="$T/pw" sn "$T/restore.sh" restore --dry-run --yes --password-stdin
+expect "rpmfusion dry run: exit 0, changes nothing" eval '[[ $RC = 0 && ! -s $R/log ]] && rf_kept'
+expect "rpmfusion dry run: shows the plan" grep -q 'downgrade  nvidia-settings-3:620.73.04' <<<"$OUT"
+rf_reset; rf_run
+expect "rpmfusion: exit 0" test "$RC" = 0
+expect "rpmfusion: tested, built, tested again, key queued, then one swap under the hold" test "$(sed 's/ --import.*//' "$R/log" | paste -sd,)" = "test,install tools,new key,build as akmods,mokutil,test with the module,swap,held,dracut"
+expect "rpmfusion: one transaction; same name is replaced, same version reinstalled, our modules always removed" test "$(cat "$R/do")" = "--action=remove kmod-nvidia.x86_64 nvidia-driver.x86_64 nvidia-driver-common.i686 --action=reinstall nvidia-modprobe-3:620.85.02-1.fc45.x86_64 --action=install akmod-nvidia-3:620.73.04-1.fc45.x86_64 xorg-x11-drv-nvidia-cuda-3:620.73.04-1.fc45.x86_64 xorg-x11-drv-nvidia-libs-3:620.73.04-1.fc45.i686 nvidia-settings-3:620.73.04-1.fc45.x86_64 /k/kernel-devel-7.3.6-300.fc45.x86_64.rpm "
+expect "rpmfusion: container tools stay" grep -q '^libnvidia-container1 ' "$R/pkgs"
+expect "rpmfusion: hold, protection and state go at the end" eval 'cmp -s "$R/dnf.conf" "$R/dnf.orig" && [[ ! -e $T/protected.d/nv-guardian.conf && ! -e $T/state/state ]]'
+expect "restore: akmods key queued with a hash file (no prompt)" grep -q -- 'mokutil --import .*akmods-key.der --hash-file ' "$R/log"
 expect "restore: password never printed" bash -c '! grep -qF "$1" <<<"$2$3"' _ "$PW" "$OUT" "$ERR"
 expect "restore: hash file wiped" bash -c '! ls "$1"/signed-nvidia-hash.* >/dev/null 2>&1' _ "$T"
+expect "rpmfusion: no build or work folder left" bash -c '! ls -d "$1"/tmp/signed-nvidia* >/dev/null 2>&1' _ "$T"
+
+# Stopped by the checks: nothing was touched.
+while read -r what code; do
+  rf_reset "$what"; rf_run
+  expect "rpmfusion, $what: exit $code, nothing touched" eval '[[ $RC = "$code" ]] && rf_kept && ! grep -qE "tools|swap|mokutil" "$R/log"'
+done <<'EOF'
+no-repo 1
+no-net 42
+download-fails 42
+unresolvable 47
+file-conflict 47
+removes-more 47
+new-kernel 47
+needs-updates 45
+EOF
+rf_reset file-conflict; rf_run
+expect "rpmfusion: names the package in the way" grep -q 'next to: cuda-nvml-devel-13-1.x86_64' <<<"$ERR"
+rf_reset no-repo; rf_run
+expect "rpmfusion: says to turn RPM Fusion on" grep -q 'enable RPM Fusion nonfree first' <<<"$ERR"
+rf_reset; echo 7.0-custom > "$R/default"; rf_run
+expect "rpmfusion, not a Fedora kernel: nothing touched" eval '[[ $RC = 1 ]] && rf_kept'
+# Failed before the swap, or the swap did nothing: our driver is as it was.
+for what in build-fails odd-module bad-signature import-fails swap-fails; do
+  rf_reset "$what"; rf_run
+  expect "rpmfusion, $what: exit 48, driver and hold as before, tools removed again" eval '[[ $RC = 48 && $OUT != *@@LEFT* ]] && rf_kept && grep -q "remove tools" "$R/log"'
+done
+# Failed after it: the hold stays, and the state is spelled out.
+for what in swap-stops dracut-fails nouveau-on; do
+  rf_reset "$what"; rf_run
+  expect "rpmfusion, $what: exit 44, hold stays, says how it is" eval '[[ $RC = 44 && $OUT == *"@@LEFT 5 of the 5 packages of the signed driver were removed."* && $OUT == *"@@LEFT Updates for the kernel and the driver are still on hold."* && $OUT$ERR == *"signed-nvidia update"* ]] && rf_held'
+done
+rf_reset swap-stops; rf_run
+expect "rpmfusion, stopped half way: says there's no driver" eval '[[ $OUT == *"@@LEFT RPM Fusion"*"completely installed."* && $OUT == *"@@LEFT There is no NVIDIA driver"* ]]'
+rf_reset dracut-fails; rf_run; rm -f "${T:?}/rf/dracut-fails"; : > "$R/log"; rf_run
+expect "rpmfusion: a second run finishes it without another swap" eval '[[ $RC = 0 ]] && ! grep -qE "swap|build" "$R/log" && cmp -s "$R/dnf.conf" "$R/dnf.orig"'
+rf_reset enrolled; rf_run
+expect "rpmfusion, key already approved: no new request" eval '[[ $RC = 0 ]] && ! grep -q mokutil "$R/log"'
 
 # ---------------------------------------------------------------------------
 echo "# flatpak-sync (fake flatpak: system + user installations, a remote)"
@@ -1120,9 +1275,9 @@ expect "preview nouveau: nothing uncertain" test "$(jqv '.may_be_removed | lengt
 expect "preview: same packages as restore" grep -q 'remove -y --noautoremove --store=[^ ]* kmod-nvidia libnvidia-container1 libnvidia-ml nvidia-driver$' "$T/calls"
 expect "preview: every dnf call only stores the plan" bash -c '! grep -v -- " --store=" "$1"' _ "$T/calls"
 pv_reset; sn "$T/preview.sh" restore-preview --json
-expect "preview rpmfusion: what needs the modules goes" test "$RC" = 0 -a "$(jqv .to)" = rpmfusion -a "$(pv_names removed)" = "cuda-tools"
-expect "preview rpmfusion: what needs the rest may go" test "$(pv_names may_be_removed)" = "gpu-monitor"
-expect "preview rpmfusion: every dnf call only stores the plan" bash -c 'test "$(wc -l < "$1")" = 2 && ! grep -v -- " --store=" "$1"' _ "$T/calls"
+expect "preview rpmfusion: what needs the driver may go, container tools stay" test "$RC" = 0 -a "$(jqv .to)" = rpmfusion -a "$(pv_names may_be_removed)" = "cuda-tools gpu-monitor"
+expect "preview rpmfusion: nothing else is certain" test "$(jqv '.removed | length')" = 0
+expect "preview rpmfusion: every dnf call only stores the plan" bash -c 'test "$(wc -l < "$1")" = 1 && ! grep -v -- " --store=" "$1"' _ "$T/calls"
 sn "$T/preview.sh" restore-preview --to nouveau
 expect "preview as text" grep -q 'nvidia-container-toolkit' <<<"$OUT"
 pv_reset; : > "$T/pv/no_driver"; sn "$T/preview.sh" restore-preview --to nouveau --json
@@ -1139,14 +1294,22 @@ cat > "$T/nouveau.sh" <<'EOF'
 source "$SN_T/common.sh"
 rpm() {
   if [[ $1 == -qa ]]; then
+    [[ " $* " != *NEVRA* ]] || echo bash-5.3-1.fc45.x86_64
     [[ -e $SN_T/no_pkgs ]] || printf '%s\n' kmod-nvidia-7.3.6-300.fc45.x86_64 nvidia-driver nvidia-driver-libs nvidia-kmod-common
     return 0
   fi
+  if [[ $1 == -q && $2 == --qf ]]; then shift 3; printf '%s\n' "$@"; return 0; fi
   return 1
 }
-dnf() { echo "dnf $*" >> "$SN_T/calls"; return 0; }
-grubby() { echo "grubby $*" >> "$SN_T/calls"; }
-dracut() { echo "dracut $*" >> "$SN_T/calls"; }
+dnf() {
+  echo "dnf $*" >> "$SN_T/calls"
+  if [[ " $* " == *" --setopt=tsflags=test "* ]]; then [[ ! -e $SN_T/test_fails ]]; return; fi
+  excludes_installed && echo "held during the removal" >> "$SN_T/calls"
+  [[ ! -e $SN_T/remove_fails ]] || return 1
+  : > "$SN_T/no_pkgs"
+}
+grubby() { if [[ $1 == --default-kernel ]]; then echo /boot/vmlinuz-7.3.6-300.fc45.x86_64; else echo "grubby $*" >> "$SN_T/calls"; fi; }
+dracut() { echo "dracut $*" >> "$SN_T/calls"; [[ ! -e $SN_T/dracut_fails ]]; }
 modprobe() { :; }
 mokutil() {
   case $1 in
@@ -1166,7 +1329,9 @@ fetch_key() { mkdir -p "$KEY_DIR"; : > "$KEY_PATH"; }
 installed_kmod_info() { INST_DRIVER="" INST_KERNEL="" INST_SIGNER=""; }
 EOF
 nouveau_reset() {
-  rm -rf "${T:?}/calls" "${T:?}/state" "${T:?}/protected.d" "${T:?}/no_pkgs" "${T:?}/ub_enrolled"
+  rm -rf "${T:?}/calls" "${T:?}/state" "${T:?}/protected.d" "${T:?}/no_pkgs" "${T:?}/ub_enrolled" \
+         "${T:?}/test_fails" "${T:?}/remove_fails" "${T:?}/dracut_fails"
+  mkdir -p "$M/lib-modules/7.3.6-300.fc45.x86_64"; : > "$M/lib-modules/7.3.6-300.fc45.x86_64/nouveau.ko.xz"
   mkdir -p "$T/state" "$T/protected.d"
   echo nv-guardian > "$T/protected.d/nv-guardian.conf"
   printf 'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="rhgb quiet rd.driver.blacklist=nouveau modprobe.blacklist=nouveau nvidia-drm.modeset=1"\nGRUB_DISABLE_RECOVERY="true"\n' > "$T/grub"
@@ -1188,17 +1353,35 @@ expect "nouveau: /etc/kernel/cmdline keeps everything else" test "$(cat "$T/kern
 expect "nouveau: startup images rebuilt" grep -q 'dracut --force --regenerate-all' "$T/calls"
 expect "nouveau: protection removed after the restore" test ! -e "$T/protected.d/nv-guardian.conf"
 expect "nouveau: state forgotten" test ! -e "$T/state/state"
+expect "nouveau: rpm's test run comes before the removal" eval '[[ $(grep -m1 "^dnf" "$T/calls") == *tsflags=test* ]]'
+# The hold and the driver stay until nouveau is known to work.
+nv_held() { nouveau_reset; sn "$T/hold.sh"; grep -q '>>> signed-nvidia' "$T/dnf.conf"; }
+printf 'source "$SN_T/common.sh"\nmain() { write_excludes; }\n' > "$T/hold.sh"
+expect "(the hold is set for the next tests)" nv_held
+sn "$T/nouveau.sh" restore --to nouveau --yes
+expect "nouveau: the hold is only released at the end" eval '[[ $RC = 0 ]] && grep -q "held during" "$T/calls" && ! grep -q ">>> signed-nvidia" "$T/dnf.conf"'
+nv_kept() { grep -q '>>> signed-nvidia' "$T/dnf.conf" && [[ -e $T/protected.d/nv-guardian.conf && -e $T/state/state ]]; }
+nv_held; rm -f "${M:?}/lib-modules/7.3.6-300.fc45.x86_64/nouveau.ko.xz"; sn "$T/nouveau.sh" restore --to nouveau --yes
+expect "kernel without nouveau: exit 47, nothing touched" eval '[[ $RC = 47 && ! -e $T/calls ]] && nv_kept'
+nv_held; : > "$T/test_fails"; sn "$T/nouveau.sh" restore --to nouveau --yes
+expect "nouveau, test run fails: exit 47, nothing changed" eval '[[ $RC = 47 && $(wc -l < "$T/calls") = 1 ]] && nv_kept'
+nv_held; : > "$T/remove_fails"; sn "$T/nouveau.sh" restore --to nouveau --yes
+expect "nouveau, nothing could be removed: exit 48, hold stays" eval '[[ $RC = 48 ]] && nv_kept && ! grep -q grubby "$T/calls"'
+nv_held; : > "$T/dracut_fails"; sn "$T/nouveau.sh" restore --to nouveau --yes --progress
+expect "nouveau, no startup image: exit 44, hold stays, says how it is" eval '[[ $RC = 44 && $OUT == *"@@LEFT 4 of the 4 packages"* && $OUT == *"@@LEFT Updates for the kernel and the driver are still on hold."* ]] && nv_kept'
+rm -f "${T:?}/dracut_fails"; sn "$T/nouveau.sh" restore --to nouveau --yes
+expect "nouveau: a second run finishes it" eval '[[ $RC = 0 ]] && ! nv_kept'
 # dracut copies this start's rd.driver.blacklist to /run, where modprobe -c finds it.
 cat > "$T/blockers.sh" <<'EOF'
 source "$SN_T/nouveau.sh"
 BOOT_DIR="$SN_T/bl/boot" MODPROBE_DIRS=("$SN_T/bl/etc" "$SN_T/bl/usr")
 modprobe() { printf 'blacklist nouveau\nblacklist nova_core\n'; }
 # The driver's file goes with its package: only a check after that is right.
-dnf() { echo "dnf $*" >> "$SN_T/calls"; rm -f "$SN_T/bl/usr/nvidia.conf"; }
+dnf() { echo "dnf $*" >> "$SN_T/calls"; [[ " $* " == *tsflags=test* ]] || rm -f "${SN_T:?}/bl/usr/nvidia.conf"; }
 dracut() { echo "dracut $*" >> "$SN_T/calls"; rm -f "$SN_T/bl/stale"; }
 rpm() {
   case "$*" in
-    -qa*) echo nvidia-kmod-common ;;
+    -qa*|"-q --qf"*) echo nvidia-kmod-common ;;
     "-qf "*/other.conf) echo some-package ;;
     *) echo "file is not owned by any package"; return 1 ;;
   esac
@@ -1459,6 +1642,7 @@ rpm() {
     " -qf "*) return 1 ;;
     " -qa --qf %{NEVRA}"'\n '*akmod*) grep '^akmod' "$U/pkgs" || true ;;
     " -qa --qf %{NEVRA}"'\n ') cat "$U/pkgs" ;;
+    " -qa --qf %{NAME}"*" xorg-x11-drv-nvidia* kmod-nvidia-"*) cat "$U/old-driver" 2>/dev/null || true ;;
     " -qa gpg-pubkey "*) [[ ! -e $U/rpmdb-broken ]] || return 1; cat "$U/keystore" ;;
     *"/negativo17-db "*" gpg-pubkey "*) echo 0c5d0f470484ae2fc40a9b6597f3008993e8909b ;;
     *" gpg-pubkey "*) echo 4f50a6114cd5c6976a7f1179655a4b02f577861e ;;
@@ -1519,6 +1703,12 @@ dnf() {
     return 0
   fi
   for k in "$SN_NEG" "$SN_FED"; do grep -qxF "$k" "$U/keystore" || echo "$k" >> "$U/keystore"; done
+  if [[ " $* " == *" --setopt=tsflags=test "* ]]; then
+    echo "test run" >> "$U/tests"
+    [[ ! -e $U/test-fails ]] || { echo "  - file /x from install of a conflicts with file from package b"; return 1; }
+    return 0
+  fi
+  printf '%s\n' "$*" | grep -o -- '--action=remove .*--action=install' >> "$U/in-one" || true
   echo "install $(printf '%s\n' "$@" | grep -oE 'kernel[^/]*\.rpm$' | paste -sd' ')" >> "$U/log"
   cmp -s "$DNF_CONF" "$U/dnf.conf.before" || echo "dnf.conf changed before the install" >> "$U/log"
   sed -i '/^akmod/d' "$U/pkgs"
@@ -1775,6 +1965,10 @@ new_machine; offer koji fedora; touch "$U/offline"; update
 expect "registry unreachable: exit 42, nothing changed" eval '[[ $RC = 42 ]] && untouched'
 new_machine; offer koji fedora; touch "$U/resolve-fails"; update
 expect "dnf can't resolve it: exit 42, nothing changed" eval '[[ $RC = 42 ]] && untouched'
+new_machine; offer koji fedora; touch "$U/test-fails"; update
+expect "rpm's test run finds a conflict: exit 42, nothing changed" eval '[[ $RC = 42 ]] && untouched && grep -q "conflicts with file" <<<"$ERR"'
+new_machine; offer koji fedora; printf '%s\n' akmod-nvidia "kmod-nvidia-$UK" > "$U/old-driver"; update
+expect "RPM Fusion's driver and module go in the same transaction" test "$RC" = 20 -a "$(cat "$U/in-one")" = "--action=remove akmod-nvidia kmod-nvidia-$UK --action=install"
 
 new_machine; offer repos nobody; offer koji nobody; update
 expect "unsigned kernel: refused (exit 41), nothing changed" eval '[[ $RC = 41 ]] && untouched'

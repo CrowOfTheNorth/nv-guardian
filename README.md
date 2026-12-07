@@ -144,13 +144,34 @@ sudo signed-nvidia remove-key             # optional: queue removal of the Unive
 sudo signed-nvidia purge                  # remove signed-nvidia's own files and settings
 ```
 
-`restore` (to RPM Fusion, the default) re-enrolls RPM Fusion's akmods key if
-needed, which asks for a one-time password for the blue screen at the next
-boot. NV Guardian passes it with `--password-stdin --yes`.
+The working driver, its module and the hold stay until the replacement is known
+to work here.
 
-`restore --to nouveau` removes the NVIDIA packages, takes out the kernel
+`restore` (to RPM Fusion, the default; RPM Fusion nonfree must be enabled):
+
+1. **Checks, changing nothing:** dnf plans the whole switch, removals and installs
+   together, and rpm does a test run, which also finds files that two packages both
+   contain. It stops (exit 47) on any conflict, if a package would go that doesn't
+   need our driver, or if another kernel would come along.
+2. **Builds RPM Fusion's module** for the kernel that starts by default, next to the
+   signed driver: it installs the build tools and runs `akmodsbuild` as the `akmods`
+   user. If that fails, the tools are removed again (exit 48).
+3. **Queues RPM Fusion's akmods key** for the blue screen at the next boot, if it isn't
+   enrolled yet. NV Guardian passes the one-time password with `--password-stdin --yes`.
+4. **Switches in one dnf transaction**, with the finished module in it.
+5. **Checks the result** (module, signature, nouveau off, startup image), and only then
+   releases the hold.
+
+If something fails after the switch, the hold stays and the output says exactly what is
+installed (exit 44). `restore` again finishes it; `update` goes back to the signed
+driver. After a failure before the switch, two harmless things can stay: the key pair in
+`/etc/pki/akmods`, and RPM Fusion's package signing key, which dnf imports for the test run.
+
+`restore --to nouveau` first makes sure the kernel has nouveau and does a test run
+of the removal. Then it removes the NVIDIA packages, takes out the kernel
 arguments that blacklist nouveau, rebuilds the startup images and removes
-the Flatpak NVIDIA runtimes. (Going to RPM Fusion leaves them.)
+the Flatpak NVIDIA runtimes. (Going to RPM Fusion leaves them.) Exit codes 44, 47 and
+48 mean the same as above.
 
 Either way the dnf.conf hold is put back byte for byte, the timers are
 turned off, and only then is the package protection (below) removed.
@@ -209,7 +230,7 @@ are never touched; only `80-fortnite-on-linux.repo` is moved aside.
 | **Checks before it trusts** | Pins the Universal Blue key by SHA-256, only accepts a driver image with Universal Blue's cosign signature (the public key is built in; `skopeo` checks it, since Fedora doesn't package cosign; there's no way to turn this off), only installs kernel packages signed by Fedora, and refuses any `nvidia.ko` not signed by Universal Blue, both before and after install. |
 | **Only touches the kernel and driver** | Doesn't run a full-system `dnf upgrade` unattended. Everything else keeps updating through Discover / `dnf` as normal. |
 | **Discover-safe hold** | Writes the hold into `/etc/dnf/dnf.conf`, which both dnf5 and PackageKit read, rather than a dnf5-only override file. Your own `exclude=`/`excludepkgs=` entries are merged in, never dropped (see "Your own dnf excludes"). `sudo signed-nvidia doctor` checks that dnf and Discover both see the full list. |
-| **Never leaves you without a driver** | New packages are installed in one transaction before RPM Fusion leftovers are removed; if anything fails, the GRUB default goes back to your previous kernel. |
+| **Never leaves you without a driver** | The new driver and the removal of RPM Fusion's are one transaction, after a test run; if anything fails, the GRUB default goes back to your previous kernel. |
 | **Keeps EAC kernel args** | If `lockdown=integrity` etc. didn't carry over to the new kernel's boot entry, it adds them. |
 | **Checks, never surprises** | The daily timer only checks for updates; installing is always your call. |
 | **Tells you when to reboot** | Desktop notification after an update, plus `status` shows a pending reboot or a driver/library mismatch. |
@@ -275,7 +296,7 @@ different boot and still not done → the change didn't take (for example
 the blue MOK screen was missed), so offer to try again. Stored in
 `/var/lib/signed-nvidia/requests`.
 
-`update --progress` adds lines like `@@PROGRESS 4 8 Installing the new kernel and driver`.
+`update --progress` and `restore --progress` add lines like `@@PROGRESS 4 10 Getting the matching Fedora kernel`.
 The message is shown to end users as is, so it uses plain words (no package or tool names).
 `@@PROGRESS-SKIP <step> <total> <message>` names a step that isn't needed (no old driver
 to remove). With `--progress`, `update` sends no desktop notification; that's up to the
@@ -355,13 +376,15 @@ has an NVIDIA module starts by default.
 | 10 | update available (`check-update`) |
 | 20 | done, reboot required (`update`, `setup`, `mok-cleanup`, `kargs`, `restore`, `remove-key`, `status`) |
 | 30 | setup incomplete (`check`, `kargs`, `mok-cleanup --json`) |
-| 40 | not available right now: no driver image for this Fedora version, or Fedora doesn't offer its exact kernel (`update`, `can-install`). Nothing was changed |
+| 40 | not available right now: no driver image for this Fedora version, or Fedora doesn't offer its exact kernel (`update`, `can-install`) or that kernel's `kernel-devel` (`restore`). Nothing was changed |
 | 41 | a signature is missing, wrong or can't be checked (`update`, `check-update`). Nothing was changed |
-| 42 | a download or the test run of the install failed (`update`). Nothing was changed |
+| 42 | a download or the test run of the install failed (`update`, `restore`). Nothing was changed |
 | 43 | a first install failed part way and was undone; everything is as it was before (`update`) |
-| 44 | it failed part way and something couldn't be put back; the output lists it (`update`) |
-| 45 | Fedora's updates have to be installed first (`update`). Nothing was changed |
-| 46 | Fedora's download server had a problem, but the network works (`update`). Nothing was changed |
+| 44 | it failed part way and something couldn't be put back; the output lists it (`update`), or says how it is now (`restore`) |
+| 45 | Fedora's updates have to be installed first (`update`, `restore`). Nothing was changed |
+| 46 | Fedora's download server had a problem, but the network works (`update`, `restore`). Nothing was changed |
+| 47 | the other driver can't be installed on this computer (`restore`). Nothing was changed |
+| 48 | `restore` failed, but the driver and the hold are still as they were |
 | 50 | another run is still in progress after waiting a minute (`check-update`) or 30 minutes (`update`). Nothing was changed |
 
 ## Development
