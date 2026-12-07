@@ -141,6 +141,10 @@ Phase 4B part 1 added:
   Guardian…"): choose RPM Fusion or nouveau, optionally remove the Universal
   Blue key (off by default) and put the old tools' settings back, see a
   summary, then the steps run in order and a failing step stops the rest.
+  The summary also lists the other programs that would go because they need
+  the NVIDIA driver (CUDA tools, container toolkit, …), from a dnf dry run
+  that needs no password and changes nothing (`restore-preview`). **Uninstall**
+  stays off until it has answered; if it can't find out, the page says so.
   The final checklist lists only what the backend reported (`removed:`,
   `changed:`, `put back:` lines), shows the blue-screen steps if a key was
   queued, and offers **Restart to finish**.
@@ -598,7 +602,9 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   signed-nvidia warns instead of stopping, reports `test_no_gpu` in
   `status --json`, and NV Guardian shows a red **TEST MODE** tag in the
   sidebar for as long as it is on. The driver can't load without a card, so
-  setup accepts that there and goes on to its last screen.
+  setup accepts that there and goes on to its last screen. Home, the tray and
+  Game compatibility say that it's a test computer and that the driver isn't
+  running, never "ready".
 - **Restart or problem?** Setup asks for a restart only while signed-nvidia
   reports one as pending. If the driver still isn't running afterwards, it
   shows what may be wrong instead of asking again.

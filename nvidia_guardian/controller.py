@@ -69,10 +69,12 @@ from nvidia_guardian.snapshot import (
     TrayState,
     derive_tray_state,
     friendly_time,
+    is_test_computer,
     popup_text,
     update_headline,
 )
 from nvidia_guardian.state import StateStore
+from nvidia_guardian.driver_info import UNKNOWN_GPU
 from nvidia_guardian.ui.notifications import (
     ACTION_LATER,
     ACTION_SKIP,
@@ -91,7 +93,12 @@ from nvidia_guardian.ui.main_window import (
 )
 from nvidia_guardian import links
 from nvidia_guardian import uninstall as un
-from nvidia_guardian.ui.processes import ActionRunner, DriverReadyLoader, SnapshotLoader
+from nvidia_guardian.ui.processes import (
+    ActionRunner,
+    DriverReadyLoader,
+    RemovalPreviewLoader,
+    SnapshotLoader,
+)
 
 log = logging.getLogger(__name__)
 
@@ -101,6 +108,9 @@ SETTINGS_ACTIONS = ("timer-on", "timer-off", "restore", "remove-old-tool",
                     "remove-old-flatpak-sync")
 FLATPAK_BACKUP = "nvidia-flatpak-sync.actions.bak"
 OUTPUT_KEEP_LINES = 2000
+PREVIEW_TIMEOUT_MS = 60_000
+TRAY_HINT = (f"{APP_NAME} is in your system tray and will let you know when a new driver is "
+             "available.")
 TIMER_FAILED = "Couldn't change the daily check. Copy diagnostics for the details."
 OLD_TOOL_FAILED = ("fortnite-on-linux couldn't be removed; nothing was deleted. "
                    "Copy diagnostics for the details.")
@@ -186,6 +196,13 @@ class AppController(QObject):
         self._un_index = -1
         self.uninstalled = False
         self._flatpak_takeover = False
+        self._tray_hint = False  # setup just finished; not said yet
+        self._preview_loader = RemovalPreviewLoader(backend, self)
+        self._preview_loader.loaded.connect(self._on_removal_preview)
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(PREVIEW_TIMEOUT_MS)
+        self._preview_timer.timeout.connect(self._preview_timed_out)
         self.about = main.about
         self.uninstall_page = main.uninstall
 
@@ -206,6 +223,7 @@ class AppController(QObject):
         self.tray.settings_requested.connect(self.open_settings)
         self.main.page_requested.connect(self.navigate)
         self.main.closed.connect(self._save_geometry)
+        self.main.closed.connect(self._show_tray_hint)
         self.update_window.update_requested.connect(self.start_update)
         self.update_window.reboot_requested.connect(self.reboot)
         self.update_window.snooze_requested.connect(self.snooze_update)
@@ -228,6 +246,7 @@ class AppController(QObject):
         self.settings_page.uninstall_requested.connect(self.open_uninstall)
         self.settings_page.support_requested.connect(self.open_support)
         self.about.url_requested.connect(self.open_url)
+        self.uninstall_page.preview_requested.connect(self.preview_removal)
         self.uninstall_page.start_requested.connect(self.start_uninstall)
         self.uninstall_page.retry_requested.connect(self.retry_uninstall)
         self.uninstall_page.restart_requested.connect(self.restart_after_uninstall)
@@ -247,6 +266,8 @@ class AppController(QObject):
     def stop(self) -> None:
         if self._started and self.main.isVisible():
             self._save_geometry()
+        self._tray_hint = False  # quitting closes the window too
+        self._preview_timer.stop()
         self._timer.stop()
         self._ready_timer.stop()
         self._debounce.stop()
@@ -329,7 +350,7 @@ class AppController(QObject):
         self.update_tray()
         self._bus.publish(TOPIC_SNAPSHOT_CHANGED, snap)
         self.snapshot_changed.emit(snap)
-        self.compat.show_check(snap.check)
+        self.compat.show_check(snap.check, is_test_computer(snap.status))
         self._refresh_update_page()
         # "Uninstall NV Guardian" can open before the first status is in.
         if snap.status is not None and self.uninstall_page.current_part() == "choose":
@@ -492,13 +513,14 @@ class AppController(QObject):
         self.open_home()
 
     def open_readiness(self) -> None:
-        self.compat.show_check(self.snapshot.check if self.snapshot else None)
+        snap = self.snapshot or Snapshot()
+        self.compat.show_check(snap.check, is_test_computer(snap.status))
         self.main.show_page(PAGE_COMPAT)
         self.refresh()
 
     def _on_detected(self, info) -> None:
         if info is not None:
-            self.gpu = info.gpu_model
+            self.gpu = "" if info.gpu_model == UNKNOWN_GPU else info.gpu_model
 
     def _save_geometry(self) -> None:
         self.settings.window_geometry = self.main.geometry_hex()
@@ -528,9 +550,17 @@ class AppController(QObject):
         self.setup_assistant().check_on_startup()
 
     def _on_setup_completed(self) -> None:
-        self.message.emit(APP_NAME, f"{APP_NAME} is in your system tray and will let you "
-                          "know when a new driver is available.")
+        self._tray_hint = True
+        if not self.main.isVisible() or self.main.isMinimized():
+            self._show_tray_hint()
         self.refresh()
+
+    def _show_tray_hint(self) -> None:
+        """Once after setup, and only when the window is gone: at once if it's
+        already closed, otherwise when the user closes it."""
+        if self._tray_hint and not self.uninstalled:
+            self.message.emit(APP_NAME, TRAY_HINT)
+        self._tray_hint = False
 
     def save(self) -> None:
         self._save()
@@ -685,6 +715,23 @@ class AppController(QObject):
                        old_tool_backups=st.old_tool_backups if st else [],
                        facts=un.Facts.from_status(st))
         self.main.show_page(PAGE_UNINSTALL)
+
+    def preview_removal(self, driver: str) -> None:
+        """What else would go with the driver? A dry run: no password, no changes."""
+        self._preview_timer.start()
+        self._preview_loader.load_for(driver)
+
+    def _on_removal_preview(self, preview: un.Preview) -> None:
+        if preview.driver != self.uninstall_page.choices().driver:
+            return  # for an earlier choice; the one for this choice follows
+        self._preview_timer.stop()
+        log.info("removal preview (%s): ok=%s, removed: %s, may be removed: %s", preview.driver,
+                 preview.ok, [p.name for p in preview.removed], [p.name for p in preview.maybe])
+        self.uninstall_page.set_preview(preview)
+
+    def _preview_timed_out(self) -> None:
+        log.warning("removal preview: no answer")
+        self.uninstall_page.set_preview(un.Preview(self.uninstall_page.choices().driver))
 
     def leave_uninstall(self) -> None:
         if not any(s.state != un.PENDING for s in self._un_steps):

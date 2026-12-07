@@ -48,7 +48,8 @@ HELPER_ACTIONS = ("update", "setup", "mok-cleanup", "kargs", "adopt",
 # The RPM NV Guardian ships in (signed-nvidia included); keep in step with the
 # helper's PACKAGE_NAMES.
 PACKAGE_NAMES = ("nv-guardian",)
-READ_COMMANDS = ("status", "check", "kargs", "can-install")
+READ_COMMANDS = ("status", "check", "kargs", "can-install", "restore-preview-nouveau",
+                 "restore-preview-rpmfusion")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEV_HELPER = REPO_ROOT / "helper" / "nv-guardian-helper"
@@ -143,7 +144,10 @@ class RealBackend:
             raise ValueError(name)
         if self.signed_nvidia is None:
             return None
-        return Command(str(self.signed_nvidia), (name, "--json"))
+        args = (name,)
+        if name.startswith("restore-preview-"):
+            args = ("restore-preview", "--to", name.removeprefix("restore-preview-"))
+        return Command(str(self.signed_nvidia), (*args, "--json"))
 
     def read_fixture(self, name: str) -> str | None:
         return None  # the real backend runs commands instead

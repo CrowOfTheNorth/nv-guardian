@@ -26,7 +26,7 @@ make rpm                          # from the last commit of both repos; shut VMs
 ls dist/*.noarch.rpm
 ```
 
-You should get one file, `nv-guardian-0.2.0~dev0-8.fc45.noarch.rpm`; signed-nvidia
+You should get one file, `nv-guardian-0.2.0~dev0-9.fc45.noarch.rpm`; signed-nvidia
 is inside it. [STATUS.md](STATUS.md) has the current release, its checksum and what's
 new to check. Without mock, `make rpm-local` builds the same file with this
 machine's rpmbuild.
@@ -165,6 +165,9 @@ both with the NV Guardian icon.
 7. Restart. Setup must not ask for another restart: it shows "Setup works on
    this test computer". The driver can't start without an NVIDIA card, and test
    mode accepts that. Leave both boxes ticked and click **Continue**.
+8. Home must say "Test computer without an NVIDIA card · The driver is installed
+   but not running", not "Ready" or "Unknown NVIDIA GPU". "NV Guardian is in your
+   system tray" must not appear while the window is open, only once you close it.
 
 Check:
 
@@ -199,7 +202,10 @@ in odd places.
    tick the key box. Tick **Also remove the Universal Blue security key**, so the
    blue-screen Delete step gets tested too.
 3. Enter a one-time password (for removing the key) and continue. The summary
-   lists the NVIDIA driver only if you installed it in step 6. Then start.
+   lists the NVIDIA driver only if you installed it in step 6. Below it, after a
+   moment and without a password prompt, it must say "No other programs will be
+   removed along with the driver", or list them if you installed some (CUDA tools,
+   for example). Then start.
 4. Watch the checklist: switch to nouveau → remove key → remove what NV
    Guardian added (including the startup settings) → your files → remove the
    program. Steps get ticked off as they finish. Each step should show real "removed: …" / "changed: …" lines.

@@ -1,0 +1,17 @@
+{
+  "to": "rpmfusion",
+  "ok": true,
+  "removed": [
+    {
+      "name": "cuda-nvcc",
+      "summary": "CUDA NVCC"
+    }
+  ],
+  "may_be_removed": [
+    {
+      "name": "gpu-monitor",
+      "summary": "A made-up program that reads the card's sensors"
+    }
+  ],
+  "error": null
+}

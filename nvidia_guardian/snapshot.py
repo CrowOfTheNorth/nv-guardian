@@ -100,6 +100,7 @@ NO_STATUS = "Couldn't read the driver status."
 NO_CHECK = "Couldn't run the readiness check."
 DRIVER_NOT_RUNNING = "The signed NVIDIA driver is installed, but it didn't start."
 KEY_NOT_ENROLLED = "The Universal Blue security key isn't installed yet."
+TEST_COMPUTER = "Test computer without an NVIDIA card"
 CHECK_FAILED = "Couldn't check for driver updates. NV Guardian will try again later."
 CANT_VERIFY = ("NV Guardian couldn't confirm that new drivers are genuine. NV Guardian itself may "
                "need an update.")
@@ -110,9 +111,25 @@ def no_card_expected(st: StatusInfo) -> bool:
     return st.test_no_gpu and st.nvidia_gpu is not True
 
 
+def is_test_computer(st: StatusInfo | None) -> bool:
+    """Test mode, and really no NVIDIA driver running: nothing may claim otherwise."""
+    return st is not None and no_card_expected(st) and not st.loaded_driver
+
+
+def signed_driver_installed(st: StatusInfo) -> bool:
+    return "ublue" in (st.installed_signer or "").lower()
+
+
+def driver_on_test_computer(st: StatusInfo) -> str:
+    """The driver half of every line about a test computer."""
+    if signed_driver_installed(st):
+        return "The driver is installed but not running"
+    return "The signed NVIDIA driver isn't installed"
+
+
 def driver_not_running(st: StatusInfo | None) -> bool:
     """The signed driver is installed and no restart is pending, but it isn't loaded."""
-    return (st is not None and "ublue" in (st.installed_signer or "").lower()
+    return (st is not None and signed_driver_installed(st)
             and not st.loaded_driver and not st.reboot_required and not no_card_expected(st))
 
 
@@ -167,6 +184,8 @@ def derive_tray_state(snap: Snapshot, *, busy: bool = False, checking: bool = Fa
     details = []
     if st is not None and st.loaded_driver:
         details.append(f"Driver {st.loaded_driver}")
+    if is_test_computer(st):
+        details.append(f"{TEST_COMPUTER}. {driver_on_test_computer(st)}.")
     if av.checked_at:
         details.append(f"Last checked {friendly_time(av.checked_at)}")
     if av.has_update and skipped:
@@ -231,6 +250,10 @@ def home_status_line(snap: Snapshot, *, skipped: bool = False) -> tuple[str, str
     The mark is the worst of the two halves: ✘ when games won't work, ⚠ when
     something wants attention (warnings, update, restart, failed check)."""
     ck, st, av = snap.check, snap.status, snap.available
+    if is_test_computer(st):
+        # Never "ready for games" or "up to date" here: no driver is running.
+        return MARK_WARN, f"{TEST_COMPUTER} · " + (
+            "Restart to finish the driver update" if st.reboot_required else driver_on_test_computer(st))
     overall = ck.overall if ck is not None else None
     games, mark = {
         "pass": ("Ready for anti-cheat games", MARK_OK),

@@ -332,7 +332,13 @@ def test_full_walkthrough_from_rpmfusion(qapp, setup_env, tmp_path):
     s = load_settings(tmp_path / "settings.json")
     assert s.setup_complete
     assert not autostart_enabled(tmp_path / "autostart" / "nv-guardian.desktop")
-    assert any("system tray" in m for m in messages)
+    # Not while the window is open; once, when it's closed.
+    assert ctl.main.isVisible() and not any("system tray" in m for m in messages)
+    ctl.main.close()
+    assert len([m for m in messages if "system tray" in m]) == 1
+    ctl.open_home()
+    ctl.main.close()
+    assert len([m for m in messages if "system tray" in m]) == 1
     assert json.loads((d / ".fake-runs.json").read_text())["adopt"] == 1
 
 

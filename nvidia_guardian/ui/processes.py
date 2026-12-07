@@ -28,6 +28,7 @@ from nvidia_guardian.models import (
 from nvidia_guardian.probe import SystemFacts, parse_lspci
 from nvidia_guardian.setup_stage import SetupFacts
 from nvidia_guardian.snapshot import Snapshot
+from nvidia_guardian.uninstall import DRIVER_RPMFUSION, Preview
 
 log = logging.getLogger(__name__)
 
@@ -278,6 +279,28 @@ class DriverReadyLoader(_MultiLoader):
         d = load_json_object(results.get("can-install")) or {}
         value = d.get("can_install")
         return value if isinstance(value, bool) else None
+
+
+class RemovalPreviewLoader(_MultiLoader):
+    """``restore-preview --json``: what else would be removed with the driver?"""
+
+    loaded = Signal(object)  # uninstall.Preview
+
+    def __init__(self, backend, parent: QObject | None = None) -> None:
+        super().__init__(backend, parent)
+        self._wanted = DRIVER_RPMFUSION
+
+    def load_for(self, driver: str) -> None:
+        self._wanted = driver
+        self.load()
+
+    def sources(self) -> dict:
+        b, name = self._backend, f"restore-preview-{self._wanted}"
+        self._asked = self._wanted
+        return {"preview": (b.read_command(name), lambda: b.read_fixture(name))}
+
+    def build(self, results):
+        return Preview.from_dict(self._asked, load_json_object(results.get("preview")))
 
 
 def build_snapshot(status_text: str | None, check_text: str | None, available) -> Snapshot:

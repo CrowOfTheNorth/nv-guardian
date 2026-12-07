@@ -1,0 +1,24 @@
+{
+  "to": "nouveau",
+  "ok": true,
+  "removed": [
+    {
+      "name": "cuda-nvcc",
+      "summary": "CUDA NVCC"
+    },
+    {
+      "name": "gpu-monitor",
+      "summary": "A made-up program that reads the card's sensors"
+    },
+    {
+      "name": "libnvidia-container-tools",
+      "summary": "NVIDIA container runtime library (command-line tools)"
+    },
+    {
+      "name": "nvidia-container-toolkit",
+      "summary": "NVIDIA Container Toolkit"
+    }
+  ],
+  "may_be_removed": [],
+  "error": null
+}

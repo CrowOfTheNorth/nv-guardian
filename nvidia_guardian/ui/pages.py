@@ -65,6 +65,8 @@ def _note(text: str = "") -> QLabel:
     return label
 
 
+TEST_COMPUTER_CHECKS = ("None of these checks failed, but this is a test computer without an NVIDIA "
+                        "card: the driver isn't running, so games can't be tried here.")
 FLATPAK_FIX_TEXT = ("Flatpak games (Steam, Heroic…) need a graphics runtime from Flathub "
                     "that matches your NVIDIA driver. NV Guardian can install it now.")
 FLATPAK_WORKING = "Installing the matching graphics runtime…"
@@ -142,7 +144,8 @@ class CompatibilityPage(QWidget):
         if text:
             self.flatpak_box.setVisible(True)
 
-    def show_check(self, check: CheckResult | None) -> None:
+    def show_check(self, check: CheckResult | None, test_computer: bool = False) -> None:
+        """``test_computer``: no NVIDIA card or running driver, so never "ready"."""
         self._clear_rows()
         self.details.clear()
         flatpak = next((i for i in check.items if i.id == "flatpak_runtime"), None) if check else None
@@ -154,6 +157,8 @@ class CompatibilityPage(QWidget):
         overall = {"pass": "Ready for anti-cheat games.",
                    "warn": "Ready for anti-cheat games, with warnings.",
                    "fail": "Not ready yet: fix the items marked ✘."}.get(check.overall or "", NO_CHECK)
+        if test_computer and check.overall in ("pass", "warn"):
+            overall = TEST_COMPUTER_CHECKS
         self.summary.setText(overall)
         for item in check.items:
             name = CHECK_NAMES.get(item.id, item.id)

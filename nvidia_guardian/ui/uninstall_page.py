@@ -47,6 +47,7 @@ from nvidia_guardian.uninstall import (
     RUNNING,
     Choices,
     Facts,
+    Preview,
     Step,
     summary_lines,
 )
@@ -79,6 +80,16 @@ PASSWORD_RPMFUSION_TEXT = ("The RPM Fusion driver needs its own security key. A 
 SUMMARY_TITLE = "Here's what will happen"
 SUMMARY_NOTE = ("Nothing has changed yet. You may be asked for your administrator password "
                 "more than once.")
+PREVIEW_CHECKING = "Checking whether other programs need the NVIDIA driver…"
+PREVIEW_FAILED = ("NV Guardian couldn't check whether other programs need the NVIDIA driver. Any "
+                  "that do will be removed along with it.")
+PREVIEW_NONE = "No other programs will be removed along with the driver."
+PREVIEW_ONE = "This program needs the NVIDIA driver and will be removed too:"
+PREVIEW_MANY = "These {n} programs need the NVIDIA driver and will be removed too:"
+PREVIEW_MAYBE = ("These use the NVIDIA driver too. They'll only be removed if they don't work with "
+                 "RPM Fusion's driver:")
+PREVIEW_DECIDE = "If you still need any of them, choose Back."
+PREVIEW_SHORT = 8  # programs listed before "Show all"
 RUNNING_TEXT = "Uninstalling… Please don't turn off your computer."
 FAILED_TEXT = ("This step didn't finish, so the remaining steps didn't run. The details "
                "below show what happened. You can try again.")
@@ -111,6 +122,7 @@ def _bold(text: str) -> QLabel:
 
 
 class UninstallPage(QWidget):
+    preview_requested = Signal(str)            # the driver to go back to
     start_requested = Signal(object, object)   # Choices, password line (bytes) or None
     retry_requested = Signal()
     restart_requested = Signal()
@@ -128,6 +140,7 @@ class UninstallPage(QWidget):
         self._password: bytes | None = None
         self._facts = Facts()
         self._driver_picked = False
+        self._preview: Preview | None = None
 
         self.choose = self._build_choose()
         self.summary = self._build_summary()
@@ -214,6 +227,14 @@ class UninstallPage(QWidget):
         pl.setSpacing(12)
         pl.addWidget(_bold(SUMMARY_TITLE))
         box, self._summary_layout = card()
+        pl.addWidget(box)
+        box, bl = card()
+        self.preview_label = _note()
+        self.preview_label.setTextFormat(Qt.TextFormat.PlainText)  # package summaries
+        self.preview_button = QPushButton()
+        self.preview_button.clicked.connect(lambda: self._show_preview(everything=True))
+        bl.addWidget(self.preview_label)
+        bl.addWidget(self.preview_button, alignment=Qt.AlignmentFlag.AlignLeft)
         pl.addWidget(box)
         pl.addWidget(_note(SUMMARY_NOTE))
         row = QHBoxLayout()
@@ -382,7 +403,37 @@ class UninstallPage(QWidget):
         for n, line in enumerate(summary_lines(choices, self._packages, self._backups,
                                               self._facts), 1):
             self._summary_layout.addWidget(_note(f"{n}. {line}"))
+        # No uninstall before the user has seen what else would go.
+        self._preview = None
+        self.preview_label.setText(PREVIEW_CHECKING)
+        self.preview_button.setVisible(False)
+        self.uninstall_button.setEnabled(False)
         self._show_part(self.summary)
+        self.preview_requested.emit(choices.driver)
+
+    def set_preview(self, preview: Preview) -> None:
+        if self.current_part() != "summary" or self._preview is not None:
+            return
+        self._preview = preview
+        self._show_preview()
+        self.uninstall_button.setEnabled(True)
+
+    def _show_preview(self, everything: bool = False) -> None:
+        p = self._preview
+        if not p.ok:
+            self.preview_label.setText(PREVIEW_FAILED)
+            return
+        lines, hidden = [], 0
+        for intro, programs in ((PREVIEW_ONE if len(p.removed) == 1
+                                 else PREVIEW_MANY.format(n=len(p.removed)), p.removed),
+                                (PREVIEW_MAYBE, p.maybe)):
+            if programs:
+                shown = programs if everything else programs[:PREVIEW_SHORT]
+                hidden += len(programs) - len(shown)
+                lines += [intro, *(f"• {prog.text()}" for prog in shown)]
+        self.preview_label.setText("\n".join([*lines, PREVIEW_DECIDE] if lines else [PREVIEW_NONE]))
+        self.preview_button.setText(f"Show {hidden} more")
+        self.preview_button.setVisible(hidden > 0)
 
     def summary_texts(self) -> list[str]:
         return [self._summary_layout.itemAt(i).widget().text()

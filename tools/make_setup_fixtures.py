@@ -345,6 +345,15 @@ def uninstall_actions(d: Path) -> None:
         "    removed: /etc/dnf/protected.d/nv-guardian.conf",
         "==> Restored. Reboot. Normal kernel and driver updates are back on."])
     write_patch(d / "after-restore", "status", {**GONE, "akmod_installed": True})
+    cuda = {"name": "cuda-nvcc", "summary": "CUDA NVCC"}
+    tools = [{"name": "libnvidia-container-tools", "summary": "NVIDIA container runtime library (command-line tools)"},
+             {"name": "nvidia-container-toolkit", "summary": "NVIDIA Container Toolkit"}]
+    monitor = {"name": "gpu-monitor", "summary": "A made-up program that reads the card's sensors"}
+    for to, removed, maybe in (("nouveau", [cuda, monitor, *tools], []),
+                               ("rpmfusion", [cuda], [monitor])):
+        (d / f"restore-preview-{to}.json").write_text(json.dumps(
+            {"to": to, "ok": True, "removed": removed, "may_be_removed": maybe, "error": None},
+            indent=2) + "\n", encoding="utf-8")
     write_action(d, "restore-nouveau", [
         "==> This removes every NVIDIA driver package and goes back to Fedora's built-in nouveau driver.",
         "    Anti-cheat games, CUDA and NVIDIA's full gaming performance won't be available with nouveau.",

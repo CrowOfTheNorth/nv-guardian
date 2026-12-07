@@ -81,6 +81,39 @@ class Facts:
                    st.ublue_key_enrolled)
 
 
+@dataclass(frozen=True)
+class Program:
+    name: str
+    summary: str = ""
+
+    def text(self) -> str:
+        return f"{self.summary} ({self.name})" if self.summary else self.name
+
+
+@dataclass
+class Preview:
+    """What else goes with the driver, from ``restore-preview --json``. Not
+    ``ok``: unknown, which must never look like "nothing"."""
+    driver: str
+    ok: bool = False
+    removed: list[Program] = field(default_factory=list)
+    maybe: list[Program] = field(default_factory=list)  # RPM Fusion: if its driver doesn't suit them
+
+    @classmethod
+    def from_dict(cls, driver: str, d: dict | None) -> Preview:
+        if d is None or d.get("ok") is not True or d.get("to") != driver:
+            return cls(driver)
+        lists = []
+        for key in ("removed", "may_be_removed"):
+            raw = d.get(key)
+            if not isinstance(raw, list) or not all(
+                    isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"] for p in raw):
+                return cls(driver)
+            lists.append([Program(p["name"], p["summary"] if isinstance(p.get("summary"), str) else "")
+                          for p in raw])
+        return cls(driver, True, *lists)
+
+
 @dataclass
 class Step:
     key: str

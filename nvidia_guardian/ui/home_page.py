@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from nvidia_guardian.constants import HELD_WARNING_DAYS
 from nvidia_guardian.driver_info import detect
-from nvidia_guardian.models import DriverVersionInfo
+from nvidia_guardian.models import DriverVersionInfo, StatusInfo
 from nvidia_guardian.snapshot import (
     CANT_VERIFY,
     CHECK_FAILED,
@@ -39,6 +39,8 @@ from nvidia_guardian.snapshot import (
     TRAY_UPDATE,
     driver_changes,
     home_status_line,
+    is_test_computer,
+    signed_driver_installed,
     friendly_time,
     includes_system_update,
     update_headline,
@@ -100,6 +102,8 @@ class HomePage(QWidget):
         super().__init__(parent)
         self._detect_fn = detect_fn
         self.last_info: DriverVersionInfo | None = None
+        self._detected = False
+        self._status: StatusInfo | None = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
@@ -200,14 +204,16 @@ class HomePage(QWidget):
         # anything else (problems, restart, failed check) is spelled out here.
         self.state_label.setText("\n".join([state.title, *state.details]))
         self.state_label.setVisible(state.kind not in (TRAY_OK, TRAY_UPDATE))
-        st = snap.status
+        st = self._status = snap.status
+        self._show_card_and_driver()
         if st is None:
             self.details_label.setText(NO_STATUS)
         else:
+            signer = st.installed_signer if is_test_computer(st) else st.module_signer
             daily = "on" if st.check_timer == "enabled" else "off"
             self.details_label.setText(
                 f"Linux kernel: {_v(st.running_kernel)}\n"
-                f"Driver signed by: {_signer(st.module_signer)}\n"
+                f"Driver signed by: {_signer(signer)}\n"
                 f"Secure Boot: {_v(st.secure_boot)} · Universal Blue security key installed: "
                 f"{_v(st.ublue_key_enrolled)} · Daily update check: {daily}"
             )
@@ -235,10 +241,23 @@ class HomePage(QWidget):
 
     def _on_detected(self, info: DriverVersionInfo | None) -> None:
         self.last_info = info
-        if info is None:
+        self._detected = True
+        self._show_card_and_driver()
+        self.detected.emit(info)
+
+    def _show_card_and_driver(self) -> None:
+        info, st = self.last_info, self._status
+        if is_test_computer(st):
+            self.gpu_label.setText("Graphics card: no NVIDIA card (test computer)")
+            self.driver_label.setText(
+                f"Installed driver: {_v(st.installed_driver)} (not running)"
+                if signed_driver_installed(st) else "Loaded driver: none")
+        elif not self._detected:
+            self.gpu_label.setText("Graphics card: detecting…")
+            self.driver_label.setText("Loaded driver: detecting…")
+        elif info is None:
             self.gpu_label.setText("Graphics card: couldn't be detected")
             self.driver_label.setText("Loaded driver: unknown")
         else:
             self.gpu_label.setText(f"Graphics card: {info.gpu_model}")
             self.driver_label.setText(f"Loaded driver: {info.installed_version}")
-        self.detected.emit(info)
