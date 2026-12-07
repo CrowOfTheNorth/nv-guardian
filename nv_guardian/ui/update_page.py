@@ -39,7 +39,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QToolButton,
@@ -81,6 +80,7 @@ from nv_guardian.snapshot import (
     recovery_text,
     repair_label,
 )
+from nv_guardian.ui.log_view import LogView
 from nv_guardian.ui.main_window import PAGE_UPDATE, bold_font, title_font
 from nv_guardian.ui.notifications import snooze_label
 from nv_guardian.ui.progress import (  # noqa: F401  (re-exported for callers)
@@ -287,7 +287,7 @@ class UpdatePage(QObject):
         self.header_label.setText(UNVERIFIED_TITLE if unverified else NO_UPDATE_TITLE)
         if details != self._check_details:  # leave an update's own output alone
             self._check_details = details
-            self.output_view.setPlainText(details)
+            self.output_view.show_from_top(details)
         self.builds_label.setVisible(False)
         self.subtitle_label.setText(note)
         self.subtitle_label.setVisible(bool(note))
@@ -336,6 +336,7 @@ class UpdatePage(QObject):
         self._progress_box.reset(expected=1 if self.repair and not undone else 0)
         self._check_details = ""
         self.output_view.clear()
+        self.output_view.follow()
         self._progress_box.setVisible(True)
         self.result_label.setVisible(False)
         self._set_buttons(update=True)
@@ -351,7 +352,7 @@ class UpdatePage(QObject):
 
     def append_output(self, line: str) -> None:
         if line:
-            self.output_view.appendPlainText(line)
+            self.output_view.append_line(line)
 
     def finish(self, code: int, left: list[str] = ()) -> None:
         """Show the end state for the helper's real exit code. ``left``: what a
@@ -494,6 +495,7 @@ class UpdatePage(QObject):
         self.snooze_combo.setCurrentIndex(max(0, index))
         self._check_details = ""
         self.output_view.clear()
+        self.output_view.follow()
         self.set_details_visible(False)
 
     def _fill_versions(self, av: AvailableInfo, st: StatusInfo | None) -> None:
@@ -614,8 +616,7 @@ class UpdatePage(QObject):
         self._details_box = QWidget()
         dl = QVBoxLayout(self._details_box)
         dl.setContentsMargins(0, 0, 0, 0)
-        self.output_view = QPlainTextEdit()
-        self.output_view.setReadOnly(True)
+        self.output_view = LogView()
         self.output_view.setFixedHeight(200)
         dl.addWidget(self.output_view)
 

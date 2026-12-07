@@ -482,7 +482,7 @@ def at_install(qapp, setup_env):
 
 @pytest.mark.parametrize("code,words", [
     (40, "isn't available right now"), (41, "genuine"), (42, "internet connection"),
-    (43, "put back the way it was"), (45, "Install all updates"), (46, "download server had a problem")])
+    (43, "put back the way it was"), (46, "download server had a problem")])
 def test_install_that_changed_nothing_uses_plain_words(qapp, setup_env, code, words):
     ctl, _, d, a = at_install(qapp, setup_env)
     (d / "update.out").write_text("No match for argument: kernel-7.3.6-300.fc45\n")
@@ -491,7 +491,7 @@ def test_install_that_changed_nothing_uses_plain_words(qapp, setup_env, code, wo
     assert wait_until(qapp, lambda: not ctl.busy() and words in a.status_text())
     assert "No match" not in a.status_text() and "kernel" not in a.status_text()
     assert not a.details_visible() and "No match" in a.output_text()
-    assert a.page.buttons["install"].text() == ("Check again" if code == 45 else "Try again")
+    assert a.page.buttons["install"].text() == "Try again"
     assert ctl.settings.waiting_for_driver is (code == 40)
 
 
@@ -575,6 +575,7 @@ def test_compatibility_page_opens_assistant(qapp, setup_env):
 FORBIDDEN = ("check-update", "nv-guardian-cli", "mok", "kargs", "polkit", "pkexec", "exit code",
              "initramfs", "skopeo", "akmod", "adopt", ".json", "@@progress",
              "fc45", "x86_64", "nvidia guardian")
+ASKED_FOR = ("MOK Manager timeout:",)  # CrowOfTheNorth's own wording
 QUOTED = re.compile(r"“[^”]*”")  # exact words on the blue screen, e.g. “Enroll MOK”
 
 
@@ -620,5 +621,5 @@ def test_no_internal_names_in_assistant(qapp, setup_env, name, after):
         for _ in range(5):
             a._guide_go(1)
             texts += visible_texts(a)
-    bad = [t for t in texts if any(f in t.lower() for f in FORBIDDEN)]
+    bad = [t for t in texts if t not in ASKED_FOR and any(f in t.lower() for f in FORBIDDEN)]
     assert bad == [], (pages, bad)

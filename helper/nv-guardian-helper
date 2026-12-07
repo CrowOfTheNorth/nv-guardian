@@ -58,6 +58,9 @@ ACTIONS = {
     "remove-key": ("remove-key", "--password-stdin", "--yes"),
     "purge": ("purge", "--yes"),
     "purge-put-back": ("purge", "--yes", "--put-back-old-tools"),
+    "fedora-updates": ("fedora-updates", "--yes", "--progress"),
+    # Restart, and have the blue screen wait this many seconds for a key (once).
+    **{f"reboot-wait-{n}": ("restart", "--mok-timeout", str(n)) for n in range(10, 31)},
 }
 # Done here, not by nv-guardian-cli (see remove_packages).
 PACKAGE_ACTIONS = ("remove-packages",)

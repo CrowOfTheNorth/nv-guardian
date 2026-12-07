@@ -34,6 +34,14 @@ def _bool(d: dict, key: str) -> bool | None:
     return v if isinstance(v, bool) else None
 
 
+def _lists(d: dict, key: str) -> dict[str, list[str]]:
+    value = d.get(key)
+    if not isinstance(value, dict):
+        return {}
+    return {name: [x for x in items if isinstance(x, str) and x]
+            for name, items in value.items() if isinstance(items, list)}
+
+
 def _int(d: dict, key: str) -> int | None:
     v = d.get(key)
     return v if isinstance(v, int) and not isinstance(v, bool) else None
@@ -160,6 +168,9 @@ class StatusInfo:
     enroll_requested_boot: str | None = None
     delete_requested_boot: str | None = None
     kargs_requested_boot: str | None = None
+    updates_requested_boot: str | None = None  # Fedora updates were installed in this boot
+    # What removing each old tool would delete: name -> paths.
+    old_tool_files: dict[str, list[str]] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, d: dict) -> StatusInfo:
@@ -206,6 +217,8 @@ class StatusInfo:
             enroll_requested_boot=_str(req, "enroll"),
             delete_requested_boot=_str(req, "delete"),
             kargs_requested_boot=_str(req, "kargs"),
+            updates_requested_boot=_str(req, "updates"),
+            old_tool_files=_lists(d, "old_tool_files"),
         )
 
 

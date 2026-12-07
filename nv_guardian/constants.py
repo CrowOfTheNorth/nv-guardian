@@ -45,6 +45,10 @@ EXIT_LEFTOVERS = 44     # something couldn't be put back; its LEFT_MARK lines sa
 EXIT_CONFLICT = 47      # the other driver can't be installed here; nothing was changed
 EXIT_KEPT = 48          # it failed, and the driver is still as it was
 LEFT_MARK = "@@LEFT "
+UPDATES_MARK = "@@UPDATES "  # exit 45: how many Fedora updates, and how much dnf would download
+# Seconds the blue screen (MOK Manager) waits for a key: its own default, and the most
+# NV Guardian offers. Keep in step with the helper and nv-guardian-cli.
+BLUE_SCREEN_WAIT, BLUE_SCREEN_WAIT_MAX = 10, 30
 BASIC_DRIVER_MARK = "@@BASIC-DRIVER"  # the NVIDIA driver is gone; nouveau starts until the next update
 EXIT_KEY_IN_USE = 49    # mok-cleanup: something still needs the key; LEFT_MARK lines say what
 # "update" of a working driver stopped before it changed anything:
@@ -144,6 +148,9 @@ def retry_label(code: int) -> str:
 DISCOVER_UPDATES = ("plasma-discover", "--mode", "update")
 OPEN_DISCOVER = "Open Discover"
 DISCOVER_FAILED = "Couldn't open Discover. Please open it from your app menu."
+# Notifications, if Setup isn't on the screen when its Fedora updates end.
+UPDATES_DONE = "The Fedora updates are installed. Restart to finish them."
+UPDATES_STOPPED = f"The Fedora updates aren't finished. Open {APP_NAME} for details."
 CHECKING_TEXT = "Checking for updates…"
 DRIVER_READY_TEXT = f"The NVIDIA driver is available now. Open {APP_NAME} to install it."
 CHECK_BUSY_TEXT = (f"{APP_NAME} is already checking for updates or working on the driver in the "

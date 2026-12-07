@@ -44,5 +44,18 @@
     "enroll": null,
     "delete": null,
     "kargs": null
+  },
+  "old_tool_files": {
+    "fortnite-on-linux": [
+      "/etc/systemd/system/fortnite-on-linux-update.service",
+      "/etc/systemd/system/fortnite-on-linux-update.timer",
+      "/usr/local/sbin/fortnite-on-linux",
+      "/var/lib/fortnite-on-linux/"
+    ],
+    "nvidia-flatpak-sync": [
+      "/etc/systemd/system/nvidia-flatpak-sync.service",
+      "/usr/local/bin/nvidia-flatpak-sync.sh",
+      "/var/log/nvidia-flatpak-sync.log"
+    ]
   }
 }

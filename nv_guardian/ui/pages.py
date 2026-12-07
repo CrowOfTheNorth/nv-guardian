@@ -40,6 +40,7 @@ from nv_guardian.constants import APP_NAME, SNOOZE_CHOICES_DAYS
 from nv_guardian.models import CheckResult, StatusInfo
 from nv_guardian.settings import Settings
 from nv_guardian.snapshot import CHECK_NAMES, CHECK_PROBLEMS, CHECK_TECHNICAL, NO_CHECK
+from nv_guardian.ui.log_view import LogView
 from nv_guardian.ui.main_window import bold_font, card, page_title
 from nv_guardian.ui.notifications import snooze_label
 from nv_guardian.ui.preview_card import PreviewCard
@@ -448,8 +449,7 @@ class SettingsPage(QWidget):
         self.restore_steps = _note()
         self.restore_steps.setVisible(False)
         pl.addWidget(self.restore_steps)
-        self.restore_output = QPlainTextEdit()
-        self.restore_output.setReadOnly(True)
+        self.restore_output = LogView()
         self.restore_output.setFixedHeight(180)
         self.restore_details_button = _details_toggle(self.restore_output)
         pl.addWidget(self.restore_details_button, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -594,12 +594,13 @@ class SettingsPage(QWidget):
         for f in self.restore_fields:
             f.clear()
         self.restore_output.clear()
+        self.restore_output.follow()
         self.restore_steps.setVisible(False)
         self._set_restore_status(WAITING)
         self.restore_requested.emit(stdin)
 
     def restore_output_line(self, line: str) -> None:
-        self.restore_output.appendPlainText(line)
+        self.restore_output.append_line(line)
         if self.restore_status.text() == WAITING:
             self._set_restore_status(RESTORE_WORKING)
 

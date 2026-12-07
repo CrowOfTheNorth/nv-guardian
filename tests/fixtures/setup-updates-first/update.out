@@ -1,0 +1,6 @@
+@@PROGRESS 1 11 Checking the Universal Blue security key
+@@PROGRESS 2 11 Downloading the new driver
+    packages that would have to change first:
+      glibc-2.44-2.fc45.x86_64
+@@UPDATES 412 729 MiB
+error: this driver needs newer versions of packages that are already on this computer (1 of them).

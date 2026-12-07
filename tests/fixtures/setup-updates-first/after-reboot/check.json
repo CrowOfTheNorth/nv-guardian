@@ -1,0 +1,87 @@
+{
+  "version": "0.4.0",
+  "kernel": "7.3.6-300.fc45.x86_64",
+  "overall": "fail",
+  "fails": 1,
+  "warns": 0,
+  "checks": [
+    {
+      "id": "secure_boot",
+      "status": "pass",
+      "message": "Secure Boot enabled",
+      "fix_hint": null
+    },
+    {
+      "id": "tpm",
+      "status": "pass",
+      "message": "TPM 2.0 present",
+      "fix_hint": null
+    },
+    {
+      "id": "iommu",
+      "status": "pass",
+      "message": "IOMMU active",
+      "fix_hint": null
+    },
+    {
+      "id": "lockdown",
+      "status": "pass",
+      "message": "Kernel lockdown: none [integrity] confidentiality",
+      "fix_hint": null
+    },
+    {
+      "id": "kexec",
+      "status": "pass",
+      "message": "kexec disabled",
+      "fix_hint": null
+    },
+    {
+      "id": "bpf_lsm",
+      "status": "pass",
+      "message": "BPF LSM active",
+      "fix_hint": null
+    },
+    {
+      "id": "unsigned_modules",
+      "status": "pass",
+      "message": "no unsigned modules loaded",
+      "fix_hint": null
+    },
+    {
+      "id": "module_signer",
+      "status": "pass",
+      "message": "out-of-tree modules signed by trusted keys: nvidia (ublue kernel)",
+      "fix_hint": null
+    },
+    {
+      "id": "foreign_mok",
+      "status": "pass",
+      "message": "only Fedora and Universal Blue MOKs are enrolled",
+      "fix_hint": null
+    },
+    {
+      "id": "akmod_installed",
+      "status": "pass",
+      "message": "akmod-nvidia (RPM Fusion) not installed",
+      "fix_hint": null
+    },
+    {
+      "id": "gpu_blacklist",
+      "status": "fail",
+      "message": "competing GPU driver loaded: nouveau (it can claim the GPU before nvidia)",
+      "fix_hint": "sudo nv-guardian-cli update, then restart"
+    },
+    {
+      "id": "kargs",
+      "status": "pass",
+      "message": "EAC kernel arguments present",
+      "fix_hint": null
+    },
+    {
+      "id": "flatpak_runtime",
+      "status": "pass",
+      "message": "Flatpak NVIDIA graphics runtimes match the driver (620.85.02)",
+      "fix_hint": null
+    }
+  ]
+}

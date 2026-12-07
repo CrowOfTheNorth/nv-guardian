@@ -30,6 +30,8 @@ from pathlib import Path
 
 from nv_guardian.constants import (
     AVAILABLE_JSON,
+    BLUE_SCREEN_WAIT,
+    BLUE_SCREEN_WAIT_MAX,
     CHECK_HELPER_PATH,
     HELPER_PATH,
     CLI_PATHS,
@@ -44,7 +46,8 @@ CHECK_ACTION = "check-update"
 HELPER_ACTIONS = ("update", "update-without-copy", "setup", "mok-cleanup", "kargs", "adopt",
                   "adopt-no-timer", "timer-on", "timer-off", "restore", "remove-old-tool",
                   "remove-old-flatpak-sync", "flatpak-sync", "restore-nouveau", "remove-key",
-                  "purge", "purge-put-back", "remove-packages", "reboot")
+                  "purge", "purge-put-back", "remove-packages", "fedora-updates", "reboot",
+                  *(f"reboot-wait-{n}" for n in range(BLUE_SCREEN_WAIT, BLUE_SCREEN_WAIT_MAX + 1)))
 # The RPM NV Guardian ships in (nv-guardian-cli included); keep in step with the
 # helper's PACKAGE_NAMES.
 PACKAGE_NAMES = ("nv-guardian",)

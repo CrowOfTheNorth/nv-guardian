@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from nv_guardian.backend import Progress
+from nv_guardian.ui.log_view import LogView
 from nv_guardian.ui.main_window import bold_font, card, page_title
 from nv_guardian.ui.preview_card import PreviewCard
 from nv_guardian.ui.resources import status_colour
@@ -263,8 +264,7 @@ class UninstallPage(QWidget):
         row.addWidget(self.change_button)
         row.addWidget(self.retry_button)
         pl.addLayout(row)
-        self.output = QPlainTextEdit()
-        self.output.setReadOnly(True)
+        self.output = LogView()
         self.output.setFixedHeight(200)
         self.details_button = QPushButton("Show details")
         self.details_button.setCheckable(True)
@@ -361,6 +361,7 @@ class UninstallPage(QWidget):
         for f in self.password_fields:
             f.clear()
         self.output.clear()
+        self.output.follow()
         self.set_details_visible(False)
         self.removed_list.clear()
         self.restart_status.setVisible(False)
@@ -434,6 +435,7 @@ class UninstallPage(QWidget):
         for f in self.password_fields:
             f.clear()
         self.output.clear()
+        self.output.follow()
         self._show_running()
         self._show_part(self.running)
         password, self._password = self._password, None
@@ -458,7 +460,7 @@ class UninstallPage(QWidget):
                 for i in range(self._steps_layout.count())]
 
     def append_output(self, line: str) -> None:
-        self.output.appendPlainText(line)
+        self.output.append_line(line)
 
     def set_details_visible(self, visible: bool) -> None:
         self.output.setVisible(visible)

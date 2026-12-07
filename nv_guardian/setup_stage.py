@@ -35,6 +35,7 @@ STAGE_KARGS = "kargs"
 STAGE_KARGS_REBOOT = "kargs-reboot"
 STAGE_ENROLL = "enroll"
 STAGE_ENROLL_REBOOT = "enroll-reboot"
+STAGE_UPDATES_REBOOT = "updates-reboot"   # Fedora updates installed, not restarted yet
 STAGE_INSTALL = "install"
 STAGE_INSTALL_REBOOT = "install-reboot"
 STAGE_DRIVER_PROBLEM = "driver-problem"   # restarted, but the driver isn't running
@@ -217,6 +218,8 @@ def _derive(facts: SetupFacts, *, setup_complete: bool = False,
     if st.reboot_required:
         return StageResult(STAGE_INSTALL_REBOOT)
     if not installed_ok or st.akmod_installed:
+        if _same_boot(st.updates_requested_boot, st.boot_id):
+            return StageResult(STAGE_UPDATES_REBOOT)
         return StageResult(STAGE_INSTALL)
     # Without a card the module can't load; that's fine on a test machine.
     no_card = no_card_expected(st) and not st.loaded_driver

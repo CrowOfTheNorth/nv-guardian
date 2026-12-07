@@ -1,0 +1,3 @@
+Removing: nv-guardian
+[FAKE BACKEND] (dnf remove -y --noautoremove nv-guardian)
+Complete!

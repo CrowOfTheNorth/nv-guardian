@@ -58,6 +58,16 @@ FAIL_MESSAGES = {
 }
 
 
+OLD_FILES = {
+    "fortnite-on-linux": ["/etc/systemd/system/fortnite-on-linux-update.service",
+                          "/etc/systemd/system/fortnite-on-linux-update.timer",
+                          "/usr/local/sbin/fortnite-on-linux", "/var/lib/fortnite-on-linux/"],
+    "nvidia-flatpak-sync": ["/etc/systemd/system/nvidia-flatpak-sync.service",
+                            "/usr/local/bin/nvidia-flatpak-sync.sh",
+                            "/var/log/nvidia-flatpak-sync.log"],
+}
+
+
 def status(boot: str, **changes) -> dict:
     """Universal Blue driver, key enrolled, everything done; ``changes`` override."""
     s = {
@@ -80,6 +90,10 @@ def status(boot: str, **changes) -> dict:
     req = changes.pop("requested", {})
     s.update(changes)
     s["requested_in_boot"] = {**s["requested_in_boot"], **req}
+    files = {tool: OLD_FILES[tool] for tool, key in (("fortnite-on-linux", "fortnite_on_linux"),
+             ("nvidia-flatpak-sync", "nvidia_flatpak_sync")) if s[key]}
+    if files:
+        s["old_tool_files"] = files
     return s
 
 
@@ -278,6 +292,28 @@ def main() -> None:
                 check(), kargs(False))
     write_action(d, "check-update", ["{}"], 0)
     write_available(d / "after-check-update", update=False)
+
+    # 12. At the driver step, but Fedora updates are missing.
+    d = fixture("setup-updates-first")
+    write_state(d, rpmfusion("boot-1", **nouveau), check("gpu_blacklist"), kargs(False))
+    write_action(d, "update", [
+        "@@PROGRESS 1 11 Checking the Universal Blue security key",
+        "@@PROGRESS 2 11 Downloading the new driver",
+        "    packages that would have to change first:", "      glibc-2.44-2.fc45.x86_64",
+        "@@UPDATES 412 729 MiB",
+        "error: this driver needs newer versions of packages that are already on this computer "
+        "(1 of them)."], 45)
+    write_action(d, "fedora-updates", [
+        "@@PROGRESS 1 3 Looking for Fedora updates",
+        "Total size of inbound packages is 900 MiB. Need to download 729 MiB.",
+        "@@PROGRESS 2 3 Downloading 412 updates (729 MiB)",
+        "@@PROGRESS 3 3 Installing the updates",
+        *(f"[{n}/824] Upgrading package-{n}" for n in range(1, 41)),
+        "==> The updates are installed. Restart to use them."], 20)
+    write_state(d / "after-fedora-updates", rpmfusion("boot-1", requested={"updates": "boot-1"}, **nouveau),
+                check("gpu_blacklist"), kargs(False))
+    write_state(d / "after-reboot", rpmfusion("boot-2", requested={"updates": "boot-1"}, **nouveau),
+                check("gpu_blacklist"), kargs(False))
 
     phase4b_fixtures()
 

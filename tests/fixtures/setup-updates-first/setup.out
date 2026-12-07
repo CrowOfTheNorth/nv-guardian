@@ -1,0 +1,3 @@
+verifying the Universal Blue signing key
+queued the Universal Blue key for enrollment
+==> Restart, choose Enroll MOK > Continue > Yes, enter the password, then run: sudo nv-guardian-cli update

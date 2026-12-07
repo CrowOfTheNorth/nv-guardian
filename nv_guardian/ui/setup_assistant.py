@@ -27,8 +27,9 @@ from __future__ import annotations
 import html
 import logging
 from collections.abc import Callable
+from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QByteArray, QObject, QPoint, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
@@ -37,15 +38,19 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
+    QSpinBox,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
 from nv_guardian.constants import (
     APP_NAME,
+    BLUE_SCREEN_WAIT,
+    BLUE_SCREEN_WAIT_MAX,
+    EXIT_OK,
     EXIT_REBOOT_REQUIRED,
     EXIT_UNAVAILABLE,
     EXIT_UNDONE,
@@ -78,12 +83,14 @@ from nv_guardian.setup_stage import (
     STAGE_REMOVE_KEY,
     STAGE_REMOVE_REBOOT,
     STAGE_UNSUPPORTED,
+    STAGE_UPDATES_REBOOT,
     SetupFacts,
     StageResult,
     current_driver,
     derive_stage,
 )
 from nv_guardian.snapshot import signed_driver_installed
+from nv_guardian.ui.log_view import LogView
 from nv_guardian.ui.main_window import PAGE_HOME, PAGE_SETUP, title_font
 from nv_guardian.ui.progress import ProgressPanel
 from nv_guardian.ui.qr import qr_pixmap
@@ -94,11 +101,13 @@ log = logging.getLogger(__name__)
 PAGE_LOADING = "loading"
 PAGE_CHECKED = "checked"
 PAGE_INTRO = "intro"
+PAGE_UPDATES = "fedora-updates"   # after an install that stopped for missing updates
 
 PASSWORD_MIN, PASSWORD_MAX = 8, 256
 # What exit code 20 ("restart to finish") means after each action.
 RESTART_STAGE_AFTER = {"kargs": STAGE_KARGS_REBOOT, "setup": STAGE_ENROLL_REBOOT,
-                       "update": STAGE_INSTALL_REBOOT, "mok-cleanup": STAGE_REMOVE_REBOOT}
+                       "update": STAGE_INSTALL_REBOOT, "mok-cleanup": STAGE_REMOVE_REBOOT,
+                       "fedora-updates": STAGE_UPDATES_REBOOT}
 
 # ---- texts -------------------------------------------------------------------
 
@@ -124,6 +133,8 @@ INTRO_TEXT = (
     "Universal Blue, so anti-cheat games like Fortnite accept it. It takes 2–3 restarts "
     "and about 15 minutes. NV Guardian opens again by itself after each restart and "
     "shows you the next step.\n\n"
+    "If this computer is missing Fedora updates, those come first, before the driver. That "
+    "takes longer and needs one more restart.\n\n"
     "You can go back at any time: open “Uninstall NV Guardian” from your app menu and "
     "choose which driver to use instead."
 )
@@ -209,6 +220,22 @@ INSTALL_TEXT = (
     "in place of {driver}. This takes a few minutes. You'll be asked for your "
     "password, and a restart is needed afterwards."
 )
+UPDATES_TITLE = "Install Fedora updates first"
+UPDATES_TEXT = ("This computer is missing Fedora updates that the driver needs. NV Guardian can "
+                "install them now, or you can do it in Discover. Your graphics driver hasn't "
+                "been changed.")
+UPDATES_SPEED = 50  # Mbit/s, for the estimate; named on the page
+UPDATES_AFTER = ("Keep the computer switched on until it's done. You'll be asked for your password, "
+                 "and a restart is needed afterwards.")
+UPDATES_BUTTON = "Install updates"
+UPDATES_NONE = ("Fedora has no updates to install right now. Choose Check again to go on with the "
+                "driver.")
+UPDATES_FAILED = ("Not all updates could be installed. The details below show what happened. Try "
+                  "again, or install them in Discover.")
+UPDATES_REBOOT_TITLE = "Restart to finish the updates"
+UPDATES_REBOOT_TEXT = ("The Fedora updates are installed. Restart your computer to start using them. "
+                       "The driver comes next.")
+
 INSTALL_REBOOT_TITLE = "Restart to start using the new driver"
 INSTALL_REBOOT_TEXT = ("The signed driver is installed. Restart your computer to start "
                        "using it.")
@@ -268,11 +295,15 @@ OLD_TOOL_TITLE_BOTH = "Remove the old tools?"
 OLD_TOOL_TEXT = (
     "You're all set. NV Guardian has taken over from {tools}, and the settings it changed "
     "are already backed up. {what} still installed, switched off. You can remove "
-    "{them} now, or keep {them}; you can also do this later in Settings.")
+    "them now, or keep them; you can also do this later in Settings.")
 OLD_TOOL_WHAT = {
-    "fortnite-on-linux": "fortnite-on-linux's program and background timer are",
-    "nvidia-flatpak-sync": "nvidia-flatpak-sync's program and service are",
+    "fortnite-on-linux": "Its program and background timer are",
+    "nvidia-flatpak-sync": "Its program and service are",
 }
+OLD_TOOL_WHAT_BOTH = "Their programs, timer and services are"
+OLD_TOOL_FILES = "“{button}” deletes these files of {tool}:"
+OLD_TOOL_FILES_UNKNOWN = "The files of {tool} couldn't be listed."
+OLD_TOOL_LOG = "--- before this ---"
 OLD_TOOL_REMOVED = "{tools} removed."
 OLD_TOOL_ACTIONS = {"fortnite-on-linux": "remove-old-tool",
                     "nvidia-flatpak-sync": "remove-old-flatpak-sync"}
@@ -286,6 +317,12 @@ CANCELLED_TEXT = "The password prompt was cancelled, so nothing was changed."
 FAILED_TEXT = "That didn't work. The details below show what happened."
 REBOOT_NOTE = f"{APP_NAME} will open again after the restart to continue."
 
+WAIT_LABEL = "MOK Manager timeout:"
+WAIT_HELP = ("How long the blue screen waits for you to press a key after the restart. If you need "
+             "more time to get to your keyboard, raise it.")
+WAIT_FAILED = ("The timeout couldn't be changed, so your computer wasn't restarted. Try again, or "
+               f"set it back to {BLUE_SCREEN_WAIT} seconds.")
+
 PHONE_HEADER = {
     "enroll": "NV Guardian: blue screen steps (add the security key)",
     "delete": "NV Guardian: blue screen steps (remove the old key)",
@@ -293,9 +330,38 @@ PHONE_HEADER = {
 PHONE_FOOTER = "Missed it? Fedora starts normally. Open NV Guardian to try again."
 
 
-def phone_text(kind: str) -> str:
+def guide_steps(kind: str, wait: int = BLUE_SCREEN_WAIT) -> list[str]:
+    """``wait``: how many seconds the blue screen will wait for a key."""
+    return [s.replace(f"{BLUE_SCREEN_WAIT} seconds", f"{wait} seconds") for s in GUIDE_STEPS[kind]]
+
+
+def guide_picture(kind: str, n: int, wait: int = BLUE_SCREEN_WAIT) -> bytes:
+    svg = Path(asset_path(f"mok/{kind}-{n}.svg")).read_text(encoding="utf-8")
+    return svg.replace(f"{BLUE_SCREEN_WAIT} seconds", f"{wait} seconds").encode()
+
+
+def updates_size_text(count: int, size: str) -> str:
+    """``size``: what dnf would download, as it says it ("729 KiB")."""
+    number, _, unit = size.partition(" ")
+    power = {"B": 0, "KiB": 1, "MiB": 2, "GiB": 3}.get(unit)
+    what = "1 update" if count == 1 else f"{count} updates"
+    try:
+        total = float(number) * 1024 ** power
+    except (TypeError, ValueError):
+        return f"{what} will be installed."
+    if not total:
+        return f"{what}, already downloaded. Installing usually takes a few minutes."
+    shown = f"{number} {unit.replace('i', '')}"
+    minutes = total * 8 / (UPDATES_SPEED * 1_000_000) / 60
+    time = "less than a minute" if minutes < 1 else \
+        "about 1 minute" if round(minutes) == 1 else f"about {round(minutes)} minutes"
+    return (f"{what}, about {shown} to download. That takes {time} with a {UPDATES_SPEED} Mbit/s "
+            "internet connection; installing takes a few minutes more.")
+
+
+def phone_text(kind: str, wait: int = BLUE_SCREEN_WAIT) -> str:
     lines = [PHONE_HEADER[kind]]
-    lines += [f"{n}. {step}" for n, step in enumerate(GUIDE_STEPS[kind], 1)]
+    lines += [f"{n}. {step}" for n, step in enumerate(guide_steps(kind, wait), 1)]
     lines.append(PHONE_FOOTER)
     return "\n".join(lines)
 
@@ -391,12 +457,16 @@ class SetupAssistant(QObject):
         # (stage, boot id) after exit code 20: nothing else counts until the restart.
         self._restart: tuple[str, str | None] | None = None
         self._first_check = False
+        self._updates_none = False  # dnf found nothing to install
         self._startup = self._show_done = False
         self._checked_ok = False
         self._intro_ok = False
         self._guide_step = 0
+        self._wait = BLUE_SCREEN_WAIT
+        self._wait_sent = False  # a restart with another timeout was tried, but didn't happen
+        self.wait_box: QSpinBox | None = None
         self.status_label: QLabel | None = None
-        self.output_view: QPlainTextEdit | None = None
+        self.output_view: LogView | None = None
         self.details_button: QToolButton | None = None
         self.progress: ProgressPanel | None = None
         self.password_fields: tuple[QLineEdit, QLineEdit] | None = None
@@ -514,6 +584,9 @@ class SetupAssistant(QObject):
                                                         ENROLL_LOST if r.key_lost else ENROLL_MISSED,
                                                         r.missed or r.key_lost),
             STAGE_ENROLL_REBOOT: lambda r: self._guide_page(STAGE_ENROLL_REBOOT, "enroll"),
+            STAGE_UPDATES_REBOOT: lambda r: self._reboot_page(STAGE_UPDATES_REBOOT,
+                                                              UPDATES_REBOOT_TITLE,
+                                                              UPDATES_REBOOT_TEXT),
             STAGE_INSTALL: self._install_page,
             STAGE_INSTALL_REBOOT: lambda r: self._reboot_page(STAGE_INSTALL_REBOOT,
                                                               INSTALL_REBOOT_TITLE,
@@ -656,6 +729,7 @@ class SetupAssistant(QObject):
         gl.addWidget(nav_widget)
         p.add_widget(self._guide_box)
         self.phone_panel = None
+        p.add_widget(self._wait_row())
         p.add_text(GUIDE_MISSED_NOTE)
         p.add_text(REBOOT_NOTE)
         p.add_button("phone", "Show these steps on my phone",
@@ -666,11 +740,41 @@ class SetupAssistant(QObject):
         self._guide_go(0)
         return p
 
+    def _wait_row(self) -> QWidget:
+        """How long the blue screen waits; optional, and only for the next start."""
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        self.wait_box = QSpinBox()
+        self.wait_box.setRange(BLUE_SCREEN_WAIT, BLUE_SCREEN_WAIT_MAX)
+        self.wait_box.setValue(self._wait)
+        self.wait_box.setToolTip(WAIT_HELP)
+        self.wait_box.valueChanged.connect(self._wait_changed)
+        label = QLabel(WAIT_LABEL)
+        label.setBuddy(self.wait_box)
+        info = self.wait_info = QToolButton()
+        info.setText("ⓘ")
+        info.setAutoRaise(True)
+        info.setToolTip(WAIT_HELP)
+        info.setAccessibleName("What is this?")
+        info.clicked.connect(lambda: QToolTip.showText(
+            info.mapToGlobal(QPoint(0, info.height())), WAIT_HELP, info))
+        for w in (label, self.wait_box, QLabel("seconds"), info):
+            rl.addWidget(w)
+        rl.addStretch()
+        return row
+
+    def _wait_changed(self, seconds: int) -> None:
+        self._wait = seconds
+        self._guide_go(0)
+        if self.phone_panel is not None and not self.phone_panel.isHidden():
+            self.show_phone_steps(self._guide_kind)
+
     def _guide_go(self, delta: int) -> None:
-        steps = GUIDE_STEPS[self._guide_kind]
+        steps = guide_steps(self._guide_kind, self._wait)
         self._guide_step = max(0, min(len(steps) - 1, self._guide_step + delta))
         n = self._guide_step + 1
-        self.guide_image.load(str(asset_path(f"mok/{self._guide_kind}-{n}.svg")))
+        self.guide_image.load(QByteArray(guide_picture(self._guide_kind, n, self._wait)))
         self.guide_caption.setText(f"Step {n} of {len(steps)}: {steps[self._guide_step]}")
         self.guide_prev.setEnabled(n > 1)
         self.guide_next.setEnabled(n < len(steps))
@@ -684,9 +788,22 @@ class SetupAssistant(QObject):
         self.progress.setVisible(False)
         p.add_widget(self.progress)
         p.add_button("later", "Later", self._close)
-        p.add_button("discover", OPEN_DISCOVER,
-                     lambda: self._controller.open_discover_updates()).setVisible(False)
         p.add_button("install", "Install", self._start_install, default=True)
+        p.finish_layout()
+        return p
+
+    def _updates_page(self, found: tuple[int, str] | None) -> Page:
+        """``found``: how many updates and how big, as dnf said it."""
+        p = Page(PAGE_UPDATES, UPDATES_TITLE, UPDATES_TEXT)
+        if found is not None:
+            p.add_text(updates_size_text(*found), bold=True)
+        p.add_text(UPDATES_AFTER)
+        self.progress = ProgressPanel()
+        self.progress.setVisible(False)
+        p.add_widget(self.progress)
+        p.add_button("later", "Later", self._close)
+        p.add_button("discover", OPEN_DISCOVER, lambda: self._controller.open_discover_updates())
+        p.add_button("updates", UPDATES_BUTTON, self._start_updates, default=True)
         p.finish_layout()
         return p
 
@@ -778,11 +895,19 @@ class SetupAssistant(QObject):
         self._run(action, stdin)
 
     def _start_install(self) -> None:
-        self.page.buttons["discover"].setVisible(False)
+        self._run_with_progress("update")
+
+    def _start_updates(self) -> None:
+        if self._updates_none:
+            self.recheck()
+        else:
+            self._run_with_progress("fedora-updates")
+
+    def _run_with_progress(self, action: str) -> None:
         if self.progress is not None:
             self.progress.reset()
             self.progress.setVisible(True)
-        self._run("update")
+        self._run(action)
 
     def _confirm_finish(self) -> None:
         self._autostart_choice = self.autostart_box.isChecked()
@@ -790,7 +915,13 @@ class SetupAssistant(QObject):
 
     def _reboot(self) -> None:
         self._come_back()
-        self._run("reboot")
+        # Only the two pages about the blue screen have a timeout, and at the default
+        # nothing is set. MOK Manager forgets it after one use.
+        if self._guide_box is not None and (self._wait != BLUE_SCREEN_WAIT or self._wait_sent):
+            self._wait_sent = True
+            self._run(f"reboot-wait-{self._wait}")
+        else:
+            self._run("reboot")
 
     def _come_back(self) -> None:
         """Open again after the restart, to show the next step."""
@@ -806,9 +937,10 @@ class SetupAssistant(QObject):
             self._set_status("Please wait: another driver operation is still running.")
             return
         self._action = action
-        self._set_status("Waiting for your password…" if action != "reboot" else "Restarting…")
+        self._set_status("Waiting for your password…" if not action.startswith("reboot") else "Restarting…")
         if self.page is not None:
             self.page.set_enabled_buttons(False)
+        self.output_view.follow()
         self._log(f"--- {action} ---")
         if not self._controller.run_action(action, stdin):
             self._action = None
@@ -832,9 +964,15 @@ class SetupAssistant(QObject):
         self._action = None
         self._log(f"(finished with exit code {code})")
         ok = code in SUCCESS_EXITS
-        if self.progress is not None and action == "update" and code not in PKEXEC_CANCELLED_EXITS:
+        if (self.progress is not None and action in ("update", "fedora-updates")
+                and code not in PKEXEC_CANCELLED_EXITS):
             self.progress.finish(ok, undone=code == EXIT_UNDONE,
                                  stopped=code == EXIT_UPDATES_FIRST)
+        if action == "update" and code == EXIT_UPDATES_FIRST:
+            self._updates_none = False
+            self._show(self._updates_page(self._controller.runner.updates))
+            self._come_back()  # the updates need a restart too
+            return
         if code in PKEXEC_CANCELLED_EXITS:
             self._set_status(CANCELLED_TEXT)
         elif not ok:
@@ -843,19 +981,20 @@ class SetupAssistant(QObject):
             text = update_failed_text(code, self._controller.runner.left) if action == "update" else None
             if action == "mok-cleanup":
                 calm = text = key_in_use_text(code, self._controller.runner.left)
+            elif action == "fedora-updates":
+                calm = NOTHING_CHANGED_TEXT.get(code)
+                text = calm or UPDATES_FAILED
+            elif action.startswith("reboot-wait-"):
+                text = WAIT_FAILED
             self._set_status(text or FAILED_TEXT)
             self.set_details_visible(calm is None)
-            if calm and code == EXIT_UPDATES_FIRST:
-                self._come_back()  # the updates need a restart too
-            elif calm and code == EXIT_UNAVAILABLE:
+            if action == "update" and code == EXIT_UNAVAILABLE:
                 # "…and let you know" only works if NV Guardian is running.
                 self._controller.set_autostart(True)
-            if action == "update":
-                self.page.buttons["discover"].setVisible(code == EXIT_UPDATES_FIRST)
         if not ok:
             if self.page is not None:
                 self.page.set_enabled_buttons(True)
-                for key in ("apply", "install", "continue", "remove"):
+                for key in ("apply", "install", "updates", "continue", "remove"):
                     if key in self.page.buttons and code not in PKEXEC_CANCELLED_EXITS:
                         self.page.buttons[key].setText(
                             retry_label(code) if action == "update" else "Try again")
@@ -868,7 +1007,15 @@ class SetupAssistant(QObject):
             log.info("setup stage: %s (after %s)", self.result.stage, action)
             self._show(self._page_for(self.result))
             return
-        if action == "reboot":
+        if action == "fedora-updates" and code == EXIT_OK:
+            self._updates_none = True
+            self.page.set_enabled_buttons(True)
+            self.page.buttons["updates"].setText("Check again")
+            self.progress.setVisible(False)
+            self._set_status(UPDATES_NONE)
+            return
+        if action.startswith("reboot"):
+            self._wait, self._wait_sent = BLUE_SCREEN_WAIT, False
             # A real restart ends this session. The fake backend only moves
             # to the next state, so show it as if the computer had restarted.
             if getattr(getattr(self._controller, "backend", None), "fake", False):
@@ -909,14 +1056,26 @@ class SetupAssistant(QObject):
     def _old_tool_page(self, tools: list[str]) -> Page:
         both = len(tools) > 1
         names = " and ".join(tools)
-        what = "Their programs, timer and service are" if both else OLD_TOOL_WHAT[tools[0]]
+        remove = "Remove them" if both else "Remove it"
         p = Page(PAGE_OLD_TOOL, OLD_TOOL_TITLE_BOTH if both else OLD_TOOL_TITLE.format(tools=names),
-                 OLD_TOOL_TEXT.format(tools=names, what=what[0].upper() + what[1:],
-                                      them="them"))
+                 OLD_TOOL_TEXT.format(tools=names, what=OLD_TOOL_WHAT_BOTH if both
+                                      else OLD_TOOL_WHAT[tools[0]]))
         p.add_button("keep", "Keep them" if both else "Keep it", self._close)
-        p.add_button("remove", "Remove them" if both else "Remove it",
+        p.add_button("remove", remove,
                      lambda: self._remove_old_tools(tools), default=True)
         p.finish_layout()
+        # The details start with what the button does; the log of taking over comes after it.
+        files = self.facts.status.old_tool_files if self.facts and self.facts.status else {}
+        parts = []
+        for tool in tools:
+            if files.get(tool):
+                parts.append("\n".join([OLD_TOOL_FILES.format(button=remove, tool=tool),
+                                        *(f"    {f}" for f in files[tool])]))
+            else:
+                parts.append(OLD_TOOL_FILES_UNKNOWN.format(tool=tool))
+        if self.output_text():
+            parts.append(f"{OLD_TOOL_LOG}\n{self.output_text()}")
+        self.output_view.show_from_top("\n\n".join(parts))
         return p
 
     def _remove_old_tools(self, tools: list[str]) -> None:
@@ -940,7 +1099,7 @@ class SetupAssistant(QObject):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
-        text = phone_text(kind)
+        text = phone_text(kind, self._wait)
         pix = qr_pixmap(text)
         if pix is not None:
             layout.addWidget(QLabel("Scan this with your phone's camera:"))
@@ -995,8 +1154,7 @@ class SetupAssistant(QObject):
         self.details_button.setAutoRaise(True)
         self.details_button.toggled.connect(self.set_details_visible)
         outer.addWidget(self.details_button, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.output_view = QPlainTextEdit()
-        self.output_view.setReadOnly(True)
+        self.output_view = LogView()
         self.output_view.setFixedHeight(200)
         outer.addWidget(self.output_view)
         self.set_details_visible(False)
@@ -1006,12 +1164,12 @@ class SetupAssistant(QObject):
             self._page_holder.removeWidget(self.page)
             self.page.hide()
             self.page.setParent(None)  # Python owns it now; dropped below
-        if page.name != STAGE_INSTALL:
+        if page.name not in (STAGE_INSTALL, PAGE_UPDATES):
             self.progress = None
         if page.name not in (STAGE_ENROLL, STAGE_REMOVE_KEY):
             self.password_fields = None
         if page.name not in (STAGE_ENROLL_REBOOT, STAGE_REMOVE_REBOOT):
-            self._guide_box = None
+            self._guide_box = self.wait_box = None
             self.phone_panel = None
         self.page = page
         if "reboot" in page.buttons or page.name == STAGE_FIRMWARE:
@@ -1029,7 +1187,7 @@ class SetupAssistant(QObject):
 
     def _log(self, line: str) -> None:
         if line:
-            self.output_view.appendPlainText(line)
+            self.output_view.append_line(line)
 
     def _close(self) -> None:
         """Leave the assistant (Later / Not now / Back to Home)."""

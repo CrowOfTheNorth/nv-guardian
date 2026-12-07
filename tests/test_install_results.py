@@ -21,6 +21,7 @@ from nv_guardian.ui.progress import (
     dot_colour,
 )
 from nv_guardian.ui.resources import status_colour
+from nv_guardian.ui.setup_assistant import PAGE_UPDATES
 
 
 @pytest.fixture
@@ -49,24 +50,16 @@ def discover(monkeypatch):
 
 
 def test_setup_updates_first(qapp, at_install, discover):
+    """Its own page, with the button that installs them (test_release16 has the rest)."""
     ctl, a, titles, d = at_install
     stop_for_updates(d)
+    a.page.buttons["install"].click()
+    assert wait_until(qapp, lambda: a.page_name == PAGE_UPDATES)
     b = a.page.buttons
-    assert b["discover"].isHidden()
-    b["install"].click()
-    assert wait_until(qapp, lambda: not ctl.busy())
-    assert a.status_text() == NOTHING_CHANGED_TEXT[EXIT_UPDATES_FIRST]
-    assert a.progress.statuses() == {"Downloading the new driver": STEP_STOPPED}
-    assert dot_colour(STEP_STOPPED) == status_colour("warn") != status_colour("fail")
-    assert b["install"].text() == "Check again" and not b["discover"].isHidden()
+    assert b["updates"].isDefault() and b["updates"].text() == "Install updates"
     assert ctl.autostart_on()  # setup carries on after the updates' restart
     b["discover"].click()
     assert discover == [["plasma-discover", "--mode", "update"]]
-    # Any other problem: "Try again", and Discover doesn't help.
-    (d / "update.exit").write_text("42\n")
-    b["install"].click()
-    assert wait_until(qapp, lambda: not ctl.busy())
-    assert b["install"].text() == "Try again" and b["discover"].isHidden()
 
 
 def test_update_page_updates_first(qapp, app_env, discover):  # noqa: F811

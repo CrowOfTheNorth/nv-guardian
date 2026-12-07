@@ -41,5 +41,12 @@
     "enroll": null,
     "delete": null,
     "kargs": null
+  },
+  "old_tool_files": {
+    "nvidia-flatpak-sync": [
+      "/etc/systemd/system/nvidia-flatpak-sync.service",
+      "/usr/local/bin/nvidia-flatpak-sync.sh",
+      "/var/log/nvidia-flatpak-sync.log"
+    ]
   }
 }

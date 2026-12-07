@@ -13,6 +13,7 @@ the files in ``DIR/after-ACTION-N/`` (N = how many times ACTION has run,
 counted in ``DIR/.fake-runs.json``) or else ``DIR/after-ACTION/`` are
 copied over ``DIR`` (``X.patch.json`` changes only its keys in ``X.json``). A "reboot" can then move the fake machine to its next
 state, so the setup assistant can be walked through end to end.
+``reboot-wait-N`` counts as itself, then does what "reboot" does.
 """
 
 from __future__ import annotations
@@ -27,18 +28,23 @@ SUCCESS = (0, 10, 20)
 PASSWORD_ACTIONS = ("setup", "mok-cleanup", "restore", "remove-key")
 
 
-def apply_effects(directory: str, action: str) -> str | None:
-    """Copy the matching after-* folder over ``directory``; returns its name."""
+def _count(directory: str, action: str) -> int:
+    """How many times ACTION has run now."""
     runs_file = os.path.join(directory, ".fake-runs.json")
     try:
         with open(runs_file, encoding="utf-8") as fh:
             runs = json.load(fh)
     except (OSError, ValueError):
         runs = {}
-    n = int(runs.get(action, 0)) + 1
-    runs[action] = n
+    runs[action] = int(runs.get(action, 0)) + 1
     with open(runs_file, "w", encoding="utf-8") as fh:
         json.dump(runs, fh)
+    return runs[action]
+
+
+def apply_effects(directory: str, action: str) -> str | None:
+    """Copy the matching after-* folder over ``directory``; returns its name."""
+    n = _count(directory, action)
     for name in (f"after-{action}-{n}", f"after-{action}"):
         src = os.path.join(directory, name)
         if os.path.isdir(src):
@@ -77,6 +83,10 @@ def main(argv: list[str]) -> int:
     directory, action = argv
     if "/" in action or action.startswith("."):
         return 2
+    if action.startswith("reboot-wait-") and not os.path.exists(os.path.join(directory, f"{action}.exit")):
+        runs = _count(directory, action)
+        print(f"[FAKE BACKEND] {action} ({runs}), then a restart", flush=True)
+        action = "reboot"
     print(f"[FAKE BACKEND] replaying {action} from {directory}", flush=True)
     if action in PASSWORD_ACTIONS:
         # Like nv-guardian-cli --password-stdin: one line, 8-256 characters, never echoed.

@@ -46,6 +46,7 @@ from nv_guardian.constants import (
     EXIT_BUSY,
     EXIT_LEFTOVERS,
     EXIT_NO_COPY,
+    EXIT_REBOOT_REQUIRED,
     EXIT_UNAVAILABLE,
     EXIT_UNVERIFIED,
     EXIT_UPDATE_AVAILABLE,
@@ -54,6 +55,8 @@ from nv_guardian.constants import (
     REFRESH_INTERVAL_MS,
     SUCCESS_EXITS,
     TOPIC_SNAPSHOT_CHANGED,
+    UPDATES_DONE,
+    UPDATES_STOPPED,
     update_failed_text,
 )
 from nv_guardian.diagnostics import build_diagnostics, current_log_path
@@ -1109,6 +1112,10 @@ class AppController(QObject):
             log.info("setup action %s exited %s", action, code)
             if action == "update" and not cancelled and not self._on_screen(self.assistant):
                 self._notify_result("install", code)
+            elif (action == "fedora-updates" and not cancelled
+                  and not self._on_screen(self.assistant)):
+                self.message.emit(APP_NAME, UPDATES_DONE if code == EXIT_REBOOT_REQUIRED
+                                  else UPDATES_STOPPED)
         elif action == "restart":
             if not cancelled and code != 0:
                 log.warning("restart exited %s", code)

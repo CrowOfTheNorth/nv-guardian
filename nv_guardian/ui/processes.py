@@ -18,7 +18,7 @@ import re
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
 from nv_guardian.backend import Command, StepCounter, parse_progress
-from nv_guardian.constants import BASIC_DRIVER_MARK, LEFT_MARK
+from nv_guardian.constants import BASIC_DRIVER_MARK, LEFT_MARK, UPDATES_MARK
 from nv_guardian.models import (
     CheckResult,
     KargsInfo,
@@ -65,6 +65,7 @@ class ActionRunner(QObject):
         self.extra_steps = 0  # for the next run: see StepCounter
         self._counter = StepCounter()
         self.left: list[str] = []  # what a failed install couldn't put back
+        self.updates: tuple[int, str] | None = None  # missing Fedora updates: how many, how big
         self._buffers = {"out": b"", "err": b""}
         self._stdin: bytes | None = None
         self._last_proc: QProcess | None = None
@@ -78,7 +79,7 @@ class ActionRunner(QObject):
             return False
         self._action = action
         self._counter, self.extra_steps = StepCounter(self.extra_steps), 0
-        self.left = []
+        self.left, self.updates = [], None
         if cmd is None:
             self.output.emit("The backend or helper was not found, so this can't run.")
             self.finished.emit(action, EXIT_NOT_STARTED)
@@ -126,6 +127,10 @@ class ActionRunner(QObject):
                              + (" (skipped)" if prog.skipped else ""))
         elif line == BASIC_DRIVER_MARK:
             self.left.append(line)
+        elif line.startswith(UPDATES_MARK):
+            count, _, size = line.removeprefix(UPDATES_MARK).partition(" ")
+            if count.isdecimal() and int(count) and size:
+                self.updates = (int(count), size)
         elif line and not line.startswith(LEFT_MARK):
             self.output.emit(line)
         elif line:
