@@ -9,9 +9,6 @@ NVIDIA driver** (`ghcr.io/ublue-os/akmods-nvidia-open:main-<fedora>`), so Easy
 Anti-Cheat games work under Secure Boot. It's a rebuild of an earlier
 prototype.
 
-- Plan: [docs/REBUILD_PLAN.md](docs/REBUILD_PLAN.md)
-- Audit of the old prototype: [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)
-
 ## Status
 
 | Phase | State |
@@ -430,7 +427,7 @@ suite runs in the RPM's `%check` under mock.
 | `helper/` | Root helper, password-free check helper, polkit policy (`make install-helper`) | rewrite of the skeleton policy |
 | `tests/` | pytest suite | new |
 
-Not carried over (see the reuse table in the plan): `upstream_resolver.py`,
+Not carried over from the prototype: `upstream_resolver.py`,
 `check_upstream_driver.py`, `.run` download/SHA256 code, `nvidia-driver-switcher.sh`,
 D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging skeleton.
 

@@ -10,7 +10,7 @@ APP_NAME = "NV Guardian"
 # with "nvidia": SELinux would run it as the X server (see selinux.py).
 APP_ID = "nv-guardian"
 
-# The only driver source (see docs/REBUILD_PLAN.md).
+# The only driver source.
 DRIVER_SOURCE = "ublue-akmods-nvidia-open"
 DRIVER_IMAGE_TEMPLATE = "ghcr.io/ublue-os/akmods-nvidia-open:main-{fedora}"
 

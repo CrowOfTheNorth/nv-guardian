@@ -46,7 +46,7 @@ class TrayState:
         return "\n".join([app_name, self.title, *self.details])
 
 
-# Plain-language names for nv-guardian-cli's check ids (the plan's wording rule:
+# Plain-language names for nv-guardian-cli's check ids (the wording rule:
 # no internal names on normal screens; the backend's own message goes only in
 # "Show details").
 CHECK_PROBLEMS = {

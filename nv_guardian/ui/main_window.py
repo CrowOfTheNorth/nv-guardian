@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The one NV Guardian window (plan: "UI layout: one main window").
+"""The one NV Guardian window.
 
 A left sidebar (icon, name, sections, and About at the bottom) and a
 ``QStackedWidget`` of pages: Home, Driver update, Game compatibility, Setup,

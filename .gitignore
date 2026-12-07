@@ -10,6 +10,8 @@ venv/
 # Notes for working on this PC: never in git (tests/test_names_and_selinux.py checks).
 CLAUDE.md
 STATUS.md
+REBUILD_PLAN.md
+CURRENT_STATE.md
 # Screenshots stay out until they're retaken; only the banner is in.
 docs/img/*
 !docs/img/nv-guardian-banner.png

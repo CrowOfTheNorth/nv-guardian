@@ -73,7 +73,7 @@ SYSTEM_ACTIONS = {
     "reboot": ("/usr/bin/systemctl", "reboot"),
 }
 # Reserved names, refused until implemented. self-update (Phase 4) will
-# install one verified Guardian RPM; see docs/REBUILD_PLAN.md.
+# install one verified Guardian RPM.
 RESERVED_ACTIONS = ("self-update",)
 
 EX_FAILED = 1

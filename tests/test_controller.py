@@ -492,7 +492,7 @@ def test_check_while_another_is_running(qapp, app_env):
     assert not any(word in CHECK_BUSY_TEXT.lower() for word in FORBIDDEN)
 
 
-# The plan's wording rule: no internal names on normal screens.
+# The wording rule: no internal names on normal screens.
 FORBIDDEN = ("check-update", "nv-guardian-cli", "mok", "kargs", "polkit", "pkexec", "exit code",
              "initramfs", "skopeo", "akmod", "adopt", ".json", "@@progress",
              "fc45", "x86_64", "nvidia guardian")

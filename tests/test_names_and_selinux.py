@@ -47,7 +47,7 @@ def test_nothing_is_installed_under_an_nvidia_name():
 
 # The names used before everything became nv-guardian, spelled so that this file passes.
 OLD_NAMES = re.compile("signed" + r"[-_]nvidia|nvidia" + r"[-_]guardian")
-HISTORY = {"docs/CURRENT_STATE.md", "docs/REBUILD_PLAN.md"}  # what there was before the rebuild, and the plan for it
+PRIVATE = {"CLAUDE.md", "STATUS.md", "REBUILD_PLAN.md", "CURRENT_STATE.md"}
 
 
 def project_files():
@@ -66,8 +66,6 @@ def test_the_old_names_are_gone():
     for name in project_files():
         if OLD_NAMES.search(name):
             found.append(name)
-        if name in HISTORY:
-            continue
         text = (REPO / name).read_bytes().decode("utf-8", "replace")
         if name == "nv-guardian.spec":
             text = text.split("%changelog")[0]
@@ -76,9 +74,9 @@ def test_the_old_names_are_gone():
 
 
 def test_private_notes_are_not_in_git():
-    assert [n for n in project_files() if Path(n).name in ("CLAUDE.md", "STATUS.md")] == [] or not (REPO / ".git").exists()
+    assert [n for n in project_files() if Path(n).name in PRIVATE] == [] or not (REPO / ".git").exists()
     ignored = (REPO / ".gitignore").read_text().splitlines()
-    assert {"CLAUDE.md", "STATUS.md"} <= set(ignored)
+    assert PRIVATE <= set(ignored)
 
 
 def test_one_version_number():

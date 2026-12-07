@@ -4,7 +4,7 @@
 """Application entry point: ``python3 -m nv_guardian``.
 
 Replaces the archived ``agent/app.py`` and ``daemon/app.py`` stubs (one
-process; the background part will be a systemd timer, see the plan).
+process; the daily check is a systemd timer).
 """
 
 from __future__ import annotations

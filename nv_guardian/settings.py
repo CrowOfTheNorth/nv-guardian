@@ -3,7 +3,7 @@
 
 """User settings (``~/.config/nv-guardian/settings.json``) and autostart.
 
-Skip / snooze rules (see the plan, Phase 2):
+Skip / snooze rules:
 
 - An update is identified by its (driver, kernel) pair. A new kernel with the
   same driver is a new update too, because it carries kernel security fixes.

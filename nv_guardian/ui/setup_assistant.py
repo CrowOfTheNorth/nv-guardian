@@ -4,7 +4,7 @@
 """The setup assistant (Phase 3): the main window's Setup page, which always
 shows the first step this computer still needs, worked out from real state.
 
-Deviation from the plan's ``QWizard``: steps here aren't a fixed sequence
+Not a ``QWizard``: steps here aren't a fixed sequence
 the user clicks through. After every action (and on every open) the
 assistant reloads ``status/check/kargs --json`` and the GPU probe, and
 ``setup_stage.derive_stage`` picks the page. So it resumes by itself after a

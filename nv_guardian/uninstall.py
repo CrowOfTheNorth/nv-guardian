@@ -5,7 +5,7 @@
 own files. No Qt here; ``ui/uninstall_page.py`` shows it and the controller
 runs the steps.
 
-Order (docs/REBUILD_PLAN.md, "App menu entries and a clean uninstall"):
+Order:
 
 1. Put a driver back: RPM Fusion's (``restore``) or nouveau
    (``restore-nouveau``). This also puts the dnf.conf hold back byte for byte

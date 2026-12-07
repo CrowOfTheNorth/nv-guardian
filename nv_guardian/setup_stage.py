@@ -4,8 +4,8 @@
 """Which setup step this computer is on, derived from real state only.
 
 ``derive_stage`` looks at ``nv-guardian-cli status/check/kargs --json`` and
-the GPU/Atomic probe, and returns the first step that isn't done, in the
-plan's order (Phase 3):
+the GPU/Atomic probe, and returns the first step that isn't done, in this
+order:
 
     unsupported / error → firmware → startup settings (kargs) → security key
     → install driver → remove old key → anything else failing → finish
