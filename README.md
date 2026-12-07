@@ -40,11 +40,11 @@ queued Flatpak work).
 ```bash
 signed-nvidia check                 # what's stopping EAC right now? (no root needed)
 signed-nvidia kargs                 # are Epic's kernel arguments set?
-sudo signed-nvidia kargs --apply    # add them to every boot entry, then reboot
-sudo signed-nvidia setup            # verify + queue the Universal Blue key, then reboot and enroll it
+sudo signed-nvidia kargs --apply    # add them to every boot entry, then restart
+sudo signed-nvidia setup            # verify + queue the Universal Blue key, then restart and enroll it
 sudo signed-nvidia update --dry-run # preview: kernel, driver, packages; changes nothing
-sudo signed-nvidia update           # switch / update; reboot when it says so
-sudo signed-nvidia mok-cleanup      # queue removal of your old akmods MOK, then reboot
+sudo signed-nvidia update           # switch / update; restart when it says so
+sudo signed-nvidia mok-cleanup      # queue removal of your old akmods MOK, then restart
 ```
 
 Already running the Universal Blue driver (for example from fortnite-on-linux)?
@@ -124,7 +124,7 @@ signed-nvidia check                      # the flatpak_runtime item says whether
 ```
 
 - `update` runs `flatpak-sync --prepare <new version>` as its last step. After
-  the reboot, `signed-nvidia-flatpak.service` runs `flatpak-sync --finish` once:
+  the restart, `signed-nvidia-flatpak.service` runs `flatpak-sync --finish` once:
   it installs the runtimes for the driver that is actually loaded, then removes
   older ones. If the new driver didn't load (you booted an older kernel),
   nothing is installed or removed.
@@ -236,7 +236,7 @@ are never touched; only `80-fortnite-on-linux.repo` is moved aside.
 | **Keeps a way back** | Before an update it makes sure there's a verified copy of the driver you have. If any step fails, or the power goes, that driver is put back and checked (see "When an update fails"). |
 | **Keeps EAC kernel args** | If `lockdown=integrity` etc. didn't carry over to the new kernel's boot entry, it adds them. |
 | **Checks, never surprises** | The daily timer only checks for updates; installing is always your call. |
-| **Tells you when to reboot** | Desktop notification after an update, plus `status` shows a pending reboot or a driver/library mismatch. |
+| **Tells you when to restart** | Desktop notification after an update, plus `status` shows a pending restart or a driver/library mismatch. |
 | **`check` command** | Full EAC v2 readiness report: Secure Boot, TPM, IOMMU, lockdown, BPF LSM, unsigned modules, out-of-tree module signers, any MOK Epic won't accept, and whether nouveau/nova_core are blacklisted so they can't grab the GPU first. Works without root. |
 | **Dry run** | `--dry-run` resolves the real transaction without installing anything. |
 
@@ -294,7 +294,7 @@ once the runtimes match or if there are none.
 
 `status --json` also reports `boot_id` (this boot) and `requested_in_boot`
 (`enroll`, `delete`, `kargs`): the boot in which `setup`, `mok-cleanup` or
-`kargs --apply` last queued its change. Same boot → reboot to finish;
+`kargs --apply` last queued its change. Same boot → restart to finish;
 different boot and still not done → the change didn't take (for example
 the blue MOK screen was missed), so offer to try again. Stored in
 `/var/lib/signed-nvidia/requests`.
@@ -394,15 +394,19 @@ before the first download). Then:
 5. The new kernel becomes the default, and the hold and record are written.
 
 If any of it fails, the copy's checksums are checked again and the old driver goes back in one
-rpm transaction, without the internet. The result is compared with the state before.
+rpm transaction, without the internet. A damaged file is replaced from the same image, downloaded again: the image
+has to pass the signature check, and the file must have the recorded checksum. The result is compared with the state before.
 
 **Power cuts.** `signed-nvidia-recover.service` is turned on before the first change and off at
 the end. After a cut it runs `signed-nvidia recover` at the next start, before the login screen.
-It tries once. If it fails or takes longer than 10 minutes, startup goes on, and `status`
+Plymouth, if it's running, shows "NV Guardian is restoring your previous driver. Don't turn off
+your computer." It tries once. If it fails or takes longer than 10 minutes, startup goes on, and `status`
 says so. Without a cut-off update it does nothing.
 
-Not covered: if the safety copy is damaged between the check and the moment it's needed, it
-isn't used, and the PC is left without the NVIDIA driver until the next `update` (exit 44).
+Not covered: if the safety copy is damaged between the check and the moment it's needed and the
+PC is offline (or that version can't be had any more), the copy isn't used, and the PC is left
+without the NVIDIA driver until the next `update` (exit 44). At startup the recovery waits up to
+30 seconds for the network, and the download may take 5 minutes.
 
 ### Exit codes
 
@@ -412,7 +416,7 @@ isn't used, and the PC is left without the NVIDIA driver until the next `update`
 | 1 | error |
 | 2 | usage error |
 | 10 | update available (`check-update`) |
-| 20 | done, reboot required (`update`, `setup`, `mok-cleanup`, `kargs`, `restore`, `remove-key`, `status`) |
+| 20 | done, restart required (`update`, `setup`, `mok-cleanup`, `kargs`, `restore`, `remove-key`, `status`) |
 | 30 | setup incomplete (`check`, `kargs`, `mok-cleanup --json`) |
 | 40 | not available right now: no driver image for this Fedora version, or Fedora doesn't offer its exact kernel (`update`, `can-install`) or that kernel's `kernel-devel` (`restore`). Nothing was changed |
 | 41 | a signature is missing, wrong or can't be checked (`update`, `check-update`). Nothing was changed |

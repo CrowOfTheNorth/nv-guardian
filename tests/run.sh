@@ -1581,6 +1581,8 @@ dracut() {  # --force FILE KVER, or --force --kver KVER
 }
 lsinitrd() { local a b; read -r a b _ < "$1"; [[ $a == image ]] && echo "usr/lib/modules/$b/kernel/x.ko"; }
 logger() { echo "$*" >> "$U/syslog"; }
+timeout() { shift 3; "$@"; }
+plymouth() { [[ ! -e $U/no-splash ]] || return 1; echo "$*" >> "$U/splash"; [[ ! -e $U/splash-fails || $1 == --ping ]]; }
 # Every place on its own disk. $U/df: "PLACE MB"; anything else has plenty.
 df() {
   local place mb=90000 p m
@@ -1660,6 +1662,7 @@ skopeo() {
     return 0
   fi
   # The copy must be checked against our own policy, and only that.
+  if [[ $5 == --command-timeout ]]; then echo limited >> "$U/fetched"; set -- "${@:1:4}" "${@:7}"; fi
   [[ $1 == --policy && $3 == --registries.d && $5 == copy && $a != *insecure* ]] || { echo "copy without policy" >&2; return 1; }
   cp "$2" "$U/policy.json"; cp "$4"/*.yaml "$U/registries.yaml"; cp "$(dirname "$2")/cosign.pub" "$U/cosign.pub"
   [[ ! -e $U/bad-signature ]] || { echo "Source image rejected: cryptographic signature verification failed" >&2; return 1; }
@@ -1680,7 +1683,11 @@ old_rpms() { local p; for p in "${OLD_PKGS[@]}"; do pkg "$1/$p.rpm"; done; }
 tar() {
   case $1 in
     -tf) echo rpms/ ;;
-    -xf) if [[ $4 == */old ]]; then mkdir -p "$4/rpms"; old_rpms "$4/rpms"; return; fi
+    -xf) if [[ $4 == */old || $4 == */again ]]; then
+           mkdir -p "$4/rpms"; old_rpms "$4/rpms"
+           if [[ -e $U/old-image-other ]]; then for p in "$4"/rpms/*; do echo other >> "$p"; done; fi
+           return
+         fi
          mkdir -p "$WORKDIR/rpms/kmods" "$WORKDIR/rpms/nvidia"
          pkg "$WORKDIR/rpms/kmods/kmod-nvidia-7.3.6-300.fc45.x86_64-620.85.02-2.fc45.x86_64.rpm"
          pkg "$WORKDIR/rpms/nvidia/nvidia-driver-620.85.02-1.fc45.x86_64.rpm" ;;
@@ -1885,7 +1892,7 @@ rm -f "$T/notified"; new_machine; offer koji fedora; sn "$T/up-notify.sh" update
 expect "first install: the notification says installed" test "$RC $(cat "$T/notified")" = "20 NVIDIA driver installed"
 rm -f "$T/notified"; new_machine; offer koji fedora; sn "$T/up-notify.sh" update --yes --progress
 expect "with --progress: no notification" test "$RC" = 20 -a ! -e "$T/notified"
-expect "no old driver: that step is skipped" eval 'grep -qx "@@PROGRESS-SKIP 7 11 Removing the old driver" <<<"$OUT" && ! grep -q "@@PROGRESS 7 " <<<"$OUT"'
+expect "no old driver: that step is skipped" eval 'grep -qx "@@PROGRESS-SKIP 7 11 Replacing the old driver" <<<"$OUT" && ! grep -q "@@PROGRESS 7 " <<<"$OUT"'
 expect "policy: only our image, only with the key" jq -e '.default[0].type == "reject"
   and (.transports.docker | keys) == ["ghcr.io/ublue-os/akmods-nvidia-open"]
   and .transports.docker["ghcr.io/ublue-os/akmods-nvidia-open"][0].type == "sigstoreSigned"' "$U/policy.json"
@@ -2087,6 +2094,7 @@ working_machine; update
 expect "update: exit 20, the new driver is in and its copy saved" eval '[[ $RC = 20 ]] && ls "$COPY/rpms" | grep -q 620.85.02 && ! ls "$COPY/rpms" | grep -q 610.1 && grep -q "^DRIVER_VER=620.85.02" "$T/state/state"'
 expect "update: the kernel goes in first, the old one stays the default until the end" eval '[[ $(grep -E "^(kernel first|default-was)" "$U/log" | paste -sd";") == "kernel first 4;default-was $OK_" ]] && grep -q "saved_entry=id-$UK" "$M/boot/grub2/grubenv"'
 expect "update: the service was on during it, and is off again" eval 'grep -qx "enable signed-nvidia-recover.service" "$U/units" && service_is disable && [[ ! -e $T/state/undo && ! -e $T/state/undo.done ]]'
+expect "update: the kernel and the swap are steps of their own" eval '[[ $(grep -oE "^@@PROGRESS[A-Z-]* [67] .*" <<<"$OUT" | paste -sd"|") == "@@PROGRESS 6 11 Installing the new kernel|@@PROGRESS 7 11 Replacing the old driver" ]]'
 expect "update: step 4 is the copy" grep -qx '@@PROGRESS 4 11 Saving a copy of your current driver' <<<"$OUT"
 expect "update: only one image downloaded" test "$(grep -c image "$U/fetched")" = 1
 
@@ -2104,9 +2112,17 @@ working_machine; touch "$U/dracut-fails" "$U/back-fails"; update
 expect "the old driver can't be put back: exit 44, says what's missing" eval '[[ $RC = 44 ]] && grep -q "^@@LEFT The package nvidia-driver-610.1-1.fc45.x86_64 was removed" <<<"$OUT" && ! grep -q Undone <<<"$OUT"'
 rm "${U:?}/dracut-fails" "${U:?}/back-fails"; : > "$U/log"; update
 expect "... and the next update starts by putting it back" eval '[[ $RC = 20 ]] && grep -q "^back 2" "$U/log"'
-working_machine; touch "$U/dracut-fails"
-printf 'depmod() { echo x >> "$STATE_DIR/safety-copy/rpms/nvidia-driver-610.1-1.fc45.x86_64.rpm"; }\n' | cat "$T/up.sh" - > "$T/up-damage.sh"; sn "$T/up-damage.sh" update --yes --progress
-expect "the copy was damaged meanwhile: never installed" eval '[[ $RC = 44 ]] && ! grep -q ^back "$U/log" && grep -q "@@LEFT The saved copy of the previous driver is damaged" <<<"$OUT"'
+working_machine; touch "$U/dracut-fails" "$U/no-net"
+printf 'depmod() { [[ ! -e $U/damaged ]] || return 0; : > "$U/damaged"; echo x >> "$STATE_DIR/safety-copy/rpms/nvidia-driver-610.1-1.fc45.x86_64.rpm"; if [[ -e $U/sums-too ]]; then echo x >> "$STATE_DIR/safety-copy/SHA256SUMS"; fi; }\n' | cat "$T/up.sh" - > "$T/up-damage.sh"; sn "$T/up-damage.sh" update --yes --progress
+expect "the copy was damaged meanwhile, offline: never installed" eval '[[ $RC = 44 ]] && ! grep -q ^back "$U/log" && grep -qx "@@LEFT The saved copy of the previous driver is damaged, so it wasn.t used." <<<"$OUT"'
+for how in old-image sums-too; do
+  working_machine; touch "$U/dracut-fails" "$U/old-image" "$U/$how"; sn "$T/up-damage.sh" update --yes --progress
+  expect "damaged ($how), online: the same version is downloaded again, verified and used" eval '[[ $RC = 43 ]] && all_back && grep -qx "old image" "$U/fetched" && ( cd "$COPY/rpms" && sha256sum --status -c ../SHA256SUMS )'
+done
+for how in none old-image-unsigned old-image-other; do
+  working_machine; touch "$U/dracut-fails" "$U/$how"; if [[ $how != none ]]; then touch "$U/old-image"; fi; sn "$T/up-damage.sh" update --yes --progress
+  expect "damaged, online, but the download is no good ($how): never installed" eval '[[ $RC = 44 ]] && ! grep -q ^back "$U/log" && grep -qx "@@LEFT The saved copy of the previous driver is damaged, and that version couldn.t be downloaded again." <<<"$OUT"'
+done
 
 # Power cuts, and what the service does at the next start.
 for why in cut-at-kernel killed cut-at-image; do
@@ -2132,6 +2148,25 @@ working_machine; touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-
 expect "the recovery fails: exit 44, 'incomplete' with what's missing, one try only" eval '[[ $RC = 44 ]] && grep -qx RESULT=incomplete "$T/state/recovery" && grep -q "^LEFT=The package" "$T/state/recovery" && service_is disable && [[ -e $T/state/undo/tried ]]'
 # shellcheck disable=SC2034  # used inside eval
 UNIT="$HERE/../systemd/signed-nvidia-recover.service"
+# The message on the startup screen.
+cut_for_recovery() { working_machine; touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-image"; }
+MSG="--text=NV Guardian is restoring your previous driver. Don't turn off your computer."
+cut_for_recovery; expect "an update shows nothing on the startup screen" test ! -e "$U/splash"; recover
+expect "recovery: message shown, and cleared when done" test "$RC $(paste -sd'|' "$U/splash")" = "0 --ping|display-message $MSG|hide-message $MSG"
+for why in no-splash splash-fails; do
+  cut_for_recovery; touch "$U/$why"; recover
+  expect "recovery without a working startup screen ($why): the same result" eval '[[ $RC = 0 ]] && all_back && grep -qx RESULT=restored "$T/state/recovery"'
+done
+cut_for_recovery; touch "$U/back-fails"; recover
+expect "recovery fails: the message is cleared too" eval '[[ $RC = 44 ]] && tail -n1 "$U/splash" | grep -q ^hide-message'
+: > "$U/splash"; recover
+expect "nothing left to try: no message" test ! -s "$U/splash"
+cut_for_recovery; touch "$U/old-image"; echo x >> "$COPY/rpms/nvidia-driver-610.1-1.fc45.x86_64.rpm"; recover
+expect "startup, damaged copy, online: downloaded again with a time limit, and used" eval '[[ $RC = 0 ]] && all_back && grep -qx limited "$U/fetched"'
+printf 'sleep() { :; }\nnetwork_works() { echo x >> "$U/asked"; (( $(wc -l < "$U/asked") > 2 )); }\n' | cat "$T/up.sh" - > "$T/up-slownet.sh"
+cut_for_recovery; touch "$U/old-image"; echo x >> "$COPY/rpms/nvidia-driver-610.1-1.fc45.x86_64.rpm"; sn "$T/up-slownet.sh" recover
+expect "startup: waits a moment for the network" eval '[[ $RC = 0 && $(wc -l < "$U/asked") = 3 ]] && all_back'
+expect "the service keeps the startup screen until it's done" eval 'grep -qx "Before=display-manager.service plymouth-quit.service plymouth-quit-wait.service" "$UNIT" && grep -q "^After=.*plymouth-start.service" "$UNIT"'
 expect "the service: only after a cut-off update, one try, can't hold up startup for good" eval 'grep -qx "ConditionPathExists=/var/lib/signed-nvidia/undo/update" "$UNIT" && grep -qx "ConditionPathExists=!/var/lib/signed-nvidia/undo/tried" "$UNIT" && grep -qx Restart=no "$UNIT" && grep -qx TimeoutStartSec=10min "$UNIT" && ! grep -qE "^(Requires|RequiredBy|FailureAction)=" "$UNIT"'
 working_machine; touch "$U/enable-fails"; update
 expect "the service can't be turned on: nothing changed" eval '[[ $RC = 42 ]] && not_started'
@@ -2167,6 +2202,8 @@ sn "$T/up.sh" update --yes --progress --without-copy
 expect "no copy, confirmed: updates, and the system log says so" eval '[[ $RC = 20 ]] && grep -q "without a safety copy, as confirmed by the user" "$U/syslog" && grep -q "WITHOUT A WAY BACK" <<<"$ERR"'
 working_machine; sn "$T/up.sh" update --yes --without-copy
 expect "--without-copy with a good copy: still uses it" eval '[[ $RC = 20 && ! -e $U/syslog ]] && grep -q "enable signed-nvidia-recover" "$U/units"'
+working_machine; printf '%s\n' "${KP[@]/%/-$UK}" >> "$U/installed"; echo kernel > "$M/boot/vmlinuz-$UK"; echo "image $UK" > "$M/boot/initramfs-$UK.img"; echo "options ro" > "$M/boot/loader/entries/id-$UK.conf"; update
+expect "update, kernel already there: that step is skipped, not the swap" eval '[[ $RC = 20 ]] && grep -qx "@@PROGRESS-SKIP 6 11 Installing the new kernel" <<<"$OUT" && grep -qx "@@PROGRESS 7 11 Replacing the old driver" <<<"$OUT"'
 for args in "update --auto --without-copy" "status --without-copy"; do
   # shellcheck disable=SC2086
   sn "$T/up.sh" $args; expect "$args: refused" test "$RC" = 2

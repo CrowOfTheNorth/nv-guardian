@@ -248,6 +248,7 @@ cleanup() {
     failed_update_default || rc=$EX_LEFTOVERS
   fi
   if [[ -n $UNDO_ALIVE_PID ]]; then kill "$UNDO_ALIVE_PID" 2>/dev/null || true; fi
+  splash_off
   if (( NEGATIVO_USED )); then negativo_cleanup || true; fi
   [[ -n $EXCL_STAGE && -d $EXCL_STAGE ]] && rm -rf "$EXCL_STAGE"
   [[ -n $BUILD_DIR && -d $BUILD_DIR ]] && rm -rf "$BUILD_DIR"
@@ -943,7 +944,7 @@ fetch_digest() {  # DIGEST DIR
   write_image_policy
   rm -rf "${d:?}/image" "${d:?}/rpms"
   mkdir -p "$d"
-  skopeo --policy "$WORKDIR/trust/policy.json" --registries.d "$WORKDIR/trust/registries.d" \
+  skopeo --policy "$WORKDIR/trust/policy.json" --registries.d "$WORKDIR/trust/registries.d" "${SKOPEO_LIMIT[@]}" \
     copy -q "docker://${IMAGE_REPO}@$1" "dir:$d/image" >/dev/null 2>"$err" \
     || image_failed "$err" "couldn't download the driver image"
   info "image signature verified with Universal Blue's key"
@@ -1825,19 +1826,77 @@ copy_covers() {  # PLAN
 # installed driver came from. Downloads nothing.
 COPY_FROM=""
 find_copy() {
-  local ref refs=() d err="$WORKDIR/copy.err"
+  local digest="" rc=0
   if copy_ok "$(copy_dir)"; then COPY_FROM=saved; return 0; fi
-  if [[ -n $IMG_DIGEST_OLD && $KVER_OLD == "$INST_KERNEL" && $DRIVER_VER_OLD == "$INST_DRIVER" ]]; then refs+=("@$IMG_DIGEST_OLD"); fi
-  refs+=(":main-$(kernel_fedora "$INST_KERNEL")-${INST_KERNEL%.x86_64}")
+  if [[ $KVER_OLD == "$INST_KERNEL" && $DRIVER_VER_OLD == "$INST_DRIVER" ]]; then digest=$IMG_DIGEST_OLD; fi
+  old_image "$INST_KERNEL" "$digest" || rc=$?
+  case $rc in
+    0) COPY_FROM=$OLD_IMAGE ;;
+    1) no_copy "there's no saved copy, and Universal Blue doesn't offer that version any more" ;;
+    *) die_code "$EX_NOT_FETCHED" "couldn't look up the image of the installed driver: $(last_error_line "$WORKDIR/copy.err"). Nothing was changed." ;;
+  esac
+}
+
+# Sets OLD_IMAGE: the digest of Universal Blue's image with the driver for KVER. The
+# digest it was installed from, if it's known, is tried first.
+# 1: not offered any more, 2: couldn't ask.
+OLD_IMAGE=""
+SKOPEO_LIMIT=()   # at startup: give up after a while
+old_image() {  # KVER [DIGEST]
+  local ref refs=() d err="$WORKDIR/copy.err"
+  if [[ -n ${2:-} ]]; then refs+=("@$2"); fi
+  refs+=(":main-$(kernel_fedora "$1")-${1%.x86_64}")
   for ref in "${refs[@]}"; do
-    if d=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://$IMAGE_REPO$ref" 2>"$err") \
+    if d=$(skopeo "${SKOPEO_LIMIT[@]}" inspect --no-tags --format '{{.Digest}}' "docker://$IMAGE_REPO$ref" 2>"$err") \
        && [[ $d =~ ^sha256:[0-9a-f]{64}$ ]]; then
-      COPY_FROM=$d; return 0
+      OLD_IMAGE=$d; return 0
     fi
-    grep -qiE 'manifest unknown|name unknown' "$err" \
-      || die_code "$EX_NOT_FETCHED" "couldn't look up the image of the installed driver: $(last_error_line "$err"). Nothing was changed."
+    grep -qiE 'manifest unknown|name unknown' "$err" || return 2
   done
-  no_copy "there's no saved copy, and Universal Blue doesn't offer that version any more"
+  return 1
+}
+
+# The copy turned out to be damaged when it was needed: download the same version again,
+# with the same signature check. The good files stay. Every file must have the checksum
+# noted before the update began, so this can only give back exactly what was there.
+# 1: no internet, 2: it couldn't be had.
+repair_copy() {
+  local u="$STATE_DIR/undo" c n d="$WORKDIR/again" kver digest="" sum name f
+  c=$(copy_dir); n="$c.new"
+  [[ -s $u/copy-sums ]] || return 2
+  warn "the saved copy of the previous driver is damaged"
+  online || { info "there's no internet connection to download it again"; return 1; }
+  command -v skopeo >/dev/null || return 2
+  kver=$(cat "$u/update")
+  if grep -qxF "KVER=$kver" "$u/state" 2>/dev/null; then digest=$(sed -n 's/^IMG_DIGEST=//p' "$u/state"); fi
+  log "Downloading the previous driver again"
+  old_image "$kver" "$digest" || { info "Universal Blue's image for kernel $kver can't be had"; return 2; }
+  ( trap - EXIT; fetch_digest "$OLD_IMAGE" "$d" ) || return 2
+  rm -rf "${n:?}"
+  mkdir -p "$n/rpms" && chmod 0700 "$n" || return 2
+  while read -r sum name; do
+    f="$c/rpms/$name"
+    if [[ ! -f $f || $(sha256sum < "$f") != "$sum "* ]]; then
+      f=$(sed -n "s/^$sum  //p" "$d/verified-image" | head -n1)
+      [[ -n $f ]] || { info "not in the image: $name"; rm -rf "${n:?}"; return 2; }
+    fi
+    cp --reflink=auto "$f" "$n/rpms/$name" || { rm -rf "${n:?}"; return 2; }
+  done < "$u/copy-sums"
+  rm -rf "${d:?}"
+  if ! cp "$u/copy-sums" "$n/SHA256SUMS" || ! copy_intact "$n"; then rm -rf "${n:?}"; return 2; fi
+  sync
+  rm -rf "${c:?}" && mv "$n" "$c" || return 2
+  info "the copy is complete again, and its checksums are right"
+}
+
+# At startup the network may need a moment.
+ONLINE_WAIT=0
+online() {
+  local until=$((SECONDS + ONLINE_WAIT))
+  while ! network_works; do
+    (( SECONDS < until )) || return 1
+    sleep 2
+  done
 }
 
 # Stops, unless the user decided to go on without a way back.
@@ -2039,7 +2098,7 @@ undo_prepare() {  # PLAN
   if [[ -e $PROTECT_FILE ]]; then touch "$d/had-protection" || return 1; fi
   if [[ -e $STATE_DIR/state ]]; then cp -a "$STATE_DIR/state" "$d/state" || return 1; fi
   if [[ -n $UPDATING_FROM ]]; then
-    printf '%s\n' "$UPDATING_FROM" > "$d/update" && sha256sum < "$(copy_dir)/SHA256SUMS" > "$d/copy-sum" || return 1
+    printf '%s\n' "$UPDATING_FROM" > "$d/update" && cp "$(copy_dir)/SHA256SUMS" "$d/copy-sums" || return 1
   fi
   # Copies of the small files and of every normal startup image.
   while IFS= read -r f; do
@@ -2109,12 +2168,16 @@ undo_put_back() {
 # The copy was verified when it was made, and is checked again here; Universal Blue's
 # module package has no signature of its own, hence --nosignature.
 undo_driver() {
-  local c files=() opts=(-U --oldpackage --replacepkgs --replacefiles --nosignature) old
+  local c files=() opts=(-U --oldpackage --replacepkgs --replacefiles --nosignature) old rc=0
   [[ -e $STATE_DIR/undo/swapping ]] || return 0   # it never got that far
   c=$(copy_dir) old=$(cat "$STATE_DIR/undo/update")
-  if [[ $(sha256sum < "$c/SHA256SUMS" 2>/dev/null) != "$(cat "$STATE_DIR/undo/copy-sum")" ]] || ! copy_intact "$c"; then
-    UNDO_LEFT+=("The saved copy of the previous driver is damaged, so it wasn't used.")
-    return 1
+  if ! cmp -s "$c/SHA256SUMS" "$STATE_DIR/undo/copy-sums" || ! copy_intact "$c"; then
+    repair_copy || rc=$?
+    case $rc in
+      0) ;;
+      1) UNDO_LEFT+=("The saved copy of the previous driver is damaged, so it wasn't used."); return 1 ;;
+      *) UNDO_LEFT+=("The saved copy of the previous driver is damaged, and that version couldn't be downloaded again."); return 1 ;;
+    esac
   fi
   files=("$c"/rpms/*.rpm)
   log "Putting the previous driver back (${#files[@]} packages; their checksums are right)"
@@ -2348,6 +2411,22 @@ failed_update_default() {
 recover_on()  { systemctl enable "$RECOVER_SERVICE" >/dev/null 2>&1; }
 recover_off() { systemctl disable "$RECOVER_SERVICE" >/dev/null 2>&1 || true; }
 
+# On the startup screen, if there is one. Never in the way: no Plymouth, or one that
+# doesn't answer, only means no message.
+readonly SPLASH_TEXT="NV Guardian is restoring your previous driver. Don't turn off your computer."
+SPLASH=0
+splash() { timeout -k 1 3 plymouth "$@" >/dev/null 2>&1; }
+splash_on() {
+  command -v plymouth >/dev/null && splash --ping || return 0
+  SPLASH=1
+  splash display-message --text="$SPLASH_TEXT" || true
+}
+splash_off() {
+  (( SPLASH )) || return 0
+  SPLASH=0
+  splash hide-message --text="$SPLASH_TEXT" || true
+}
+
 save_recovery() {  # RESULT
   local line
   {
@@ -2368,6 +2447,8 @@ cmd_recover() {
   fi
   touch "$d/tried" "$d/tried-now"
   save_recovery unfinished   # if this is cut off too
+  splash_on
+  SKOPEO_LIMIT=(--command-timeout 5m) ONLINE_WAIT=30   # the service has 10 minutes
   sync
   old=$(cat "$d/update")
   WORKDIR=$(mktemp -d "$WORK_BASE/${PROG}.XXXXXXXX")
@@ -2534,7 +2615,14 @@ cmd_update() {
   fi
   excludes_prepare
 
-  progress 6 "$UPDATE_STEPS" "Installing the new kernel and driver"
+  # A first install is one transaction. An update adds the kernel first, then swaps the driver.
+  if [[ -z $UPDATING_FROM ]]; then
+    progress 6 "$UPDATE_STEPS" "Installing the new kernel and driver"
+  elif (( ${#KERNEL_FILES[@]} )); then
+    progress 6 "$UPDATE_STEPS" "Installing the new kernel"
+  else
+    progress_skip 6 "$UPDATE_STEPS" "Installing the new kernel"
+  fi
   if [[ -z $UPDATING_FROM || $COPY_FROM != none ]]; then
     undo_prepare "$plan" \
       || die_code "$EX_NOT_FETCHED" "couldn't save what's needed to undo a failed install (is the disk full?). Nothing was changed."
@@ -2551,6 +2639,7 @@ cmd_update() {
   if [[ -n $UPDATING_FROM ]]; then
     add_kernel_first
     if (( UNDO_ACTIVE )); then touch "$STATE_DIR/undo/swapping"; sync; fi
+    progress 7 "$UPDATE_STEPS" "Replacing the old driver"
   fi
   log "Installing"
   dnf_tx dnf_install_driver -y || die "dnf couldn't install the new kernel and driver"
@@ -2569,10 +2658,12 @@ cmd_update() {
   local leftover stale
   mapfile -t leftover < <(rpm -qa --qf '%{NAME}\n' 'akmod-nvidia*' 2>/dev/null | sort -u)
   mapfile -t stale < <(rpm -qa --qf '%{NAME}\n' 'kmod-nvidia-[0-9]*' | grep -vF "$KVER" || true)
-  if (( ${#leftover[@]} + ${#stale[@]} )); then
-    progress 7 "$UPDATE_STEPS" "Removing the old driver"
-  else
-    progress_skip 7 "$UPDATE_STEPS" "Removing the old driver"
+  if [[ -z $UPDATING_FROM ]]; then
+    if (( ${#OLD_DRIVER[@]} + ${#leftover[@]} + ${#stale[@]} )); then
+      progress 7 "$UPDATE_STEPS" "Replacing the old driver"
+    else
+      progress_skip 7 "$UPDATE_STEPS" "Replacing the old driver"
+    fi
   fi
   if (( ${#leftover[@]} )); then
     dnf_tx dnf_noexcl remove -y --noautoremove "${leftover[@]}" || die "couldn't remove the old driver"
@@ -2633,11 +2724,11 @@ cmd_update() {
         || $DRIVER_VER != "$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null || true)" ]]; then
     mkdir -p "$(dirname "$REBOOT_FLAG")"
     echo "$KVER $DRIVER_VER" > "$REBOOT_FLAG"
-    log "Done. Reboot to use kernel $KVER with NVIDIA $DRIVER_VER."
+    log "Done. Restart to use kernel $KVER with NVIDIA $DRIVER_VER."
     # With --progress a front end shows the result, and notifies if it can't be seen.
     local what=updated
     if [[ -z $UPDATING_FROM ]]; then what=installed; fi
-    (( PROGRESS )) || notify_desktop "NVIDIA driver $what" "Kernel $KVER with NVIDIA $DRIVER_VER is installed. Reboot when convenient; games may fail to start until you do."
+    (( PROGRESS )) || notify_desktop "NVIDIA driver $what" "Kernel $KVER with NVIDIA $DRIVER_VER is installed. Restart when convenient; games may fail to start until you do."
     return "$EX_REBOOT_REQUIRED"
   fi
   log "Done."
@@ -2662,7 +2753,7 @@ cmd_setup() {
     if key_pending; then
       if (( ! PASSWORD_STDIN )); then
         log "The Universal Blue key is already queued for enrollment."
-        info "Reboot, press a key at the blue MOK screen, choose Enroll MOK > Continue > Yes, enter the password."
+        info "Restart, press a key at the blue MOK screen, choose Enroll MOK > Continue > Yes, enter the password."
         return "$EX_REBOOT_REQUIRED"
       fi
       # Missed the blue screen last time: replace the request with the new password.
@@ -2679,7 +2770,7 @@ cmd_setup() {
       run mokutil --import "$KEY_PATH"
     fi
     record_request ENROLL
-    log "Reboot, choose Enroll MOK > Continue > Yes, enter the password, then run: sudo $PROG update"
+    log "Restart, choose Enroll MOK > Continue > Yes, enter the password, then run: sudo $PROG update"
     if (( DRY_RUN )); then return 0; fi
     return "$EX_REBOOT_REQUIRED"
   fi
@@ -2782,7 +2873,7 @@ cmd_adopt() {
   local signer
   signer=$(module_signer nvidia)
   [[ -n $signer && ${signer,,} == *"${UBLUE_SIGNER_MATCH,,}"* ]] \
-    || die "the running NVIDIA module is not signed by Universal Blue (${signer:-not loaded}). Reboot into kernel $INST_KERNEL first."
+    || die "the running NVIDIA module is not signed by Universal Blue (${signer:-not loaded}). Restart into kernel $INST_KERNEL first."
   collect_mok_facts
   [[ $UB_ENROLLED == 1 ]] || die "the Universal Blue key is not enrolled. Run setup first."
   # Every check that can fail happens before the first change: the merged
@@ -3115,7 +3206,7 @@ cmd_mok_cleanup() {
 
   if (( del_pending )); then
     if (( ! PASSWORD_STDIN )); then
-      log "A MOK deletion is already queued. Reboot and choose Delete MOK at the blue screen."
+      log "A MOK deletion is already queued. Restart and choose Delete MOK at the blue screen."
       return "$EX_REBOOT_REQUIRED"
     fi
     log "Replacing the pending deletion request"
@@ -3132,7 +3223,7 @@ cmd_mok_cleanup() {
     run mokutil --delete "${del_files[@]}"
   fi
   record_request DELETE
-  log "Reboot, press a key at the blue MOK screen, choose Delete MOK > Continue > Yes, enter the password, Reboot."
+  log "Restart, press a key at the blue MOK screen, choose Delete MOK > Continue > Yes, enter the password, and choose Reboot there."
   if (( DRY_RUN )); then return 0; fi
   return "$EX_REBOOT_REQUIRED"
 }
@@ -3227,7 +3318,7 @@ cmd_kargs() {
     else
       info "(run as root to check every boot entry)"
     fi
-    if (( reboot )); then log "Reboot to use the new kernel arguments."; fi
+    if (( reboot )); then log "Restart to use the new kernel arguments."; fi
     if (( entries_known && entries_bad && ! APPLY )); then log "Fix with: sudo $PROG kargs --apply"; fi
   fi
 
@@ -4079,7 +4170,7 @@ cmd_restore() {
   if (( DRY_RUN )); then log "Dry run finished; nothing was changed"; return 0; fi
   recover_off
   rm -rf "${CACHE_DIR:?}/kernel" "$(copy_dir)" "${STATE_DIR:?}/undo" "${STATE_DIR:?}/recovery"
-  log "Restored. Reboot. Normal kernel and driver updates are back on."
+  log "Restored. Restart your computer. Normal kernel and driver updates are back on."
 }
 
 # ---------------------------------------------------------------------------
@@ -4183,7 +4274,7 @@ cmd_remove_key() {
     run mokutil --delete "$KEY_PATH"
   fi
   record_request DELETE
-  log "Reboot, choose Delete MOK > Continue > Yes, enter the password, Reboot."
+  log "Restart, choose Delete MOK > Continue > Yes, enter the password, and choose Reboot there."
   if (( DRY_RUN )); then return 0; fi
   return "$EX_REBOOT_REQUIRED"
 }
@@ -4326,7 +4417,7 @@ run_checks() {
   if [[ $lock == *"[integrity]"* || $lock == *"[confidentiality]"* ]]; then
     record lockdown pass "Kernel lockdown: ${lock}"
   else
-    record lockdown fail "Kernel lockdown not in integrity mode (${lock:-unavailable})" "sudo $PROG kargs --apply, then reboot"
+    record lockdown fail "Kernel lockdown not in integrity mode (${lock:-unavailable})" "sudo $PROG kargs --apply, then restart"
   fi
 
   local kx
@@ -4334,7 +4425,7 @@ run_checks() {
   if [[ $kx == 1 ]]; then
     record kexec pass "kexec disabled"
   else
-    record kexec warn "kexec_load_disabled=$kx (lockdown usually covers this)" "sudo $PROG kargs --apply, then reboot"
+    record kexec warn "kexec_load_disabled=$kx (lockdown usually covers this)" "sudo $PROG kargs --apply, then restart"
   fi
 
   local lsm
@@ -4351,7 +4442,7 @@ run_checks() {
   taint=$(cat "$TAINT_FILE" 2>/dev/null || echo 0)
   if (( taint & 8192 )); then
     record unsigned_modules fail "an unsigned kernel module has been loaded this boot (taint flag E)" \
-      "Remove the unsigned module's package and reboot."
+      "Remove the unsigned module's package and restart."
   else
     record unsigned_modules pass "no unsigned modules loaded"
   fi
@@ -4387,7 +4478,7 @@ run_checks() {
     record foreign_mok warn "cannot read enrolled MOKs (mokutil or EFI not available)"
   elif (( ${#FOREIGN_MOKS[@]} )); then
     record foreign_mok fail "MOK not on Epic's well-known list: $(printf '%s; ' "${FOREIGN_MOKS[@]}")" \
-      "sudo $PROG mok-cleanup, then reboot and choose Delete MOK"
+      "sudo $PROG mok-cleanup, then restart and choose Delete MOK"
   else
     record foreign_mok pass "only Fedora and Universal Blue MOKs are enrolled"
   fi
@@ -4409,7 +4500,7 @@ run_checks() {
   done
   if (( ${#loaded[@]} )); then
     record gpu_blacklist fail "competing GPU driver loaded: ${loaded[*]} (it can claim the GPU before nvidia)" \
-      "Make sure nvidia-kmod-common is installed (it blacklists nouveau and nova-core): sudo $PROG update, then reboot"
+      "Make sure nvidia-kmod-common is installed (it blacklists nouveau and nova-core): sudo $PROG update, then restart"
   elif (( ! have_cfg )); then
     record gpu_blacklist warn "cannot read the modprobe configuration (modprobe not available)"
   elif (( ${#unlisted[@]} )); then
@@ -4423,7 +4514,7 @@ run_checks() {
   mapfile -t miss < <(missing_args "$(read_cmdline)")
   if (( ${#miss[@]} )); then
     record kargs fail "EAC kernel arguments missing from the running kernel: ${miss[*]}" \
-      "sudo $PROG kargs --apply, then reboot"
+      "sudo $PROG kargs --apply, then restart"
   else
     record kargs pass "EAC kernel arguments present: ${EAC_ARGS[*]}"
   fi
@@ -4587,15 +4678,15 @@ cmd_status() {
     printf '%-24s %s\n' "Automatic install" "$auto_timer"
     printf '%-24s %s\n' "Update hold in dnf" "$(yesno "$hold")"
     printf '%-24s %s\n' "Secure Boot" "$(yesno "$sb")"
-    printf '%-24s %s\n' "Universal Blue key" "$(if [[ $UB_ENROLLED == 1 ]]; then echo enrolled; elif [[ $UB_PENDING == 1 ]]; then echo "queued (reboot to enroll)"; else yesno "$UB_ENROLLED" | sed 's/^no$/not enrolled/'; fi)"
+    printf '%-24s %s\n' "Universal Blue key" "$(if [[ $UB_ENROLLED == 1 ]]; then echo enrolled; elif [[ $UB_PENDING == 1 ]]; then echo "queued (restart to enroll)"; else yesno "$UB_ENROLLED" | sed 's/^no$/not enrolled/'; fi)"
     printf '%-24s %s\n' "Other MOKs (EAC rejects)" "${#FOREIGN_MOKS[@]}"
     if (( reboot )); then
-      printf '%s\n' "${C_Y}Reboot required$C_0 to finish the last update."
+      printf '%s\n' "${C_Y}Restart needed$C_0 to finish the last update."
     elif (( kmismatch )); then
-      printf '%s\n' "${C_Y}Running kernel differs from the managed kernel$C_0; reboot or check GRUB default."
+      printf '%s\n' "${C_Y}Running kernel differs from the managed kernel$C_0; restart or check GRUB default."
     fi
     if (( libmismatch )); then
-      printf '%s\n' "${C_Y}nvidia-smi fails$C_0 (driver/library mismatch until reboot is normal after an update)."
+      printf '%s\n' "${C_Y}nvidia-smi fails$C_0 (driver/library mismatch until the restart is normal after an update)."
     fi
   fi
   if (( reboot )); then return "$EX_REBOOT_REQUIRED"; fi
@@ -4692,7 +4783,7 @@ Usage: $PROG <command> [options]
 
 Commands:
   check            EAC v2 readiness report (Secure Boot, TPM, lockdown, MOKs, module signers)
-  status           What's installed, what's running, whether a reboot is pending
+  status           What's installed, what's running, whether a restart is pending
   setup            First run: fetch + verify the Universal Blue key and queue it for enrollment;
                    takes over from fortnite-on-linux if that was used before
   adopt            Take charge of a Universal Blue driver that is already installed and
@@ -4717,7 +4808,7 @@ Commands:
                    state; --put-back-old-tools puts fortnite-on-linux's and
                    nvidia-flatpak-sync's dnf files back)
   flatpak-sync     Match the Flatpak NVIDIA runtimes to the driver (--prepare VER before a
-                   reboot keeps the old ones; --finish after it prunes)
+                   restart keeps the old ones; --finish after it prunes)
   remove-fortnite-on-linux
                    After adopt: delete fortnite-on-linux's script, units and data folder
                    (its dnf override stays backed up in $STATE_DIR)
@@ -4749,7 +4840,7 @@ Exit codes:
   1   error
   2   usage error
   10  update available (check-update)
-  20  reboot required (update, setup, mok-cleanup, kargs, status)
+  20  restart needed (update, setup, mok-cleanup, kargs, status)
   30  setup incomplete (check, kargs, mok-cleanup --json)
   40  not available right now: no driver image, or Fedora doesn't offer its exact
       kernel (update, can-install); nothing was changed

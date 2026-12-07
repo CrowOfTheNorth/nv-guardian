@@ -8,10 +8,11 @@ Documentation=https://github.com/CrowOfTheNorth/signed-nvidia
 # file is written before the one try starts.
 ConditionPathExists=/var/lib/signed-nvidia/undo/update
 ConditionPathExists=!/var/lib/signed-nvidia/undo/tried
-# Before the login screen, which may need the driver. Only an order: if this
-# fails or takes too long, startup goes on without it.
-After=local-fs.target systemd-tmpfiles-setup.service
-Before=display-manager.service
+# Before the login screen, which may need the driver, and before the startup screen
+# goes away, because it shows a message meanwhile. Only an order: if this fails or
+# takes too long, or there's no startup screen, startup goes on without it.
+After=local-fs.target systemd-tmpfiles-setup.service plymouth-start.service
+Before=display-manager.service plymouth-quit.service plymouth-quit-wait.service
 
 [Service]
 Type=oneshot
