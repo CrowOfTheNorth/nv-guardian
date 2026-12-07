@@ -3398,14 +3398,17 @@ cmd_mok_cleanup() {
 # ---------------------------------------------------------------------------
 # Remember which EAC arguments we add (missing from some boot entry or the
 # running kernel), so purge removes exactly those and nothing the user had.
+KARGS_KEPT=()   # the ones that were there before
 record_added_kargs() {
   (( DRY_RUN )) && return 0
   local a f="$STATE_DIR/kargs-added" have
+  KARGS_KEPT=()
   have=" $(read_cmdline) $(grubby_entries 2>/dev/null | cut -f2 | tr '\n' ' ') "
   mkdir -p "$STATE_DIR"
   for a in "${EAC_ARGS[@]}"; do
     # Present everywhere already? Then it was the user's, not ours.
     if [[ $(grubby_entries 2>/dev/null | cut -f2 | grep -cvF -- "$a" || true) == 0 && $have == *" $a "* ]]; then
+      grep -qxF -- "$a" "$f" 2>/dev/null || KARGS_KEPT+=("$a")
       continue
     fi
     grep -qxF -- "$a" "$f" 2>/dev/null || printf '%s\n' "$a" >> "$f"
@@ -3435,8 +3438,9 @@ cmd_kargs() {
 
   if (( APPLY )); then
     if (( entries_bad || ${#kernels[@]} == 0 )); then
-      log "Adding EAC kernel arguments to every boot entry: ${EAC_ARGS[*]}"
       record_added_kargs
+      log "Making sure every boot entry has the EAC kernel arguments: ${EAC_ARGS[*]}"
+      for a in "${KARGS_KEPT[@]}"; do info "already there, so uninstalling keeps it: $a"; done
       run grubby --update-kernel=ALL --args="${EAC_ARGS[*]}"
       applied=1
       record_request KARGS
@@ -4080,6 +4084,17 @@ restore_to_nouveau() {
   fi
 }
 
+# RPM Fusion's non-free repos that are turned on. Asks no server.
+rf_repos() { dnf repolist --enabled 2>/dev/null | awk '$1 ~ /^rpmfusion-nonfree/ { print $1 }'; }
+
+# true, false, or null if dnf can't say. The Steam repo alone doesn't have the driver.
+rf_enabled_json() {
+  local repos
+  if ! command -v dnf >/dev/null || ! repos=$(rf_repos); then echo null
+  elif grep -qvx 'rpmfusion-nonfree-steam' <<<"${repos:-rpmfusion-nonfree-steam}"; then echo true
+  else echo false; fi
+}
+
 # Which packages go, and what RPM Fusion has instead. A package both have under
 # the same name can't be removed and installed in one transaction, so RPM
 # Fusion's exact build replaces it. The modules always go: RPM Fusion's package
@@ -4087,7 +4102,7 @@ restore_to_nouveau() {
 rf_choose() {
   local names=(akmod-nvidia xorg-x11-drv-nvidia-cuda xorg-x11-drv-nvidia-libs xorg-x11-drv-nvidia-cuda-libs)
   local offer="$WORKDIR/offer" n a evr theirs want
-  RF_REPOS=$(dnf repolist --enabled 2>/dev/null | awk '$1 ~ /^rpmfusion-nonfree/ { print $1 }' | paste -sd,) || RF_REPOS=""
+  RF_REPOS=$(rf_repos | paste -sd,) || RF_REPOS=""
   [[ -n $RF_REPOS ]] || die "$RF_HELP"
   mapfile -t -O "${#names[@]}" names < <(signed_packages | cut -f1 | grep -v '^kmod-nvidia' | sort -u)
   if ! dnf_noexcl -q repoquery --refresh --repo="$RF_REPOS" --latest-limit=1 \
@@ -4253,7 +4268,7 @@ rf_verify() {
 
 restore_to_rpmfusion() {
   local plan="$WORKDIR/plan.list" names=()
-  log "This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again."
+  log "This puts RPM Fusion's akmods driver back. Its security key will make EAC v2 games refuse to start again."
   confirm "Continue?" || die "cancelled"
 
   progress 1 "$RESTORE_STEPS" "Checking that RPM Fusion's driver can be installed"
@@ -4264,7 +4279,14 @@ restore_to_rpmfusion() {
   # Exactly this kernel's headers. Left to itself, dnf would bring a newer, incomplete kernel.
   KERNEL_NAMES=(kernel-devel kernel-devel-matched)
   fetch_kernel "$KVER"
-  if ! rf_dnf --store="$WORKDIR/plan" >"$plan.log" 2>&1; then
+  local keys rc=0
+  keys=$(rpmkeys --list 2>/dev/null) || keys=""
+  rf_dnf --store="$WORKDIR/plan" >"$plan.log" 2>&1 || rc=$?
+  # dnf needs the key to check the downloads. It stays, also if the switch stops here.
+  if [[ $(rpmkeys --list 2>/dev/null) != "$keys" ]]; then
+    info "dnf added RPM Fusion's signing key to this computer, to check the downloaded packages. It's harmless, and it stays."
+  fi
+  if (( rc )); then
     cat "$plan.log" >&2
     if grep -qE '^Problem|Failed to resolve' "$plan.log"; then
       die_code "$EX_CONFLICT" "RPM Fusion's driver can't be installed on this computer right now. Nothing was changed."
@@ -4812,6 +4834,7 @@ cmd_status() {
     printf '"nvidia_flatpak_sync":%s,' "$(json_bool "$nfs")"
     printf '"old_tool_backups":%s,' "$(json_str_array "${backups[@]}")"
     printf '"protected":%s,' "$(json_bool "$protected")"
+    printf '"rpmfusion_enabled":%s,' "$(rf_enabled_json)"
     printf '"nvidia_gpu":%s,' "$(json_bool "$gpu")"
     printf '"nvidia_packages":%s,' "$(json_bool "$nvpkgs")"
     printf '"flatpak_nvidia_runtimes":%s,' "$(json_bool "$fpruntimes")"

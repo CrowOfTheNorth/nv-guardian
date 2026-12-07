@@ -488,6 +488,35 @@ printf '/boot/vmlinuz-7.3.6\t%s\n' "$FULL" > "$T/entries"
 sn "$T/kargs-root.sh" kargs --json
 expect "entries ok but running kernel missing: exit 20 (reboot)" test "$RC:$(jqv .reboot_required)" = "20:true"
 
+# The record decides what uninstalling removes: what was on every entry before stays.
+ALL4="lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on"
+kargs_round() {  # ARGS-BEFORE: Setup adds the arguments, then purge runs. Prints what was recorded
+  rm -rf "${T:?}/state"; mkdir -p "$T/state"; printf '%s\n' "$1" > "$T/cmdline"
+  printf '/boot/vmlinuz-7.3.6\t%s\n/boot/vmlinuz-0-rescue\t%s\n' "$1" "${2:-$1}" > "$T/entries"
+  sn "$T/kargs-root.sh" kargs --apply; paste -sd' ' "$T/state/kargs-added"
+}
+expect "kargs: none there before, so all four are recorded" test "$(kargs_round "ro quiet")" = "$ALL4"
+expect "kargs: intel_iommu=on was there before, so it isn't recorded" test "$(kargs_round "ro intel_iommu=on quiet")" = "${ALL4% intel_iommu=on}"
+kargs_round "ro intel_iommu=on quiet" >/dev/null
+expect "... and the output says that it stays" grep -q "already there, so uninstalling keeps it: intel_iommu=on" <<<"$OUT"
+expect "kargs: intel_iommu=on only on some entries: recorded" test "$(kargs_round "ro intel_iommu=on" "ro")" = "$ALL4"
+kargs_round "ro quiet" >/dev/null; printf 'ro %s\n' "$ALL4" > "$T/cmdline"
+printf '/boot/vmlinuz-7.3.6\tro %s\n/boot/vmlinuz-7.3.7\tro\n' "$ALL4" > "$T/entries"; sn "$T/kargs-root.sh" kargs --apply
+expect "kargs --apply again: ours stay recorded, none called the user's" eval '[[ $(paste -sd" " "$T/state/kargs-added") == "$ALL4" && $OUT != *"already there"* ]]'
+rm -rf "${T:?}/state"
+
+# Is RPM Fusion's non-free repo on? (status --json)
+cat > "$T/rfon.sh" <<'EOF'
+dnf() { [[ ! -e $SN_T/dnf-broken ]] || return 1; echo "repo id  repo name"; cat "$SN_T/repos-on"; }
+main() { rf_enabled_json; }
+EOF
+rf_on() { printf '%s\n' "$@" > "$T/repos-on"; sn "$T/rfon.sh"; echo "$OUT"; }
+expect "RPM Fusion non-free on" test "$(rf_on "fedora  Fedora" "rpmfusion-nonfree  RPM Fusion")" = true
+expect "Fedora's own copy of its NVIDIA repo counts too" test "$(rf_on "rpmfusion-nonfree-nvidia-driver  x" "rpmfusion-nonfree-steam  x")" = true
+expect "only free or Steam: off" test "$(rf_on "rpmfusion-free  x" "rpmfusion-nonfree-steam  x")" = false
+expect "no RPM Fusion: off" test "$(rf_on "fedora  Fedora")" = false
+: > "$T/dnf-broken"; expect "dnf can't say: unknown" test "$(rf_on x)" = null; rm -f "${T:?}/dnf-broken"
+
 # ---------------------------------------------------------------------------
 echo "# competing GPU drivers (gpu_blacklist)"
 # Only the gpu_blacklist item is asserted; the rest of the check is covered
@@ -901,6 +930,7 @@ drop() { grep -vE "$1" "$R/pkgs" > "$R/pkgs.new"; mv "$R/pkgs.new" "$R/pkgs"; }
 dnf() {
   local a store="" all=" $* "
   for a in "$@"; do case $a in --store=*) store=${a#*=} ;; esac; done
+  if [[ -n $store && -e $R/new-key ]]; then echo key > "$R/keys"; fi
   case $all in
     *" repolist "*) [[ -e $R/no-repo ]] || printf 'repo id  repo name\nrpmfusion-nonfree-updates  RPM Fusion\n'; return 0 ;;
     *" repoquery "*) [[ ! -e $R/no-net ]] || return 0
@@ -944,7 +974,7 @@ dnf() {
   echo rf > "$MODULES_DIR/$K/nvidia.ko.xz"
   [[ -e $R/nouveau-on ]] || echo "blacklist nouveau" > "$R/modprobe.d/x.conf"
 }
-rpmkeys() { [[ ! -e $R/bad-signature ]]; }
+rpmkeys() { if [[ $1 == --list ]]; then cat "$R/keys" 2>/dev/null || true; return 0; fi; [[ ! -e $R/bad-signature ]]; }
 rpm2cpio() { echo "$1"; }
 cpio() {
   local f; f=$(cat)
@@ -1027,6 +1057,9 @@ needs-updates 45
 EOF
 rf_reset file-conflict; rf_run
 expect "rpmfusion: names the package in the way" grep -q 'next to: cuda-nvml-devel-13-1.x86_64' <<<"$ERR"
+expect "... and no word about a signing key that was there before" eval '[[ $OUT$ERR != *"signing key"* ]]'
+rf_reset file-conflict; : > "$R/new-key"; rf_run
+expect "the check added RPM Fusion's signing key: the details say so" eval '[[ $RC != 0 && $OUT$ERR == *"dnf added RPM Fusion"*"signing key"* ]]'
 rf_reset no-repo; rf_run
 expect "rpmfusion: says to turn RPM Fusion on" grep -q 'enable RPM Fusion nonfree first' <<<"$ERR"
 rf_reset; echo 7.0-custom > "$R/default"; rf_run
@@ -1521,8 +1554,8 @@ purge_reset() {
   echo script > "$T/self/nv-guardian-cli"
   echo "[x]" > "$T/state/80-fortnite-on-linux.repo.bak"
   echo "[hook]" > "$T/state/nvidia-flatpak-sync.actions.bak"
-  printf '%s\n' lockdown=integrity > "$T/state/kargs-added"
-  printf 'GRUB_CMDLINE_LINUX="rhgb quiet lockdown=integrity"\n' > "$T/grub"
+  printf '%s\n' lockdown=integrity iommu.passthrough=0 > "$T/state/kargs-added"
+  printf 'GRUB_CMDLINE_LINUX="rhgb quiet intel_iommu=on lockdown=integrity iommu.passthrough=0"\n' > "$T/grub"
   rm -f "$T/override.repo"; rm -rf "$T/old"
 }
 cat > "$T/purge.sh" <<'EOF'
@@ -1542,7 +1575,7 @@ expect "purge: our units removed, others kept" test ! -e "$T/units/nv-guardian-c
 expect "purge: both helpers and the polkit policy removed" test ! -e "$T/libexec/nv-guardian" -a ! -e "$T/polkit/org.katahdin.nv-guardian.policy"
 expect "purge: state dir (with the old tools' backups) removed" test ! -e "$T/state"
 expect "purge: key copy removed" test ! -e "$T/pki"
-expect "purge: only the kernel arguments it added removed" test "$(cat "$T/grub")" = 'GRUB_CMDLINE_LINUX="rhgb quiet"'
+expect "purge: only the kernel arguments it added removed" test "$(cat "$T/grub")" = 'GRUB_CMDLINE_LINUX="rhgb quiet intel_iommu=on"'
 expect "purge: the script itself removed last" test ! -e "$T/self/nv-guardian-cli"
 expect "purge: lists what it removed" grep -q "removed: $T/units/nv-guardian-check.timer" <<<"$OUT"
 purge_reset; mkdir -p "$T/old/actions.d"
