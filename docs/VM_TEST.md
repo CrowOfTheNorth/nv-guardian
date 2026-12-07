@@ -406,6 +406,24 @@ bash ~/state.sh > ~/before.txt
 Take a snapshot, "older driver". Every part below starts from it. **Check for updates** must
 offer the newer driver.
 
+**Each time you go back to the snapshot**, run this, so that the boot menu shows and is easy to catch
+in 9e:
+
+```bash
+sudo grub2-editenv - unset menu_auto_hide
+```
+
+**A newer NV Guardian on an older snapshot:** quit NV Guardian from its tray icon, install the new
+RPM over the old one, start NV Guardian again and save the state again (it lists all packages,
+NV Guardian too):
+
+```bash
+sudo dnf install ./nv-guardian-*.noarch.rpm
+rpm -q nv-guardian kmod-nvidia                  # expect: the new release, and still 620.73.04
+systemctl is-enabled nv-guardian-recover.service    # expect: disabled
+bash ~/state.sh > ~/before.txt
+```
+
 ### 9b. The startup image fails
 
 ```bash
@@ -437,7 +455,8 @@ virt-manager's **Force Off**. Start the VM again:
 - Startup takes a little longer (about 20 seconds more in a container), then the login screen appears.
   Until then the startup screen says "NV Guardian is restoring your previous driver. Don't turn
   off your computer."
-- A notification says so too, with **View update**. Home says that the update was interrupted and the previous driver is back. **OK** hides it.
+- A notification says so too, with a **View update** button. Home says that the update was interrupted and the previous driver is back. **OK** hides it.
+- Nothing asks for another restart if 7.3.4 is already running.
 
 ```bash
 journalctl -b -u nv-guardian-recover.service          # expect: "Undone. …", no "scriptlet failed"
@@ -458,8 +477,14 @@ sudo mkdir -p /etc/systemd/system/nv-guardian-recover.service.d
 printf '[Service]\nExecStart=\nExecStart=/bin/false\n' | sudo tee /etc/systemd/system/nv-guardian-recover.service.d/test.conf
 ```
 
-The login screen must still appear, the notification must have **Repair now**, and Home one button,
-**Repair and update to …**. "Repair now" opens the Driver update page but starts nothing. Then remove that folder, run `sudo systemctl daemon-reload`
+The login screen must still appear, the notification must have a **Repair now** button, and Home one
+button, **Repair and update to …**. "Repair now" opens the Driver update page but starts nothing.
+
+```bash
+nv-guardian-cli status --json | grep -oE '"(result|kernel_mismatch)":[^,}]*'    # expect: true and "unfinished"
+```
+
+Then remove that folder, run `sudo systemctl daemon-reload`
 and restart: now the recovery must work, as in 9c.
 
 Once more from the snapshot, this time with the repair from the app instead of that last restart.
@@ -485,7 +510,13 @@ f=$(sudo sh -c 'ls /var/lib/nv-guardian/safety-copy/rpms/kmod-nvidia*.rpm'); ech
   grep -rE '^[^#]*nouveau' /etc/modprobe.d /usr/lib/modprobe.d    # expect: nothing
   sudo grubby --info=ALL | grep nouveau                           # expect: nothing
   sudo lsinitrd | grep -E '/nvidia[^/]*\.ko'                      # expect: nothing
+  rpm -q kmod-nvidia                                              # expect: not installed
+  nv-guardian-cli status --json | grep -o '"result":[^,}]*'       # expect: "nouveau"
+  journalctl -b -u nv-guardian-recover.service                    # expect: what's missing, no "Restart once more"
   ```
+
+  The module must go even if the cut left it in place (at about 28 of 38): without its libraries
+  it's of no use, and it would compete with nouveau.
 
   Restart once more, still offline: Fedora must reach the desktop. Home, the tray and a notification
   say that the computer uses Fedora's basic graphics driver and that the next driver update fixes it.
