@@ -155,6 +155,8 @@ class AppController(QObject):
         self.backend = backend
         self.tray = tray
         self.notifications = notifications
+        if backend.fake:
+            notifications.muted = True  # they'd look like a real driver update
         self.main = main
         self.update_window = main.update_page
         self.home = main.home

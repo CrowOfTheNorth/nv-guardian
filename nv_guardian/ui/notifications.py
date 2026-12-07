@@ -118,6 +118,7 @@ class NotificationManager(QObject):
         self._action_proc: QProcess | None = None  # notify_action's, next to the update popup
         self._text = ""
         self._default_days = 1
+        self.muted = False  # a fake run: only log, never send anything to the desktop
 
     def is_showing(self) -> bool:
         return self._proc is not None
@@ -129,6 +130,8 @@ class NotificationManager(QObject):
     def notify(self, title: str, body: str, timeout_ms: int = 8000) -> None:
         """Every NV Guardian message other than the update popup."""
         log.info("message: %s: %s", title, body)
+        if self.muted:
+            return
         if self._use_notify_send and self._launcher(
                 "notify-send", message_args(title, body, self._icon_name, timeout_ms)):
             return
@@ -140,7 +143,7 @@ class NotificationManager(QObject):
         """A message with one button. ``urgent``: it stays until it's dealt with.
         Without notify-send it's a plain message."""
         self.close_action()
-        if not self._use_notify_send:
+        if self.muted or not self._use_notify_send:
             self.notify(title, body)
             return
         log.info("message: %s: %s [%s]", title, body, label)
@@ -178,6 +181,8 @@ class NotificationManager(QObject):
         self.close()
         self._text, self._default_days, self._callback = text, default_snooze_days, callback
         log.info("update popup: %s", text)
+        if self.muted:
+            return
         if self._use_notify_send:
             self._start_notify_send()
         else:
