@@ -1080,6 +1080,60 @@ sn "$T/rm-old.sh" remove-fortnite-on-linux --yes; sn "$T/rm-old.sh" remove-fortn
 expect "remove again: no 'removed' claim when nothing was there" bash -c '! grep -q "fortnite-on-linux removed" <<<"$1"' _ "$OUT"
 
 # ---------------------------------------------------------------------------
+echo "# restore-preview: what else goes with the driver (a dnf dry run)"
+cat > "$T/preview.sh" <<'EOF'
+source "$SN_T/common.sh"
+is_root() { return 1; }
+rpm() {
+  if [[ $1 == -qa ]]; then
+    [[ ! -e $SN_T/pv/rpm_broken ]] || return 1
+    [[ -e $SN_T/pv/no_driver ]] || printf '%s\n' kmod-nvidia libnvidia-container1 libnvidia-ml nvidia-driver
+    return 0
+  fi
+  if [[ ${*: -1} == cuda-tools ]]; then printf 'CUDA "tools"\nCUDA "tools"\n'; else echo "About ${*: -1}"; fi
+}
+# Writes the plan as dnf5 does with --store.
+dnf() {
+  local a d="" names=() n sep=""
+  echo "dnf $*" >> "$SN_T/calls"
+  [[ ! -e $SN_T/pv/dnf_broken ]] || { echo "dnf says no"; return 1; }
+  for a in "$@"; do case $a in --store=*) d=${a#--store=} ;; esac; done
+  [[ -n $d ]] || return 1
+  names=(cuda-tools-1:13.0-2.fc45.x86_64 cuda-tools-1:13.0-2.fc45.i686 kmod-nvidia-1-1.x86_64 nvidia-driver-3:620.85.02-1.fc45.x86_64)
+  if [[ " $* " == *" libnvidia-ml "* ]]; then names+=(libnvidia-ml-3:620.85.02-1.fc45.x86_64 gpu-monitor-2-1.noarch); fi
+  if [[ " $* " == *" libnvidia-container1 "* ]]; then names+=(libnvidia-container1-1.18-1.x86_64 nvidia-container-toolkit-1.18-1.x86_64); fi
+  mkdir -p "$d"
+  { printf '{\n  "rpms":[\n'
+    for n in "${names[@]}"; do
+      printf '%s    {\n      "nevra":"%s",\n      "action":"Remove",\n      "reason":"Dependency",\n      "repo_id":"@System"\n    }' "$sep" "$n"; sep=$',\n'
+    done
+    printf '\n  ],\n  "version":"1.0"\n}'; } > "$d/transaction.json"
+}
+EOF
+pv_reset() { rm -rf "${T:?}/pv" "${T:?}/calls"; mkdir -p "$T/pv"; : > "$T/calls"; }
+pv_names() { jq -r "[.$1[].name] | join(\" \")" <<<"$OUT"; }
+pv_reset; sn "$T/preview.sh" restore-preview --to nouveau --json
+expect "preview nouveau: works without root" test "$RC" = 0 -a "$(jqv .ok)" = true -a "$(jqv .to)" = nouveau
+expect "preview nouveau: dependent packages and container tools, not the driver" test "$(pv_names removed)" = "cuda-tools gpu-monitor libnvidia-container1 nvidia-container-toolkit"
+expect "preview nouveau: summary from rpm, once" test "$(jqv '.removed[0].summary')" = 'CUDA "tools"'
+expect "preview nouveau: nothing uncertain" test "$(jqv '.may_be_removed | length')" = 0
+expect "preview: same packages as restore" grep -q 'remove -y --noautoremove --store=[^ ]* kmod-nvidia libnvidia-container1 libnvidia-ml nvidia-driver$' "$T/calls"
+expect "preview: every dnf call only stores the plan" bash -c '! grep -v -- " --store=" "$1"' _ "$T/calls"
+pv_reset; sn "$T/preview.sh" restore-preview --json
+expect "preview rpmfusion: what needs the modules goes" test "$RC" = 0 -a "$(jqv .to)" = rpmfusion -a "$(pv_names removed)" = "cuda-tools"
+expect "preview rpmfusion: what needs the rest may go" test "$(pv_names may_be_removed)" = "gpu-monitor"
+expect "preview rpmfusion: every dnf call only stores the plan" bash -c 'test "$(wc -l < "$1")" = 2 && ! grep -v -- " --store=" "$1"' _ "$T/calls"
+sn "$T/preview.sh" restore-preview --to nouveau
+expect "preview as text" grep -q 'nvidia-container-toolkit' <<<"$OUT"
+pv_reset; : > "$T/pv/no_driver"; sn "$T/preview.sh" restore-preview --to nouveau --json
+expect "preview without a driver: nothing to remove, dnf not asked" test "$RC" = 0 -a "$(jqv '.ok, (.removed | length)' | tr '\n' ' ')" = "true 0 " -a ! -s "$T/calls"
+for broken in dnf_broken rpm_broken; do
+  pv_reset; : > "$T/pv/$broken"; sn "$T/preview.sh" restore-preview --to nouveau --json
+  expect "preview, $broken: says it doesn't know" test "$RC" = 1 -a "$(jqv .ok)" = false -a "$(jqv '.error != null')" = true
+done
+sn "$T/preview.sh" restore-preview --to nowhere --json
+expect "preview --to something else: usage error" test "$RC" = 2
+
 echo "# restore --to nouveau, protection, remove-key, purge"
 cat > "$T/nouveau.sh" <<'EOF'
 source "$SN_T/common.sh"

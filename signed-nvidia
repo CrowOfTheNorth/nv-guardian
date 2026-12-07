@@ -14,7 +14,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.4.7"
+readonly PROG_VERSION="0.4.8"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -3221,6 +3221,81 @@ cmd_restore() {
 }
 
 # ---------------------------------------------------------------------------
+# restore-preview [--to rpmfusion|nouveau]: which other packages would restore
+# take along, because they need the NVIDIA driver? dnf works it out and only
+# writes the plan down (--store). No root, no network, changes nothing.
+# ---------------------------------------------------------------------------
+# The names of everything dnf would remove along with the packages NAME...
+removal_plan() {  # NAME...
+  local d n
+  (( $# )) || return 0
+  d=$(mktemp -d "$WORKDIR/plan.XXXXXXXX")
+  if ! dnf_noexcl remove -y --noautoremove --store="$d/t" "$@" </dev/null >"$d/log" 2>&1 \
+     || ! read_plan "$d/t" >"$d/plan" || [[ ! -s $d/plan ]]; then
+    cat "$d/log" >&2
+    return 1
+  fi
+  while IFS=$'\t' read -r _ _ n; do pkg_name_nvra "$n"; done < <(grep $'^Remove\t' "$d/plan") | sort -u
+}
+
+preview_json_list() {  # NAME...
+  local n first=1 summary
+  printf '['
+  for n in "$@"; do
+    (( first )) || printf ','
+    first=0
+    summary=$(rpm -q --qf '%{SUMMARY}\n' "$n" 2>/dev/null) || summary=""
+    printf '{"name":%s,"summary":%s}' "$(json_str "$n")" "$(json_opt "${summary%%$'\n'*}")"
+  done
+  printf ']'
+}
+
+cmd_restore_preview() {
+  local to=${RESTORE_TO:-rpmfusion} all own first plan err="" n sure=() maybe=()
+  case $to in rpmfusion|nouveau) ;; *) usage_die "--to must be rpmfusion or nouveau" ;; esac
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROG}.XXXXXXXX")
+  if all=$(nvidia_packages); then
+    # libnvidia-* also matches NVIDIA's container tools. They aren't part of the
+    # driver, so they're listed like any other program.
+    own=$(grep -v '^libnvidia-container' <<<"$all" || true)
+    # What restore removes itself: everything for nouveau, the modules for RPM Fusion.
+    first=$all
+    if [[ $to == rpmfusion ]]; then first=$(grep '^kmod-nvidia' <<<"$all" || true); fi
+    # shellcheck disable=SC2086  # package names, one word each
+    if plan=$(removal_plan $first); then
+      mapfile -t sure < <(grep -vxF -e "" -f <(printf '%s\n' "$own") <<<"$plan" || true)
+      if [[ $to == rpmfusion ]]; then
+        # Its driver replaces the rest of ours. What needs that rest only goes
+        # if RPM Fusion's packages can't stand in for it.
+        # shellcheck disable=SC2086
+        if plan=$(removal_plan $own); then
+          mapfile -t maybe < <(grep -vxF -e "" -f <(printf '%s\n' "$own" "${sure[@]}") <<<"$plan" || true)
+        else
+          err="dnf couldn't work out what would be removed"
+        fi
+      fi
+    else
+      err="dnf couldn't work out what would be removed"
+    fi
+  else
+    err="couldn't list the installed NVIDIA packages"
+  fi
+  if [[ -n $err ]]; then sure=() maybe=(); fi
+  if (( JSON )); then
+    printf '{"to":%s,"ok":%s,"removed":%s,"may_be_removed":%s,"error":%s}\n' "$(json_str "$to")" \
+      "$(json_bool "$([[ -z $err ]] && echo 1 || echo 0)")" "$(preview_json_list "${sure[@]}")" \
+      "$(preview_json_list "${maybe[@]}")" "$(json_opt "$err")" >&3
+  elif [[ -z $err ]]; then
+    if (( ${#sure[@]} + ${#maybe[@]} == 0 )); then log "restore --to $to would remove no other packages"; fi
+    if (( ${#sure[@]} )); then log "restore --to $to would also remove these packages, which need the driver:"; fi
+    for n in "${sure[@]}"; do info "$n"; done
+    if (( ${#maybe[@]} )); then log "It would remove these too, if they don't work with RPM Fusion's driver:"; fi
+    for n in "${maybe[@]}"; do info "$n"; done
+  fi
+  [[ -z $err ]] || die "$err"
+}
+
+# ---------------------------------------------------------------------------
 # remove-key: queue deletion of the Universal Blue key (optional, after restore)
 # ---------------------------------------------------------------------------
 cmd_remove_key() {
@@ -3767,6 +3842,8 @@ Commands:
   mok-cleanup      Queue removal of enrolled MOKs that EAC rejects (e.g. the akmods key)
   restore          Go back to RPM Fusion's akmods driver (--to nouveau: Fedora's built-in
                    driver, removing every NVIDIA package and the Flatpak NVIDIA runtimes)
+  restore-preview  List the other packages restore would remove because they need the
+                   NVIDIA driver (--to as for restore; no root, changes nothing)
   remove-key       After restore: queue removal of the Universal Blue key (blue screen)
   purge            After restore: remove everything $PROG added (timers, key copy,
                    state; --put-back-old-tools puts fortnite-on-linux's and
@@ -3787,11 +3864,11 @@ Options:
   -n, --dry-run          Show and resolve what would happen; change nothing
   -y, --yes              Don't ask for confirmation
       --json             Machine-readable output (status, check, check-update, can-install, kargs,
-                         mok-cleanup, flatpak-sync)
+                         mok-cleanup, flatpak-sync, restore-preview)
       --progress         Print "@@PROGRESS <step> <total> <message>" lines (update)
       --password-stdin   Read the one-time MOK password from stdin (setup, mok-cleanup,
                          restore, remove-key; all but setup also need --yes)
-      --to WHICH         restore to rpmfusion (default) or nouveau
+      --to WHICH         restore (or restore-preview) to rpmfusion (default) or nouveau
       --apply            Add missing kernel arguments to every boot entry (kargs)
       --no-timer         adopt without the daily update check (turns it off)
       --auto             Unattended mode for the optional auto-install timer (never switches drivers)
@@ -3849,7 +3926,7 @@ main() {
   set_colors
 
   case $cmd in
-    status|check|check-update|can-install|kargs|mok-cleanup|flatpak-sync) ;;
+    status|check|check-update|can-install|kargs|mok-cleanup|flatpak-sync|restore-preview) ;;
     *) (( ! JSON )) || usage_die "--json is not supported by '$cmd'" ;;
   esac
   case $cmd in
@@ -3861,7 +3938,7 @@ main() {
   if (( PROGRESS )) && [[ $cmd != update ]]; then usage_die "--progress is only for 'update'"; fi
   if [[ -n $FP_PREPARE || $FP_FINISH == 1 ]] && [[ $cmd != flatpak-sync ]]; then usage_die "--prepare/--finish are only for 'flatpak-sync'"; fi
   if [[ -n $FP_PREPARE && $FP_FINISH == 1 ]]; then usage_die "use --prepare or --finish, not both"; fi
-  if [[ -n $RESTORE_TO && $cmd != restore ]]; then usage_die "--to is only for 'restore'"; fi
+  if [[ -n $RESTORE_TO && $cmd != restore && $cmd != restore-preview ]]; then usage_die "--to is only for 'restore' and 'restore-preview'"; fi
   if (( PUT_BACK_OLD )) && [[ $cmd != purge ]]; then usage_die "--put-back-old-tools is only for 'purge'"; fi
   if [[ $cmd == mok-cleanup || $cmd == restore || $cmd == remove-key ]] && (( PASSWORD_STDIN && ! ASSUME_YES && ! JSON )); then
     usage_die "$cmd --password-stdin also needs --yes (stdin is used for the password)"
@@ -3881,6 +3958,7 @@ main() {
     kargs)        cmd_kargs ;;
     mok-cleanup)  cmd_mok_cleanup ;;
     restore)      cmd_restore ;;
+    restore-preview) cmd_restore_preview ;;
     remove-fortnite-on-linux) cmd_remove_old_tool ;;
     remove-nvidia-flatpak-sync) cmd_remove_old_flatpak_sync ;;
     flatpak-sync) cmd_flatpak_sync ;;
