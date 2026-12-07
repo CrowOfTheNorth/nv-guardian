@@ -15,6 +15,7 @@ touches the host's driver, keys or boot settings.
 | 2 | Section 6, steps 1 to 5: setup up to the blue screen | "fresh" + the RPM | snapshot "key" |
 | 3 | Section 9: updates that fail or are cut off, the startup service under SELinux | "key" | a good update (9f) |
 | 4 | Section 6, steps 6 to 8 and its checks | "key" | snapshot "driver" |
+| | Section 6a: a fresh setup with a strict umask, Flatpak apps and old settings | "fresh" + the RPM | |
 | 5 | Section 8: the switch to RPM Fusion's driver and back | "driver" | |
 | 6 | Section 7: the uninstall to nouveau | "driver" | |
 
@@ -209,6 +210,33 @@ still ask.
 
 Note anything confusing in the wording, missing icons, or windows that open
 in odd places.
+
+### 6a. A fresh setup, as on real hardware (release 15)
+
+The first setup on a real PC found bugs that the VM had hidden: that PC has a stricter
+`UMASK`, Flatpak apps but no NVIDIA runtime, and settings from an earlier install. Start from
+"fresh" + the RPM, and before opening NV Guardian:
+
+```bash
+sudo sed -i 's/^UMASK.*/UMASK 027/' /etc/login.defs       # then restart the VM; umask must say 0027
+flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install flathub com.github.Matoking.protontricks   # a small app that needs GL and GL32
+mkdir -p ~/.config/nv-guardian
+echo '{"setup_complete": true, "switched_here": true}' > ~/.config/nv-guardian/settings.json
+```
+
+Open NV Guardian, click **Setup** and go through section 6. Check on the way:
+
+| | Where | Must happen |
+|---|---|---|
+| 1 | Startup settings → **Apply** | "Restart to finish the startup settings", not the same page again. **Later**, then **Setup**: still the restart |
+| 2 | After **Install** | "Restart to start using the new driver", never "The NVIDIA driver didn't start" |
+| 3 | Each restart | The window opens by itself. Do the first one from the Plasma menu instead of **Restart now**. Before it, `ls ~/.config/autostart/nv-guardian.desktop` finds the file |
+| 4 | Step 11 under **Show details** | It installs GL and GL32, then says "in step with the NVIDIA driver (version)". `flatpak list --runtime \| grep nvidia` shows both, already before the restart |
+| 9 | After the last page | In **Settings**, "Start NV Guardian when I sign in" and "Check for driver updates every day" are ticked. The file above is there, and `systemctl is-enabled nv-guardian-check.timer` says `enabled` |
+
+With a Flatpak app, `flatpak_sync_pending` keeps the driver's version in this VM: the driver
+can't start without a card, so the last step, removing older runtimes, never comes.
 
 ## 7. The guided uninstall
 
