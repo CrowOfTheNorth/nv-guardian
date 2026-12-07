@@ -65,7 +65,8 @@ class Progress:
     total: int
     message: str
     undo: bool = False  # the step before this one failed; this puts things back
-    skipped: bool = False  # this step isn't needed here
+    skipped: bool = False  # this step isn't needed here, or wasn't possible
+    why: str = ""          # ... and why (after a tab)
 
 
 def parse_progress(line: str) -> Progress | None:
@@ -75,8 +76,9 @@ def parse_progress(line: str) -> Progress | None:
     step, total = int(m.group(2)), int(m.group(3))
     if total <= 0 or not 1 <= step <= total:
         return None
-    return Progress(step, total, m.group(4).strip(), undo=m.group(1) == "-UNDO",
-                    skipped=m.group(1) == "-SKIP")
+    skipped = m.group(1) == "-SKIP"
+    message, _, why = m.group(4).partition("\t") if skipped else (m.group(4), "", "")
+    return Progress(step, total, message.strip(), undo=m.group(1) == "-UNDO", skipped=skipped, why=why.strip())
 
 
 @dataclass(frozen=True)

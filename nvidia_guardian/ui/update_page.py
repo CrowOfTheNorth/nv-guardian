@@ -56,6 +56,7 @@ from nvidia_guardian.constants import (
     EXIT_UPDATES_FIRST,
     HELD_WARNING_DAYS,
     NO_COPY_ANYWAY,
+    NO_COPY_REPAIR_ANYWAY,
     NO_COPY_NOT_NOW,
     NO_COPY_QUESTION,
     NO_COPY_REPAIR_QUESTION,
@@ -101,8 +102,8 @@ END_FAILED = "failed"
 NO_UPDATE_TITLE = "No driver update available"
 REPAIR_TITLE = "The last driver update needs a repair"
 REPAIR_RUNNING_TITLE = "Repairing the interrupted update"
-REPAIR_DONE_TITLE = {END_REBOOT: "Update installed. Restart to finish.",
-                     END_DONE: "The repair is finished"}
+INSTALLED_TITLE = "Update installed. Restart to finish."
+REPAIR_DONE_TITLE = "The repair is finished"
 REPAIR_NOTE = "This also finishes the update that was interrupted."
 WHAT_HAPPENS_TITLE, WHAT_INSTALLED_TITLE = "What happens", "What was installed"
 UNVERIFIED_TITLE = "New drivers can't be verified"
@@ -323,7 +324,9 @@ class UpdatePage(QObject):
         self.end_state = None
         if self.repair:
             self.header_label.setText(REPAIR_RUNNING_TITLE)
-        self._progress_box.reset(expected=1 if self.repair else 0)
+        # The undo adds a row, unless the run that asked the question already did it.
+        undone = any(s.startswith("Undoing an earlier") for s in self._progress_box.statuses())
+        self._progress_box.reset(expected=1 if self.repair and not undone else 0)
         self._check_details = ""
         self.output_view.clear()
         self._progress_box.setVisible(True)
@@ -360,8 +363,13 @@ class UpdatePage(QObject):
             self.set_details_visible(code not in NOTHING_CHANGED_TEXT)
         if self.end_state == END_DONE:  # nothing new was installed
             self.versions_label.setVisible(False)
-        if self.repair and self.end_state != END_WAITING:
-            self.header_label.setText(REPAIR_DONE_TITLE.get(self.end_state, REPAIR_TITLE))
+        if self.end_state == END_REBOOT:
+            if not self.repair:  # the title was the versions; they move below it
+                self.versions_label.setText(self.header_label.text())
+                self.versions_label.setVisible(bool(self.versions_label.text()))
+            self.header_label.setText(INSTALLED_TITLE)
+        elif self.repair and self.end_state != END_WAITING:
+            self.header_label.setText(REPAIR_DONE_TITLE if self.end_state == END_DONE else REPAIR_TITLE)
         question = NO_COPY_REPAIR_QUESTION if self.repair else NO_COPY_QUESTION
         self.result_label.setText(question if self.end_state == END_WAITING
                                   else update_failed_text(code, list(left)) or END_TEXT[self.end_state])
@@ -372,6 +380,7 @@ class UpdatePage(QObject):
         elif self.end_state == END_DONE:
             self._set_buttons()
         elif self.end_state == END_WAITING:
+            self.anyway_button.setText(NO_COPY_REPAIR_ANYWAY if self.repair else NO_COPY_ANYWAY)
             self._set_buttons(no_copy=True)
             self.not_now_button.setFocus()
         else:

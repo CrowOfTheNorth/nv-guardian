@@ -104,6 +104,7 @@ NO_COPY_SHORT = (f"{APP_NAME} can't get a copy of your current driver to go back
                  "hasn't been installed yet.")
 NO_COPY_NOT_NOW = "Not now"
 NO_COPY_ANYWAY = "Update without a way back"
+NO_COPY_REPAIR_ANYWAY = "Repair without a way back"
 
 
 def update_failed_text(code: int, left: list[str]) -> str | None:

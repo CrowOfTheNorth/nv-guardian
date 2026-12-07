@@ -3,7 +3,7 @@
 warning: updating WITHOUT A WAY BACK, as confirmed: there's no saved copy, and Universal Blue doesn't offer that version any more. If the update fails, driver 620.85.02 can't be put back.
 @@PROGRESS 3 11 Checking the download
     kernel 7.4.2-200.fc45.x86_64, NVIDIA 625.12.04, module signer: ublue kernel
-@@PROGRESS 4 11 Saving a copy of your current driver
+@@PROGRESS-SKIP 4 11 Saving a copy of your current driver	no copy available
 @@PROGRESS 5 11 Getting the matching Fedora kernel
 ==> Getting kernel 7.4.2-200.fc45.x86_64
 ==> Checking that everything can be installed

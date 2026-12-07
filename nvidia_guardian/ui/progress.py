@@ -48,6 +48,7 @@ class ProgressPanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._steps: dict[str, str] = {}
+        self._why: dict[str, str] = {}  # why a step was skipped
         self._expected = 0
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
@@ -71,7 +72,7 @@ class ProgressPanel(QWidget):
 
     def reset(self, text: str = "Starting…", expected: int = 0) -> None:
         """``expected``: unnumbered steps that will follow the first one (a repair)."""
-        self._steps = {}
+        self._steps, self._why = {}, {}
         self._expected = expected
         self.bar.setFormat("%p%")
         self._refresh()
@@ -79,6 +80,12 @@ class ProgressPanel(QWidget):
         self.step_label.setText(text)
 
     def on_progress(self, p: Progress) -> None:
+        if p.skipped:
+            self._why[p.message] = p.why
+            if p.message in self._steps:  # it began, or looked done, but it didn't work out
+                self._steps[p.message] = STEP_SKIPPED
+                self._refresh()
+                return
         for name, status in self._steps.items():
             if status == STEP_IN_PROGRESS:
                 self._steps[name] = STEP_FAILED if p.undo else STEP_COMPLETED
@@ -116,7 +123,7 @@ class ProgressPanel(QWidget):
         self._refresh()
         if success:
             self.bar.setValue(100)
-            self.step_label.setText("All steps finished.")
+            self.step_label.setText("Finished." if STEP_SKIPPED in self._steps.values() else "All steps finished.")
         else:
             self.step_label.setText("Stopped.")
 
@@ -126,6 +133,9 @@ class ProgressPanel(QWidget):
             if item.widget() is not None:
                 item.widget().setParent(None)
         for name, status in self._steps.items():
-            row = QLabel(f'<span style="color:{dot_colour(status)}">●</span>&nbsp; {name}'
-                         + STEP_NOTE.get(status, ""))
+            note = STEP_NOTE.get(status, "")
+            if status == STEP_SKIPPED and self._why.get(name):
+                note = f" (skipped, {self._why[name]})"
+            mark = "○" if status == STEP_SKIPPED else "●"
+            row = QLabel(f'<span style="color:{dot_colour(status)}">{mark}</span>&nbsp; {name}{note}')
             self._steps_box.addWidget(row)

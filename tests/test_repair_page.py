@@ -13,17 +13,20 @@ from conftest import FIXTURES, wait_until
 from nvidia_guardian.backend import parse_progress
 from nvidia_guardian.constants import (
     EXIT_NO_COPY,
+    NO_COPY_ANYWAY,
     NO_COPY_QUESTION,
+    NO_COPY_REPAIR_ANYWAY,
     NO_COPY_REPAIR_QUESTION,
     NO_COPY_REPAIR_STOPPED,
     NO_COPY_SHORT,
 )
 from nvidia_guardian.ui.notifications import NotificationManager, action_args
-from nvidia_guardian.ui.progress import STEP_PAUSED, WAITING_TEXT, ProgressPanel
+from nvidia_guardian.ui.progress import STEP_COMPLETED, STEP_IN_PROGRESS, STEP_PAUSED, STEP_SKIPPED, WAITING_TEXT, ProgressPanel
 from nvidia_guardian.ui.update_page import (
     END_FAILED,
     END_REBOOT,
     END_WAITING,
+    INSTALLED_TITLE,
     REPAIR_NOTE,
     REPAIR_RUNNING_TITLE,
     REPAIR_TITLE,
@@ -174,6 +177,7 @@ def test_waiting_in_a_repair(qapp, app_env):  # noqa: F811
     assert wait_until(qapp, lambda: not ctl.busy())
     assert page.end_state == END_WAITING and page.header_label.text() == REPAIR_RUNNING_TITLE
     assert page.result_label.text() == NO_COPY_REPAIR_QUESTION
+    assert page.anyway_button.text() == NO_COPY_REPAIR_ANYWAY == "Repair without a way back"
     page.not_now_button.click()
     assert page.result_label.text() == NO_COPY_REPAIR_STOPPED
     assert page.header_label.text() == REPAIR_TITLE and page._progress_box.isHidden()
@@ -192,6 +196,45 @@ def test_waiting_out_of_sight_notifies(qapp, app_env):  # noqa: F811
     assert page.is_visible() and shown(page.not_now_button)
 
 
+COPY_STEP = "Saving a copy of your current driver"
+
+
+def rows(page):
+    box = page._progress_box._steps_box
+    return [box.itemAt(i).widget().text() for i in range(box.count())]
+
+
+@pytest.mark.parametrize("name", ["update-no-copy", "update-interrupted"])
+def test_without_a_way_back_never_claims_a_copy(qapp, app_env, name):  # noqa: F811
+    ctl, _, _, page, _, d = app_env(name)
+    if name == "update-interrupted":  # the same question in a repair
+        (d / "update.out").write_text((d / "update.out").read_text().split("@@PROGRESS 3 ")[0])
+        (d / "update.exit").write_text(f"{EXIT_NO_COPY}\n")
+        shutil.copyfile(FIXTURES / "update-no-copy" / "update-without-copy.out", d / "update-without-copy.out")
+        (d / "update-without-copy.exit").write_text("20\n")
+    ctl.open_update_window()
+    run_update(qapp, ctl)
+    assert page.anyway_button.text() == (NO_COPY_ANYWAY if name == "update-no-copy" else NO_COPY_REPAIR_ANYWAY)
+    page.anyway_button.click()
+    assert wait_until(qapp, lambda: not ctl.busy())
+    assert page.end_state == END_REBOOT and page.header_label.text() == INSTALLED_TITLE
+    assert page.step_statuses()[COPY_STEP] == STEP_SKIPPED
+    row = next(r for r in rows(page) if COPY_STEP in r)
+    assert "○" in row and "●" not in row and row.endswith(f"{COPY_STEP} (skipped, no copy available)")
+    assert page._progress_box.step_label.text() == "Finished."
+
+
+def test_a_copy_that_turns_out_useless_loses_its_dot(qapp):
+    """It was saved, but a later test says it can't be put back."""
+    panel = ProgressPanel()
+    for line in (f"@@PROGRESS 4 11 {COPY_STEP}", "@@PROGRESS 5 11 Getting the matching Fedora kernel",
+                 f"@@PROGRESS-SKIP 4 11 {COPY_STEP}\tno copy available"):
+        panel.on_progress(parse_progress(line))
+    assert list(panel.statuses().values()) == [STEP_SKIPPED, STEP_IN_PROGRESS]
+    panel.finish(True)
+    assert list(panel.statuses().values()) == [STEP_SKIPPED, STEP_COMPLETED]
+
+
 # ---- done -----------------------------------------------------------------------
 
 @pytest.mark.parametrize("name", ["update-available", "held-20-days"])
@@ -205,6 +248,8 @@ def test_done_says_what_was_installed(qapp, app_env, name):  # noqa: F811
                                       "together with a Linux system update.")
     assert "After the restart:  NVIDIA 625.12.04" in page.builds_label.text()
     assert page.held_label.isHidden() and shown(page._update_box)
+    assert page.header_label.text() == INSTALLED_TITLE == "Update installed. Restart to finish."
+    assert shown(page.versions_label) and page.versions_label.text() == "620.85.02 → 625.12.04"
 
 
 def test_summary_is_the_status_not_the_offer(qapp, app_env):  # noqa: F811
