@@ -302,7 +302,7 @@ The message is shown to end users as is, so it uses plain words (no package or t
 to remove). With `--progress`, `update` sends no desktop notification; that's up to the
 front end. If a first install fails part way, `@@PROGRESS-UNDO <step> <total> <message>` means that
 the running step failed and is being undone. With exit code 44, each `@@LEFT <text>`
-line names one thing that couldn't be put back.
+line names one thing that couldn't be put back or, for `restore`, says how the PC is now.
 
 `setup --password-stdin`, `mok-cleanup --password-stdin --yes`, `restore --password-stdin --yes` and `remove-key --password-stdin --yes` read the one-time
 MOK password (8–256 characters) from stdin, hash it with `mokutil --generate-hash` (also
