@@ -146,8 +146,9 @@ class NotificationManager(QObject):
             self.fallback(title, body, timeout_ms)
 
     def notify_action(self, title: str, body: str, label: str, callback: Callable[[], None],
-                      urgent: bool = False) -> None:
-        """A message with one button. ``urgent``: it stays until it's dealt with.
+                      urgent: bool = False, on_click: Callable[[], None] | None = None) -> None:
+        """A message with one button. ``on_click``: for a click on the message itself, if
+        that should do something else. ``urgent``: it stays until it's dealt with.
         Without notify-send it's a plain message."""
         self.close_action()
         if self.muted or not self._use_notify_send:
@@ -157,16 +158,17 @@ class NotificationManager(QObject):
         proc = QProcess(self)
         proc.setProgram("notify-send")
         proc.setArguments(action_args(title, body, self._icon_name, label, urgent))
-        proc.finished.connect(lambda code, _st: self._on_action_done(proc, code, title, body, callback))
+        done = {ACTION_OPEN: callback, ACTION_DETAILS: on_click or callback}
+        proc.finished.connect(lambda code, _st: self._on_action_done(proc, code, title, body, done))
         # "finished" never comes if it can't start.
         proc.errorOccurred.connect(
-            lambda err: self._on_action_done(proc, -1, title, body, callback)
+            lambda err: self._on_action_done(proc, -1, title, body, done)
             if err == QProcess.ProcessError.FailedToStart else None)
         self._action_proc = proc
         proc.start()
 
     def _on_action_done(self, proc: QProcess, code: int, title: str, body: str,
-                        callback: Callable[[], None]) -> None:
+                        callbacks: dict[str, Callable[[], None]]) -> None:
         if proc is not self._action_proc:
             return
         self._action_proc = None
@@ -176,8 +178,8 @@ class NotificationManager(QObject):
             log.warning("notify-send exited %s", code)
             if self.fallback is not None:
                 self.fallback(title, body, 8000)
-        elif parse_notify_send_output(out) in (ACTION_OPEN, ACTION_DETAILS):
-            callback()
+        else:
+            callbacks.get(parse_notify_send_output(out), lambda: None)()
 
     def close_action(self) -> None:
         proc, self._action_proc = self._action_proc, None

@@ -90,11 +90,11 @@ def test_repair_from_start_to_finish(qapp, app_env):  # noqa: F811
 
 
 def test_repair_page_waits_for_the_button(app_env):  # noqa: F811
-    """From the notification, the tray or the sidebar: nothing starts by itself."""
+    """From the tray, the sidebar or a click on the notification: nothing starts by itself."""
     ctl, _, notes, page, _, _ = app_env("update-interrupted")
     title, _, label, callback, urgent = notes.actions[0]
-    assert (title, label, urgent) == ("Your NVIDIA driver needs a repair", "Repair now", True)
-    callback()
+    assert (title, label, urgent) == ("NVIDIA driver needs repair", "Repair now", True)
+    notes.on_click()
     assert page.is_visible() and not ctl.busy()
     assert page.header_label.text() == REPAIR_TITLE and page.update_button.text() == REPAIR_LABEL
     assert page.skip_button.isHidden()

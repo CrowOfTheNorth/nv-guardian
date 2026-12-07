@@ -76,6 +76,7 @@ from nv_guardian.snapshot import (
     is_test_computer,
     needs_repair,
     popup_text,
+    recovery_note,
     recovery_text,
     update_headline,
 )
@@ -204,6 +205,8 @@ class AppController(QObject):
         self._un_password: bytes | None = None
         self._un_removed: list[str] = []
         self._un_index = -1
+        # Waiting for the blue screen, also if a later try didn't queue it itself.
+        self._un_enroll = self._un_delete = False
         self.uninstalled = False
         self._flatpak_takeover = False
         self._tray_hint = False  # setup just finished; not said yet
@@ -252,6 +255,7 @@ class AppController(QObject):
         self.home.update_requested.connect(self.open_update_window)
         self.home.recovery_seen.connect(self._recovery_seen)
         self.home.repair_requested.connect(self._repair)
+        self.home.setup_requested.connect(self.open_setup)
         self.home.detected.connect(self._on_detected)
         self.compat.setup_requested.connect(self.open_setup)
         self.compat.recheck_requested.connect(self.refresh)
@@ -270,6 +274,7 @@ class AppController(QObject):
             lambda driver: self.preview_removal(driver, self.uninstall_page))
         self.uninstall_page.start_requested.connect(self.start_uninstall)
         self.uninstall_page.retry_requested.connect(self.retry_uninstall)
+        self.uninstall_page.change_requested.connect(self.open_uninstall)
         self.uninstall_page.restart_requested.connect(self.restart_after_uninstall)
         self.uninstall_page.quit_requested.connect(self.quit_requested.emit)
         self.uninstall_page.home_requested.connect(self.leave_uninstall)
@@ -375,10 +380,10 @@ class AppController(QObject):
         self.compat.show_check(snap.check, is_test_computer(snap.status))
         self._refresh_update_page()
         self._show_recovery()
-        # "Uninstall NV Guardian" can open before the first status is in.
-        if snap.status is not None and self.uninstall_page.current_part() == "choose":
+        if self.uninstall_page.current_part() == "choose":
             self.uninstall_page.set_facts(un.Facts.from_status(snap.status))
-            self.uninstall_page.set_backups(snap.status.old_tool_backups)
+            if snap.status is not None:
+                self.uninstall_page.set_backups(snap.status.old_tool_backups)
         manual = self._manual_check == "done"
         if manual:
             self._manual_check = ""
@@ -409,7 +414,7 @@ class AppController(QObject):
         st = self.snapshot.status if self.snapshot else None
         if needs_repair(st):  # comes first, and ends with the same update
             if manual:
-                self._notify_recovery(recovery_text(st), restored=False)
+                self._notify_recovery(st, restored=False)
             return False
         key = self._update_key()
         if key is None:
@@ -589,11 +594,20 @@ class AppController(QObject):
 
     def check_setup_on_startup(self) -> None:
         """First run (setup not confirmed yet): open the Setup page if anything
-        still needs doing. Once setup is confirmed, starts are tray-only."""
-        if self.settings.setup_complete:
+        still needs doing. Once setup is confirmed, starts are tray-only, except
+        after a restart that Setup asked for."""
+        s = self.settings
+        resume, done = s.resume_setup, s.setup_complete
+        if resume:
+            s.resume_setup = False
+            if done and s.autostart_for_setup:
+                self.set_autostart(False)  # as the user had it
+            s.autostart_for_setup = False
+            self._save()
+        if done and not resume:
             log.info("setup already confirmed: starting in the tray only")
             return
-        self.setup_assistant().check_on_startup()
+        self.setup_assistant().check_on_startup(show_done=resume)
 
     def _on_setup_completed(self) -> None:
         self._tray_hint = True
@@ -636,6 +650,7 @@ class AppController(QObject):
         """A setting changed on the page: apply and save it now."""
         system_colors = self.settings.use_system_colors
         autostart = self.settings_page.apply_to(self.settings)
+        self.settings.autostart_for_setup = False  # it's the user's own choice now
         if self.settings.use_system_colors != system_colors:
             theme.apply(QApplication.instance(), self.settings.use_system_colors)
         error = ""
@@ -755,15 +770,18 @@ class AppController(QObject):
     # ---- uninstall --------------------------------------------------------------------
 
     def open_uninstall(self) -> None:
-        """Fresh choices, unless an uninstall is under way or has stopped part-way."""
-        page = self.uninstall_page
-        started = any(s.state != un.PENDING for s in self._un_steps)
-        if not started and not self.uninstalled:
-            st = self.snapshot.status if self.snapshot else None
-            page.reset(packages=self.backend.installed_packages(),
-                       old_tool_backups=st.old_tool_backups if st else [],
-                       facts=un.Facts.from_status(st))
+        """Always the choices, unless an uninstall is running or finished. Steps that
+        an earlier try did are safe to repeat."""
+        running = any(s.state == un.RUNNING for s in self._un_steps)
+        finished = bool(self._un_steps) and all(s.state == un.DONE for s in self._un_steps)
         self.main.show_page(PAGE_UNINSTALL)
+        if running or finished:
+            return
+        self._un_steps, self._un_password, self._un_index = [], None, -1
+        st = self.snapshot.status if self.snapshot else None
+        self.uninstall_page.reset(packages=self.backend.installed_packages(),
+                                  old_tool_backups=st.old_tool_backups if st else [])
+        self.refresh()  # the choices wait for it
 
     def preview_removal(self, driver: str, page) -> None:
         """What else would go with the driver? A dry run: no password, no changes.
@@ -791,8 +809,7 @@ class AppController(QObject):
             page.set_preview(un.Preview(driver))
 
     def leave_uninstall(self) -> None:
-        if not any(s.state != un.PENDING for s in self._un_steps):
-            self._un_steps, self._un_password = [], None
+        self._un_steps, self._un_password, self._un_index = [], None, -1
         self.open_home()
 
     def start_uninstall(self, choices: un.Choices, password: bytes | None) -> bool:
@@ -800,7 +817,6 @@ class AppController(QObject):
             return False
         self._un_steps = un.plan_steps(choices, self.backend.installed_packages())
         self._un_password = password
-        self._un_removed = []
         log.info("uninstall: %s", ", ".join(s.key for s in self._un_steps))
         return self._uninstall_next()
 
@@ -845,6 +861,8 @@ class AppController(QObject):
         if code in SUCCESS_EXITS:
             step.state = un.DONE
             self._un_removed += un.changed_lines(step.output)
+            self._un_enroll |= any(un.AKMODS_KEY_QUEUED in line for line in step.output)
+            self._un_delete |= step.key == un.STEP_KEY and code == 20
             if not any(s.password and s.state != un.DONE for s in self._un_steps):
                 self._un_password = None  # no step needs it any more
             self._uninstall_next()
@@ -898,12 +916,9 @@ class AppController(QObject):
 
     def _uninstall_done(self) -> None:
         steps = self._un_steps
-        out = [line for s in steps for line in s.output]
-        enroll = any(un.AKMODS_KEY_QUEUED in line for line in out)
-        delete = any(s.key == un.STEP_KEY and s.code == 20 for s in steps)
         log.info("uninstall finished")
-        self.uninstall_page.show_done(steps, self._un_removed, enroll_queued=enroll,
-                                      delete_queued=delete)
+        self.uninstall_page.show_done(steps, self._un_removed, enroll_queued=self._un_enroll,
+                                      delete_queued=self._un_delete)
         self._un_password = None
         # nv-guardian-cli and its files are gone: stop asking it for status.
         self._timer.stop()
@@ -976,6 +991,7 @@ class AppController(QObject):
         self.notifications.close()
         self.notifications.close_action()
         self.update_window.begin_update()
+        self.runner.extra_steps = self.update_window.extra_steps
         self._last_update = "update-without-copy" if without_copy else "update"
         return self._run(self._last_update)
 
@@ -1003,16 +1019,21 @@ class AppController(QObject):
         if st.recovery_at != self._recovery_told:
             self._recovery_told = st.recovery_at
             if not (needs_repair(st) and self._repair_told):  # the update's own result said it
-                self._notify_recovery(text, restored)
+                self._notify_recovery(st, restored)
 
-    def _notify_recovery(self, text: str, restored: bool) -> None:
-        """Its button opens the Driver update page; the repair starts from there."""
-        title, key = "NVIDIA driver update was interrupted", self._update_key()
-        st = self.snapshot.status if self.snapshot else None
-        if st is not None and st.recovery not in ("restored", "unfinished"):
-            title = "Your NVIDIA driver needs a repair"
+    def _repair_from_notification(self) -> None:
+        if needs_repair(self.snapshot.status if self.snapshot else None):  # it may be an old one
+            self._repair()
+        else:
+            self.open_update_window()
+
+    def _notify_recovery(self, st, restored: bool) -> None:
+        """"Repair now" starts the repair, which asks for the password first. A click on
+        the notification itself only opens the Driver update page."""
+        (title, text), key = recovery_note(st), self._update_key()
         if not restored:
-            self.notifications.notify_action(title, text, "Repair now", self.open_update_window, urgent=True)
+            self.notifications.notify_action(title, text, "Repair now", self._repair_from_notification,
+                                             urgent=True, on_click=self.open_update_window)
         elif key is not None:
             self._prompted.add(key)  # this one offers the update already
             self.notifications.notify_action(title, text, "View update", self.open_update_window)

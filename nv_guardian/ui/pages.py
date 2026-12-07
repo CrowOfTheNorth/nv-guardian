@@ -42,7 +42,7 @@ from nv_guardian.ui.main_window import bold_font, card, page_title
 from nv_guardian.ui.notifications import snooze_label
 from nv_guardian.ui.preview_card import PreviewCard
 from nv_guardian.ui.resources import status_colour
-from nv_guardian.uninstall import DRIVER_RPMFUSION, NO_RPMFUSION_TEXT, Preview
+from nv_guardian.uninstall import DRIVER_RPMFUSION, NO_RPMFUSION_TEXT, RPMFUSION_OFF_TEXT, Preview
 
 _MARK = {"pass": "✔", "warn": "⚠", "fail": "✘"}
 
@@ -355,6 +355,10 @@ class SettingsPage(QWidget):
         rl.addWidget(_note(RESTORE_TEXT))
         self.restore_open_button = QPushButton(RESTORE_BUTTON + "…")
         self.restore_open_button.clicked.connect(lambda: self.show_restore_panel(True))
+        self.rpmfusion_off = _note(RPMFUSION_OFF_TEXT)
+        self.rpmfusion_off.setOpenExternalLinks(True)
+        self.rpmfusion_off.setVisible(False)
+        rl.addWidget(self.rpmfusion_off)
         rl.addWidget(self.restore_open_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.restore_panel = self._build_restore_panel()
         rl.addWidget(self.restore_panel)
@@ -419,6 +423,7 @@ class SettingsPage(QWidget):
         buttons.addStretch()
         pl.addLayout(buttons)
         self.restore_status = _note()
+        self.restore_status.setOpenExternalLinks(True)
         self.restore_status.setFont(bold_font(self.restore_status))
         self.restore_status.setVisible(False)
         pl.addWidget(self.restore_status)
@@ -463,8 +468,10 @@ class SettingsPage(QWidget):
         self.old_flatpak_button.setEnabled(not busy and offer_old_flatpak)
         self.uninstall_button.setEnabled(not busy)
         self.restore_card.setVisible(can_restore or not self.restore_panel.isHidden())
-        self.restore_open_button.setEnabled(not busy)
         self._busy = busy
+        self._rpmfusion_off = status is not None and status.rpmfusion_enabled is False
+        self.restore_open_button.setEnabled(not busy and not self._rpmfusion_off)
+        self.rpmfusion_off.setVisible(self._rpmfusion_off)
         self._update_restore_button()
 
     def show_error(self, text: str) -> None:
@@ -548,6 +555,7 @@ class SettingsPage(QWidget):
     def _update_restore_button(self, *_args) -> None:
         busy = getattr(self, "_busy", False)
         self.restore_button.setEnabled(self.restore_confirm.isChecked() and not busy
+                                       and not getattr(self, "_rpmfusion_off", False)
                                        and self.restore_preview.ready())
         for w in (self.restore_confirm, self.restore_cancel, *self.restore_fields):
             w.setEnabled(not busy)

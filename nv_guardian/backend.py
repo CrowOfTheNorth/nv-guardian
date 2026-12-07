@@ -81,6 +81,26 @@ def parse_progress(line: str) -> Progress | None:
     return Progress(step, total, message.strip(), undo=m.group(1) == "-UNDO", skipped=skipped, why=why.strip())
 
 
+class StepCounter:
+    """The numbers people see. The backend gives waiting for another run, or undoing
+    an old one, no number of its own, so the count is that of the steps listed so far.
+    ``expected``: unnumbered steps that will follow the first one (a repair)."""
+
+    def __init__(self, expected: int = 0) -> None:
+        self.expected = expected
+        self._seen: list[str] = []
+        self._last: tuple[int, int] | None = None
+
+    def number(self, p: Progress) -> tuple[int, int]:
+        if p.undo:  # belongs to the step that failed
+            return self._last or (p.step, p.total)
+        if p.message not in self._seen:
+            self._seen.append(p.message)
+        extra = max(0, self._seen.index(p.message) + 1 - p.step)
+        self._last = (p.step + extra, p.total + max(extra, self.expected if p.step == 1 else 0))
+        return self._last
+
+
 @dataclass(frozen=True)
 class Command:
     program: str

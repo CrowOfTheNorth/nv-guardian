@@ -83,8 +83,7 @@ BASIC_DRIVER_TEXT = (
     f"The update didn't work, and {APP_NAME} couldn't put your previous NVIDIA driver back.\n\n"
     "When you restart, your computer will use Fedora's basic graphics driver instead. It's slower, "
     "and games may not run.\n\n"
-    "The next driver update fixes this. Connect to the internet, then click “Try again”, now or "
-    "after a restart.")
+    "To repair it, connect to the internet and click “Try again”, now or after a restart.")
 
 
 NO_SPACE_TEXT = ("There isn't enough free disk space, so nothing was changed:\n{left}\n"

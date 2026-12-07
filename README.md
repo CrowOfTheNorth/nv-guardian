@@ -239,7 +239,7 @@ driver update. Scenarios in `tests/fixtures/`:
 | `update-no-flatpak-runtime` | Update available, but Flathub has no matching runtime yet: warning on the Driver update page |
 | `old-flatpak-sync` | Set up before 0.4.0 with nvidia-flatpak-sync still active: Settings → **Take over**, then **Remove** |
 | `uninstall` | Everything to uninstall: both old tools' backups, the package. Settings → Uninstall NV Guardian… |
-| `uninstall-no-rpmfusion` | RPM Fusion's non-free source is off: the uninstall stops at the first step and says why |
+| `uninstall-no-rpmfusion` | RPM Fusion's non-free source is off: its driver is greyed out, with a note, in the uninstall and in Settings |
 
 **Uninstall** works in every scenario (it's safe: only the fake helper runs).
 In fake mode it removes only files in the working copy (`settings.json`,

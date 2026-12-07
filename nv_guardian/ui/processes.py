@@ -13,10 +13,11 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
-from nv_guardian.backend import Command, parse_progress
+from nv_guardian.backend import Command, StepCounter, parse_progress
 from nv_guardian.constants import BASIC_DRIVER_MARK, LEFT_MARK
 from nv_guardian.models import (
     CheckResult,
@@ -35,6 +36,8 @@ log = logging.getLogger(__name__)
 # Exit code reported when the process could not be started or crashed.
 EXIT_NOT_STARTED = -1
 READ_TIMEOUT_MS = 60_000
+# Colors and the like, which some tools print even when nobody sees a terminal.
+_TERMINAL_CODES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\^_])")
 
 
 def _make_process(parent: QObject, cmd: Command) -> QProcess:
@@ -59,6 +62,8 @@ class ActionRunner(QObject):
         super().__init__(parent)
         self._proc: QProcess | None = None
         self._action = ""
+        self.extra_steps = 0  # for the next run: see StepCounter
+        self._counter = StepCounter()
         self.left: list[str] = []  # what a failed install couldn't put back
         self._buffers = {"out": b"", "err": b""}
         self._stdin: bytes | None = None
@@ -72,6 +77,7 @@ class ActionRunner(QObject):
         if self._proc is not None:
             return False
         self._action = action
+        self._counter, self.extra_steps = StepCounter(self.extra_steps), 0
         self.left = []
         if cmd is None:
             self.output.emit("The backend or helper was not found, so this can't run.")
@@ -111,11 +117,12 @@ class ActionRunner(QObject):
             self._line(raw)
 
     def _line(self, raw: bytes) -> None:
-        line = raw.decode("utf-8", "replace").rstrip("\r")
+        line = _TERMINAL_CODES.sub("", raw.decode("utf-8", "replace")).rstrip("\r")
         prog = parse_progress(line)
         if prog is not None:
             self.progress.emit(prog)
-            self.output.emit(f"[{prog.step}/{prog.total}] {prog.message}"
+            step, total = self._counter.number(prog)
+            self.output.emit(f"[{step}/{total}] {prog.message}"
                              + (" (skipped)" if prog.skipped else ""))
         elif line == BASIC_DRIVER_MARK:
             self.left.append(line)

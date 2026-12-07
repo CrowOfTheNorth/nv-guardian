@@ -40,8 +40,9 @@ class FakeNotifications:
         self.actions = []  # (title, body, button, callback, urgent)
         self.actions_closed = 0
 
-    def notify_action(self, title, body, label, callback, urgent=False):
+    def notify_action(self, title, body, label, callback, urgent=False, on_click=None):
         self.actions.append((title, body, label, callback, urgent))
+        self.on_click = on_click
 
     def close_action(self):
         self.actions_closed += 1

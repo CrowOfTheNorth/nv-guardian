@@ -45,6 +45,7 @@ from nv_guardian.uninstall import (
     DRIVER_RPMFUSION,
     FAILED,
     NO_RPMFUSION_TEXT,
+    RPMFUSION_OFF_TEXT,
     NOT_RUN,
     PENDING,
     RUNNING,
@@ -88,6 +89,7 @@ FAILED_TEXT = ("This step didn't finish, so the remaining steps didn't run. The 
                "below show what happened. You can try again.")
 CANCELLED_TEXT = ("The password prompt was cancelled, so this step and the ones after it "
                   "didn't run. You can try again.")
+LOOKING_TEXT = "Checking your computer…"
 DONE_TITLE = "NV Guardian is uninstalled"
 DONE_TEXT = "Restart your computer to finish."
 BLUE_ENROLL = ("When your computer restarts, a blue screen appears before Fedora so it can "
@@ -115,6 +117,7 @@ class UninstallPage(QWidget):
     preview_requested = Signal(str)            # the driver to go back to
     start_requested = Signal(object, object)   # Choices, password line (bytes) or None
     retry_requested = Signal()
+    change_requested = Signal()                # back to the choices after a failure
     restart_requested = Signal()
     quit_requested = Signal()
     home_requested = Signal()
@@ -128,7 +131,7 @@ class UninstallPage(QWidget):
         self._packages: list[str] = []
         self._backups: list[str] = []
         self._password: bytes | None = None
-        self._facts = Facts()
+        self._facts: Facts | None = None  # not known yet
         self._driver_picked = False
 
         self.choose = self._build_choose()
@@ -161,6 +164,11 @@ class UninstallPage(QWidget):
             note = _note(text)
             note.setContentsMargins(24, 0, 0, 4)
             bl.addWidget(note)
+            if button is self.rpmfusion:
+                self.rpmfusion_off = _note(RPMFUSION_OFF_TEXT)
+                self.rpmfusion_off.setOpenExternalLinks(True)
+                self.rpmfusion_off.setContentsMargins(24, 0, 0, 4)
+                bl.addWidget(self.rpmfusion_off)
             button.toggled.connect(self._update_choose)
             button.clicked.connect(self._on_driver_picked)
         pl.addWidget(box)
@@ -239,6 +247,7 @@ class UninstallPage(QWidget):
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(12)
         self.run_status = _bold(RUNNING_TEXT)
+        self.run_status.setOpenExternalLinks(True)
         pl.addWidget(self.run_status)
         box, self._steps_layout = card()
         pl.addWidget(box)
@@ -247,8 +256,11 @@ class UninstallPage(QWidget):
         self.run_home_button.clicked.connect(lambda: self.home_requested.emit())
         self.retry_button = QPushButton("Try again")
         self.retry_button.clicked.connect(self._on_retry)
+        self.change_button = QPushButton("Change my choice")
+        self.change_button.clicked.connect(lambda: self.change_requested.emit())
         row.addWidget(self.run_home_button)
         row.addStretch()
+        row.addWidget(self.change_button)
         row.addWidget(self.retry_button)
         pl.addLayout(row)
         self.output = QPlainTextEdit()
@@ -301,17 +313,29 @@ class UninstallPage(QWidget):
 
     # ---- state ----------------------------------------------------------------------
 
-    def set_facts(self, facts: Facts) -> None:
-        """What's on this computer. Sets the default driver (nouveau without an
-        NVIDIA card) unless the user already picked one."""
+    def set_facts(self, facts: Facts | None) -> None:
+        """What's on this computer (None: not known yet, so nothing can be picked).
+        Selects the recommended driver, if there is one, unless the user picked."""
         self._facts = facts
-        no_gpu = facts.nvidia_gpu is False
-        self.rpmfusion.setText(RPMFUSION_LABEL + ("" if no_gpu else RECOMMENDED))
-        self.nouveau.setText(NOUVEAU_LABEL + (RECOMMENDED if no_gpu else ""))
+        recommended = facts.recommended() if facts is not None else None
+        off = facts is not None and facts.rpmfusion is False
+        self.rpmfusion.setEnabled(facts is not None and not off)
+        self.nouveau.setEnabled(facts is not None)
+        self.rpmfusion_off.setVisible(off)
+        self.rpmfusion.setText(RPMFUSION_LABEL + (RECOMMENDED if recommended == DRIVER_RPMFUSION else ""))
+        self.nouveau.setText(NOUVEAU_LABEL + (RECOMMENDED if recommended == DRIVER_NOUVEAU else ""))
+        if off and self.rpmfusion.isChecked():
+            self._driver_picked = False
         if not self._driver_picked:
-            (self.nouveau if no_gpu else self.rpmfusion).setChecked(True)
+            self._driver_group.setExclusive(False)  # or the last one can't be unchecked
+            self.rpmfusion.setChecked(recommended == DRIVER_RPMFUSION)
+            self.nouveau.setChecked(recommended == DRIVER_NOUVEAU)
+            self._driver_group.setExclusive(True)
         # Nothing to remove when the key isn't enrolled.
-        self.remove_key.setEnabled(facts.key_enrolled is not False)
+        self.remove_key.setEnabled(facts is None or facts.key_enrolled is not False)
+        if facts is None or self.choose_status.text() == LOOKING_TEXT:
+            self.choose_status.setText(LOOKING_TEXT)
+            self.choose_status.setVisible(facts is None)
         self._update_choose()
 
     def set_backups(self, backups: list[str]) -> None:
@@ -325,19 +349,19 @@ class UninstallPage(QWidget):
 
     def reset(self, packages: list[str] | None = None, old_tool_backups: list[str] | None = None,
               facts: Facts | None = None) -> None:
-        """Back to the first part, with nothing chosen but the defaults."""
+        """Back to the first part, with nothing chosen. ``set_facts`` follows."""
         self._packages = list(packages or [])
         self._backups = list(old_tool_backups or [])
         self._password = None
         self._driver_picked = False
         self.remove_key.setChecked(False)
-        self.set_facts(facts or Facts())
+        self.set_facts(facts)
         self.put_back.setChecked(False)
         self.set_backups(self._backups)
         for f in self.password_fields:
             f.clear()
-        self.choose_status.setVisible(False)
         self.output.clear()
+        self.set_details_visible(False)
         self.removed_list.clear()
         self.restart_status.setVisible(False)
         self.restart_button.setEnabled(True)
@@ -365,7 +389,9 @@ class UninstallPage(QWidget):
         choices = self.choices()
         self.password_note.setText(PASSWORD_RPMFUSION_TEXT if choices.driver == DRIVER_RPMFUSION
                                    else PASSWORD_KEY_TEXT)
-        self.password_box.setVisible(choices.needs_password)
+        picked = self._driver_group.checkedButton() is not None
+        self.password_box.setVisible(picked and choices.needs_password)
+        self.continue_button.setEnabled(picked and self._facts is not None)
 
     def _on_continue(self) -> None:
         from nv_guardian.ui.setup_assistant import password_problem
@@ -408,17 +434,18 @@ class UninstallPage(QWidget):
         for f in self.password_fields:
             f.clear()
         self.output.clear()
-        self.run_status.setText(RUNNING_TEXT)
-        self.retry_button.setVisible(False)
-        self.run_home_button.setVisible(False)
+        self._show_running()
         self._show_part(self.running)
         password, self._password = self._password, None
         self.start_requested.emit(self.choices(), password)
 
-    def _on_retry(self) -> None:
+    def _show_running(self) -> None:
         self.run_status.setText(RUNNING_TEXT)
-        self.retry_button.setVisible(False)
-        self.run_home_button.setVisible(False)
+        for b in (self.retry_button, self.change_button, self.run_home_button):
+            b.setVisible(False)
+
+    def _on_retry(self) -> None:
+        self._show_running()
         self.retry_requested.emit()
 
     # ---- called by the controller ----------------------------------------------------------
@@ -446,8 +473,8 @@ class UninstallPage(QWidget):
     def show_failed(self, cancelled: bool, text: str | None = None) -> None:
         """``text``: why, in plain words, if that's known."""
         self.run_status.setText(CANCELLED_TEXT if cancelled else text or FAILED_TEXT)
-        self.retry_button.setVisible(True)
-        self.run_home_button.setVisible(True)
+        for b in (self.retry_button, self.change_button, self.run_home_button):
+            b.setVisible(True)
         if not cancelled and text != NO_RPMFUSION_TEXT:
             self.set_details_visible(True)
 

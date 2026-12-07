@@ -41,5 +41,6 @@
     "enroll": null,
     "delete": null,
     "kargs": null
-  }
+  },
+  "rpmfusion_enabled": false
 }

@@ -264,11 +264,9 @@ the switch, the key on the blue screen and that Fedora still starts.
 1. `dnf repolist --enabled | grep rpmfusion` must show no `rpmfusion-nonfree` or
    `rpmfusion-nonfree-updates`. If `rpmfusion-nonfree-nvidia-driver` is there (Fedora's
    "third-party repositories"), it has the driver too, so skip to 8b.
-2. NV Guardian → **Settings** → **Restore RPM Fusion driver…**. After a moment it must say
-   "No other programs will be removed along with the driver", and the button stays off
-   until then. Tick the box, choose a one-time password, click the button.
-3. It must say that RPM Fusion's non-free software source isn't turned on and that nothing
-   was changed.
+2. NV Guardian → **Settings**: **Restore RPM Fusion driver…** must be greyed out, with a note that its
+   non-free software source is turned off and a link that opens in the browser.
+3. **Uninstall NV Guardian…** must grey out RPM Fusion's driver with the same note. Click **Cancel**.
 
 ### 8b. Turn RPM Fusion on (root, in the VM)
 
@@ -478,7 +476,8 @@ printf '[Service]\nExecStart=\nExecStart=/bin/false\n' | sudo tee /etc/systemd/s
 ```
 
 The login screen must still appear, the notification must have a **Repair now** button, and Home one
-button, **Repair and update to …**. "Repair now" opens the Driver update page but starts nothing.
+button, **Repair and update to …**. **Repair now** asks for the password and starts the repair; a click on the notification itself
+only opens the Driver update page.
 
 ```bash
 nv-guardian-cli status --json | grep -oE '"(result|kernel_mismatch)":[^,}]*'    # expect: true and "unfinished"
@@ -519,7 +518,7 @@ f=$(sudo sh -c 'ls /var/lib/nv-guardian/safety-copy/rpms/kmod-nvidia*.rpm'); ech
   it's of no use, and it would compete with nouveau.
 
   Restart once more, still offline: Fedora must reach the desktop. Home, the tray and a notification
-  say that the computer uses Fedora's basic graphics driver and that the next driver update fixes it.
+  say that the computer uses Fedora's basic graphics driver and needs an internet connection for the repair.
   Then plug the network in and click the repair button on Home. It must finish, and after a restart
   the first command shows `blacklist nouveau` again. The VM has no NVIDIA card, so this shows that
   Fedora starts and that the settings go and come back, not nouveau running a real card.

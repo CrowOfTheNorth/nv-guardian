@@ -428,6 +428,7 @@ def test_uninstall_stops_when_the_driver_cant_be_restored(qapp, started):
     from nv_guardian.uninstall import NO_RPMFUSION_TEXT
 
     ctl, d = started("uninstall-no-rpmfusion")
+    change_status(d, rpmfusion_enabled=True)  # turned off after the page was opened
     page = open_uninstall(qapp, ctl)
     for f in page.password_fields:
         f.setText(PW)
@@ -440,10 +441,10 @@ def test_uninstall_stops_when_the_driver_cant_be_restored(qapp, started):
     marks = [t.split("&nbsp;")[0] for t in page.step_texts()]
     assert "✘" in marks[0] and marks[1:] == ["–", "–"]
     assert (d / "settings.json").exists() and not ctl.uninstalled
-    # Coming back keeps the stopped run, so it can be tried again.
+    # Every way back starts at the choices.
     page.run_home_button.click()
     ctl.open_uninstall()
-    assert page.current_part() == "running"
+    assert page.current_part() == "choose"
 
 
 def test_uninstall_password_mismatch_stays_on_choose(qapp, started):

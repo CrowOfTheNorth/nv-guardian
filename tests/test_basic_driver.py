@@ -7,7 +7,7 @@ import json
 
 from conftest import wait_until
 from nv_guardian.constants import BASIC_DRIVER_MARK, BASIC_DRIVER_TEXT, EXIT_LEFTOVERS, update_failed_text
-from nv_guardian.snapshot import BASIC_DRIVER, TRAY_WARNING
+from nv_guardian.snapshot import BASIC_DRIVER, BASIC_DRIVER_NOTE, TRAY_WARNING
 from nv_guardian.ui.update_page import BASIC_NOTE, BASIC_RUNNING_TITLE, END_FAILED, END_REBOOT, REPAIR_TITLE
 from test_controller import FORBIDDEN, app_env, run_update  # noqa: F401  (app_env is a fixture)
 
@@ -55,7 +55,7 @@ def test_after_the_restart(qapp, app_env):  # noqa: F811
     assert ctl.home.recovery_label.text() == BASIC_DRIVER and not ctl.home.repair_button.isHidden()
     assert tray.state.kind == TRAY_WARNING and tray.state.details == [BASIC_DRIVER]
     assert [(a[0], a[1], a[2]) for a in notes.actions] == [
-        ("Your NVIDIA driver needs a repair", BASIC_DRIVER, "Repair now")]
+        ("NVIDIA driver needs repair", BASIC_DRIVER_NOTE, "Repair now")]
     assert ctl.open_update_window()
     assert page.header_label.text() == REPAIR_TITLE and page.subtitle_label.text() == BASIC_NOTE
     ctl.home.repair_button.click()
@@ -78,6 +78,6 @@ def test_repair_while_still_offline(qapp, app_env):  # noqa: F811
 
 
 def test_plain_words():
-    for text in (BASIC_DRIVER, BASIC_DRIVER_TEXT, update_failed_text(EXIT_LEFTOVERS, [LEFT, BASIC_DRIVER_MARK])):
+    for text in (BASIC_DRIVER, BASIC_DRIVER_NOTE, BASIC_DRIVER_TEXT, update_failed_text(EXIT_LEFTOVERS, [LEFT, BASIC_DRIVER_MARK])):
         assert not [w for w in (*FORBIDDEN, "nouveau", "@@") if w in text.lower()]
-        assert "basic graphics driver" in text and "next driver update fixes this" in text
+        assert "basic graphics driver" in text and "next driver update" not in text

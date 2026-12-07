@@ -64,6 +64,9 @@ class Settings:
     # system each time; these only remember what the user chose or saw.
     setup_complete: bool = False   # final "you're set up" screen confirmed
     switched_here: bool = False    # the user started the driver switch in the assistant
+    # A restart page was shown: open the window at the next start, also after setup was confirmed.
+    resume_setup: bool = False
+    autostart_for_setup: bool = False  # turned on only for that start
     # The last install stopped because the driver wasn't available: keep looking.
     waiting_for_driver: bool = False
     recovery_seen: str | None = None  # when the recovery happened that was already read

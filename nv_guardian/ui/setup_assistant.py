@@ -94,6 +94,8 @@ PAGE_CHECKED = "checked"
 PAGE_INTRO = "intro"
 
 PASSWORD_MIN, PASSWORD_MAX = 8, 256
+# These say that NV Guardian opens again after the restart.
+RESTART_STAGES = (STAGE_KARGS_REBOOT, STAGE_ENROLL_REBOOT, STAGE_INSTALL_REBOOT, STAGE_REMOVE_REBOOT)
 
 # ---- texts -------------------------------------------------------------------
 
@@ -383,7 +385,7 @@ class SetupAssistant(QObject):
         self.facts: SetupFacts | None = None
         self.result: StageResult | None = None
         self._action: str | None = None
-        self._startup = False
+        self._startup = self._show_done = False
         self._checked_ok = False
         self._intro_ok = False
         self._guide_step = 0
@@ -431,9 +433,10 @@ class SetupAssistant(QObject):
         if self._action is None:
             self.recheck()
 
-    def check_on_startup(self) -> None:
-        """Load the state quietly; open only if something still needs doing."""
-        self._startup = True
+    def check_on_startup(self, show_done: bool = False) -> None:
+        """Load the state quietly; open only if something still needs doing, or to
+        say that setup is complete (``show_done``: after a restart setup asked for)."""
+        self._startup, self._show_done = True, show_done
         self._loader.load()
 
     def recheck(self) -> None:
@@ -469,7 +472,7 @@ class SetupAssistant(QObject):
         log.info("setup stage: %s%s", self.result.stage, " (missed)" if self.result.missed else "")
         if self._startup:
             self._startup = False
-            if self.result.stage == STAGE_DONE:
+            if self.result.stage == STAGE_DONE and not self._show_done:
                 self._show(self._page_for(self.result))
                 return
             self.present()
@@ -765,9 +768,17 @@ class SetupAssistant(QObject):
         self._run("adopt" if self.timer_box.isChecked() else "adopt-no-timer")
 
     def _reboot(self) -> None:
-        # So the assistant comes back after the restart to show the next step.
-        self._controller.set_autostart(True)
+        self._come_back()
         self._run("reboot")
+
+    def _come_back(self) -> None:
+        """Open again after the restart, to show the next step."""
+        s = self._controller.settings
+        if s.setup_complete and not self._controller.autostart_on():
+            s.autostart_for_setup = True  # the user had it off; off again afterwards
+        s.resume_setup = True
+        self._controller.save()
+        self._controller.set_autostart(True)
 
     def _run(self, action: str, stdin: bytes | None = None) -> None:
         if self._action is not None or self._controller.busy():
@@ -813,9 +824,10 @@ class SetupAssistant(QObject):
                 calm = text = key_in_use_text(code, self._controller.runner.left)
             self._set_status(text or FAILED_TEXT)
             self.set_details_visible(calm is None)
-            if calm and code in (EXIT_UNAVAILABLE, EXIT_UPDATES_FIRST):
-                # "…and let you know" only works if NV Guardian is running, and
-                # after the updates' restart setup should carry on by itself.
+            if calm and code == EXIT_UPDATES_FIRST:
+                self._come_back()  # the updates need a restart too
+            elif calm and code == EXIT_UNAVAILABLE:
+                # "…and let you know" only works if NV Guardian is running.
                 self._controller.set_autostart(True)
             if action == "update":
                 self.page.buttons["discover"].setVisible(code == EXIT_UPDATES_FIRST)
@@ -853,6 +865,7 @@ class SetupAssistant(QObject):
     def _complete(self) -> None:
         s = self._controller.settings
         s.setup_complete = True
+        s.resume_setup = False
         self._controller.save()
         self._controller.set_autostart(getattr(self, "_autostart_choice", True))
         log.info("setup complete")
@@ -971,6 +984,10 @@ class SetupAssistant(QObject):
             self._guide_box = None
             self.phone_panel = None
         self.page = page
+        s = self._controller.settings
+        if page.name in RESTART_STAGES and not s.resume_setup:
+            s.resume_setup = True  # also if the user restarts some other way
+            self._controller.save()
         self._page_holder.addWidget(page)
         page.show()
         self._set_status("")

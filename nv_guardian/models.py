@@ -139,6 +139,7 @@ class StatusInfo:
     nvidia_flatpak_sync: bool | None = None
     old_tool_backups: list[str] = field(default_factory=list)
     protected: bool | None = None
+    rpmfusion_enabled: bool | None = None         # its non-free software source
     flatpak_sync_pending: str | None = None
     # After an update was cut off or couldn't be undone: "restored", "incomplete", "unfinished"
     # or "nouveau" (None: never happened).
@@ -187,6 +188,7 @@ class StatusInfo:
             nvidia_flatpak_sync=_bool(d, "nvidia_flatpak_sync"),
             old_tool_backups=[b for b in backups if isinstance(b, str) and b],
             protected=_bool(d, "protected"),
+            rpmfusion_enabled=_bool(d, "rpmfusion_enabled"),
             flatpak_sync_pending=_str(d, "flatpak_sync_pending"),
             recovery=_str(rec, "result"),
             recovery_at=_str(rec, "at"),

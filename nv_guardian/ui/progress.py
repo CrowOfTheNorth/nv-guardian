@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QLabel, QProgressBar, QVBoxLayout, QWidget
 
-from nv_guardian.backend import Progress
+from nv_guardian.backend import Progress, StepCounter
 from nv_guardian.ui.resources import status_colour
 
 STEP_PENDING = "pending"
@@ -49,7 +49,7 @@ class ProgressPanel(QWidget):
         super().__init__(parent)
         self._steps: dict[str, str] = {}
         self._why: dict[str, str] = {}  # why a step was skipped
-        self._expected = 0
+        self._counter = StepCounter()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
         self.step_label = QLabel()
@@ -67,19 +67,24 @@ class ProgressPanel(QWidget):
     def statuses(self) -> dict[str, str]:
         return dict(self._steps)
 
+    @property
+    def expected(self) -> int:
+        return self._counter.expected
+
     def value(self) -> int:
         return self.bar.value()
 
     def reset(self, text: str = "Starting…", expected: int = 0) -> None:
         """``expected``: unnumbered steps that will follow the first one (a repair)."""
         self._steps, self._why = {}, {}
-        self._expected = expected
+        self._counter = StepCounter(expected)
         self.bar.setFormat("%p%")
         self._refresh()
         self.bar.setValue(0)
         self.step_label.setText(text)
 
     def on_progress(self, p: Progress) -> None:
+        step, total = self._counter.number(p)
         if p.skipped:
             self._why[p.message] = p.why
             if p.message in self._steps:  # it began, or looked done, but it didn't work out
@@ -96,10 +101,6 @@ class ProgressPanel(QWidget):
         if p.undo:
             self.step_label.setText(p.message)
             return
-        # The backend gives waiting for another run, or undoing an old one, no number
-        # of its own. The count is that of the list below it.
-        extra = max(0, list(self._steps).index(p.message) + 1 - p.step)
-        step, total = p.step + extra, p.total + max(extra, self._expected if p.step == 1 else 0)
         self.bar.setValue(max(0, min(100, (step - 1) * 100 // total)))
         self.step_label.setText(f"Step {step} of {total}: {p.message}")
 
@@ -123,7 +124,7 @@ class ProgressPanel(QWidget):
         self._refresh()
         if success:
             self.bar.setValue(100)
-            self.step_label.setText("Finished." if STEP_SKIPPED in self._steps.values() else "All steps finished.")
+            self.step_label.setText("Finished.")
         else:
             self.step_label.setText("Stopped.")
 

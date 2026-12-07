@@ -108,18 +108,18 @@ CANT_VERIFY = ("NV Guardian couldn't confirm that new drivers are genuine. NV Gu
 
 RECOVERED = ("The last driver update was interrupted, for example by a power cut. NV Guardian put "
              "your previous driver back. You can start the update again whenever you like.")
-UNFINISHED = ("The last driver update was interrupted, for example by a power cut, and isn't put right yet. "
-              "Your NVIDIA driver may not work until then. The repair puts this right and finishes the update.")
-NOT_RECOVERED = ("The last driver update was interrupted or failed, and NV Guardian couldn't put your previous "
-                 "driver back completely. The repair puts this right and finishes the update.")
-
-BASIC_DRIVER = ("The last driver update didn't work, and NV Guardian couldn't put your previous NVIDIA "
-                "driver back. Until it's repaired, your computer uses Fedora's basic graphics driver: "
-                "it's slower, and games may not run. The next driver update fixes this. It needs an "
-                "internet connection.")
-
-
-NEEDS_REPAIR = "The last driver update needs a repair"
+UNFINISHED = ("The last driver update didn't finish, so your NVIDIA driver may not work. Repairing "
+              "finishes the update.")
+UNFINISHED_NOTE = ("The last driver update didn't finish. Your NVIDIA driver may not work until it's "
+                   "repaired.")
+BASIC_DRIVER = ("The last driver update didn't finish and couldn't be undone. For now, your computer uses "
+                "Fedora's basic graphics driver: it's slower, and games may not run. Connect to the "
+                "internet, then repair it.")
+BASIC_DRIVER_NOTE = ("The last driver update didn't finish. For now, your computer uses Fedora's basic "
+                     "graphics driver, so games may not run. Connect to the internet and click Repair now.")
+NEEDS_REPAIR = "Driver update needs repair"
+INTERRUPTED_TITLE = "Driver update interrupted"
+DRIVER_REPAIR_TITLE = "NVIDIA driver needs repair"
 
 
 def needs_repair(st: StatusInfo | None) -> bool:
@@ -145,9 +145,17 @@ def recovery_text(st: StatusInfo | None) -> str:
         return ""
     if on_basic_driver(st):
         return BASIC_DRIVER
-    if st.recovery == "unfinished":
-        return UNFINISHED
-    return NOT_RECOVERED if needs_repair(st) else RECOVERED
+    return UNFINISHED if needs_repair(st) else RECOVERED
+
+
+def recovery_note(st: StatusInfo | None) -> tuple[str, str]:
+    """The same as a notification: title and text."""
+    if on_basic_driver(st):
+        return DRIVER_REPAIR_TITLE, BASIC_DRIVER_NOTE
+    if needs_repair(st):
+        # "incomplete" can also follow an update that failed without being cut off.
+        return (INTERRUPTED_TITLE if st.recovery == "unfinished" else DRIVER_REPAIR_TITLE), UNFINISHED_NOTE
+    return INTERRUPTED_TITLE, recovery_text(st)
 
 
 def no_card_expected(st: StatusInfo) -> bool:
@@ -194,6 +202,16 @@ def setup_problems(snap: Snapshot) -> list[str]:
     if snap.status is not None and snap.status.ublue_key_enrolled is False:
         problems.append(KEY_NOT_ENROLLED)
     return problems
+
+
+def home_fix_label(snap: Snapshot) -> str:
+    """Home's button for the problems it lists; it opens Setup, which knows the next step."""
+    problems = [p for p in setup_problems(snap) if p not in (NO_STATUS, NO_CHECK)]
+    if not problems:
+        return ""
+    if problems == [CHECK_PROBLEMS["foreign_mok"]]:
+        return "Remove the key"
+    return "Show what to do" if problems == [DRIVER_NOT_RUNNING] else "Finish setup"
 
 
 def derive_tray_state(snap: Snapshot, *, busy: bool = False, checking: bool = False,

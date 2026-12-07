@@ -62,10 +62,14 @@ AKMODS_KEY_QUEUED = "Queuing the akmods key"
 NO_RPMFUSION = "enable RPM Fusion nonfree first"
 _IN_THE_WAY = re.compile(r"error: .*(?:can't be installed next to|doesn't go together with): (.+?)\. ")
 
+RPMFUSION_LINK = '<a href="https://rpmfusion.org/Configuration">rpmfusion.org/Configuration</a>'
 # Why going back to another driver (``restore``) didn't work, in plain words.
 NO_RPMFUSION_TEXT = ("RPM Fusion's non-free software source isn't turned on, so its driver "
-                     "can't be installed. Turn it on (see rpmfusion.org/Configuration), then "
+                     f"can't be installed. Turn it on (see {RPMFUSION_LINK}), then "
                      "try again. Nothing was changed.")
+# On the choice itself, in Uninstall and in Settings.
+RPMFUSION_OFF_TEXT = ("Not available: RPM Fusion's non-free software source is turned off. Turn it on "
+                      f"(see {RPMFUSION_LINK}), then open this page again.")
 CONFLICT_TEXT = {
     DRIVER_RPMFUSION: "RPM Fusion's driver can't be installed on this computer right now. Nothing "
                       "was changed, and your driver works as before.",
@@ -123,13 +127,22 @@ class Facts:
     nvidia_packages: bool | None = None
     flatpak_runtimes: bool | None = None
     key_enrolled: bool | None = None
+    rpmfusion: bool | None = None  # its non-free software source is turned on
+    status_read: bool = True
 
     @classmethod
     def from_status(cls, st) -> Facts:
         if st is None:
-            return cls()
+            return cls(status_read=False)
         return cls(st.nvidia_gpu, st.nvidia_packages, st.flatpak_nvidia_runtimes,
-                   st.ublue_key_enrolled)
+                   st.ublue_key_enrolled, st.rpmfusion_enabled)
+
+    def recommended(self) -> str | None:
+        """None: there's nothing to go by, or the better driver can't be had right now.
+        The slow one is then the user's own choice, never the default."""
+        if self.nvidia_gpu is False:
+            return DRIVER_NOUVEAU
+        return DRIVER_RPMFUSION if self.status_read and self.rpmfusion is not False else None
 
 
 @dataclass(frozen=True)

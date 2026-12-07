@@ -37,7 +37,9 @@ from nv_guardian.snapshot import (
     SYSTEM_UPDATE_TEXT,
     TRAY_OK,
     TRAY_UPDATE,
+    TRAY_WARNING,
     driver_changes,
+    home_fix_label,
     home_status_line,
     is_test_computer,
     needs_repair,
@@ -100,6 +102,7 @@ class HomePage(QWidget):
     update_requested = Signal()
     recovery_seen = Signal()
     repair_requested = Signal()
+    setup_requested = Signal()
 
     def __init__(self, detect_fn: Callable[[], DriverVersionInfo] = detect,
                  parent: QWidget | None = None) -> None:
@@ -141,6 +144,9 @@ class HomePage(QWidget):
         self.state_label = QLabel("")
         self.state_label.setWordWrap(True)
         self.state_label.setFont(bold_font(self.state_label))
+        self.fix_button = QPushButton()
+        self.fix_button.clicked.connect(self.setup_requested.emit)
+        self.fix_button.setVisible(False)
         self.gpu_label = QLabel("Graphics card: detecting…")
         self.driver_label = QLabel("Loaded driver: detecting…")
         self.details_label = QLabel("")
@@ -151,7 +157,9 @@ class HomePage(QWidget):
         self.details_button.setCheckable(True)
         self.details_button.setAutoRaise(True)
         self.details_button.toggled.connect(self.set_details_visible)
-        for w in (self.state_label, self.gpu_label, self.driver_label):
+        sl.addWidget(self.state_label)
+        sl.addWidget(self.fix_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        for w in (self.gpu_label, self.driver_label):
             sl.addWidget(w)
         sl.addWidget(self.details_button, alignment=Qt.AlignmentFlag.AlignLeft)
         sl.addWidget(self.details_label)
@@ -226,6 +234,7 @@ class HomePage(QWidget):
     def set_busy(self, busy: bool) -> None:
         self.check_button.setEnabled(not busy)
         self.repair_button.setEnabled(not busy)
+        self.fix_button.setEnabled(not busy)
 
     def show_snapshot(self, snap: Snapshot, state: TrayState, skipped: bool = False) -> None:
         mark, text = home_status_line(snap, skipped=skipped)
@@ -236,6 +245,9 @@ class HomePage(QWidget):
         # anything else (problems, restart, failed check) is spelled out here.
         self.state_label.setText("\n".join([state.title, *state.details]))
         self.state_label.setVisible(state.kind not in (TRAY_OK, TRAY_UPDATE) and not needs_repair(snap.status))
+        fix = home_fix_label(snap) if state.kind == TRAY_WARNING and not needs_repair(snap.status) else ""
+        self.fix_button.setText(fix)
+        self.fix_button.setVisible(bool(fix))
         st = self._status = snap.status
         self._show_card_and_driver()
         if st is None:

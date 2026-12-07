@@ -9,7 +9,7 @@ import pytest
 
 from conftest import wait_until
 from nv_guardian.constants import EXIT_LEFTOVERS
-from nv_guardian.snapshot import UNFINISHED
+from nv_guardian.snapshot import UNFINISHED_NOTE
 from nv_guardian.ui.main_window import PAGE_HOME, PAGE_SETTINGS
 from nv_guardian.ui.update_page import REPAIR_RUNNING_TITLE, REPAIR_TITLE
 from test_controller import app_env, run_update  # noqa: F401  (app_env is a fixture)
@@ -29,12 +29,13 @@ def test_interrupted_and_never_recovered(qapp, app_env):  # noqa: F811
     ctl.refresh()
     assert wait_until(qapp, lambda: notes.actions)
     assert [(a[0], a[1], a[2]) for a in notes.actions] == [
-        ("NVIDIA driver update was interrupted", UNFINISHED, "Repair now")]
+        ("Driver update interrupted", UNFINISHED_NOTE, "Repair now")]
     assert ctl.home.update_card.isHidden() and len(notes.shown) == before
     assert ctl.home.repair_button.text() == "Repair and update to 625.12.04"
-    notes.actions[0][3]()
+    notes.on_click()  # the notification itself, not its button
     assert page.header_label.text() == REPAIR_TITLE and not ctl.busy()
-    ctl.home.repair_button.click()
+    notes.actions[0][3]()
+    assert ctl.busy()
     assert page.header_label.text() == REPAIR_RUNNING_TITLE
     assert wait_until(qapp, lambda: not ctl.busy())
 

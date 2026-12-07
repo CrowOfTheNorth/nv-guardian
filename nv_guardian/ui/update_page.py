@@ -77,6 +77,7 @@ from nv_guardian.snapshot import (
     driver_changes,
     includes_system_update,
     on_basic_driver,
+    NEEDS_REPAIR,
     recovery_text,
     repair_label,
 )
@@ -102,7 +103,7 @@ END_CANCELLED = "cancelled"
 END_FAILED = "failed"
 
 NO_UPDATE_TITLE = "No driver update available"
-REPAIR_TITLE = "The last driver update needs a repair"
+REPAIR_TITLE = NEEDS_REPAIR
 REPAIR_RUNNING_TITLE = "Repairing the interrupted update"
 INSTALLED_TITLE = "Update installed. Restart to finish."
 REPAIR_DONE_TITLE = "The repair is finished"
@@ -339,6 +340,11 @@ class UpdatePage(QObject):
         self.result_label.setVisible(False)
         self._set_buttons(update=True)
         self.update_button.setEnabled(False)
+
+    @property
+    def extra_steps(self) -> int:
+        """Steps the backend doesn't count (see ``StepCounter``)."""
+        return self._progress_box.expected
 
     def on_progress(self, p: Progress) -> None:
         self._progress_box.on_progress(p)
