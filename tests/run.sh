@@ -375,6 +375,7 @@ cat > "$T/mok.sh" <<'EOF'
 source "$SN_T/setup.sh"
 have_efi() { return 0; }
 export_moks() { cp "$SN_T"/moks/*.der "$1"/; }
+rpm() { return 0; }   # no akmod packages
 EOF
 sn "$T/mok.sh" mok-cleanup --json
 expect "mok-cleanup --json: valid" json_ok
@@ -390,6 +391,58 @@ expect "mok-cleanup: deletes exactly one key" test "$(grep -c -- '--delete' "$T/
 expect "mok-cleanup: deletes MOK-0003 with a hash file" grep -q -- '--delete .*MOK-0003.der --hash-file ' "$T/mokutil_calls"
 expect "mok-cleanup: never deletes Fedora/ublue" bash -c '! grep -qE "MOK-000[12]" "$1"' _ "$T/mokutil_calls"
 expect "mok-cleanup: password never printed" bash -c '! grep -qF "$1" <<<"$2$3"' _ "$PW" "$OUT" "$ERR"
+
+# Something still needs the key: never queue its removal.
+key_serial() { openssl x509 -inform der -noout -serial -in "$T/moks/MOK-0003.der" | sed 's/serial=//; s/../&:/g; s/:$//'; }
+mok_refused() {  # NAME WHO
+  : > "$T/mokutil_calls"
+  SN_STDIN="$T/pw" sn "$T/mok-used.sh" mok-cleanup --password-stdin --yes --progress
+  expect "mok-cleanup, $1: exit 49" test "$RC" = 49
+  expect "mok-cleanup, $1: names it" grep -qxF "@@LEFT $2" <<<"$OUT"
+  expect "mok-cleanup, $1: no request made or withdrawn" bash -c '! grep -qE -- "--(delete|revoke-delete|import)" "$1"' _ "$T/mokutil_calls"
+  expect "mok-cleanup, $1: password never printed" bash -c '! grep -qF "$1" <<<"$2$3"' _ "$PW" "$OUT" "$ERR"
+}
+mok_used() { { echo 'source "$SN_T/mok.sh"'; cat; } > "$T/mok-used.sh"; rm -rf "$T/mu"; mkdir -p "$T/mu/mod/7.3.6-300.fc45.x86_64/extra/x" "$T/mu/boot"; }
+mok_used <<'EOF'
+rpm() { case "$*" in *"akmod-*"*) echo akmod-nvidia ;; *) return 1 ;; esac; }
+EOF
+mok_refused "RPM Fusion's driver, no module built yet" "RPM Fusion's NVIDIA driver"
+expect "mok-cleanup: says why in plain words" grep -q "only loads drivers signed with a key this computer trusts" <<<"$OUT$ERR"
+sn "$T/mok-used.sh" mok-cleanup --json
+expect "mok-cleanup --json: needed_by" test "$RC:$(jqv '.delete[0].needed_by[0]')" = "30:RPM Fusion's NVIDIA driver"
+
+for how in serial name; do
+  mok_used <<EOF
+MODULES_DIR="\$SN_T/mu/mod"
+rpm() { case "\$*" in "-qf "*) echo kmod-v4l2loopback-7.3.6-300.fc45.x86_64 ;; *) return 0 ;; esac; }
+modinfo() { case "$how:\$2" in serial:sig_key) echo "$(key_serial)" ;; name:signer) echo fedora_1700000000_0123abcd ;; *) echo other ;; esac; }
+EOF
+  touch "$T/mu/mod/7.3.6-300.fc45.x86_64/extra/x/v4l2loopback.ko.xz"
+  mok_refused "a module signed with it ($how)" "v4l2loopback"
+done
+
+mok_used <<'EOF'
+BOOT_DIR="$SN_T/mu/boot"
+rpm() { case "$*" in "-qf "*) return 1 ;; *) return 0 ;; esac; }
+EOF
+{ head -c 200000 /dev/zero; cat "$T/moks/MOK-0003.der"; head -c 300 /dev/zero; } > "$T/mu/boot/vmlinuz-7.3.6-custom"
+mok_refused "a kernel signed with it" "$T/mu/boot/vmlinuz-7.3.6-custom"
+
+mok_used <<'EOF'
+MODULES_DIR="$SN_T/mu/mod" BOOT_DIR="$SN_T/mu/boot"
+modinfo() { case $2 in sig_key) echo 7D:F8:7A:F5:DE:E7:38:D9:FA:C2 ;; signer) echo "ublue kernel" ;; esac; }
+EOF
+touch "$T/mu/mod/7.3.6-300.fc45.x86_64/extra/x/nvidia.ko.xz"
+{ head -c 200000 /dev/zero; cat "$T/moks/MOK-0001.der"; } > "$T/mu/boot/vmlinuz-7.3.6-300.fc45.x86_64"
+SN_STDIN="$T/pw" sn "$T/mok-used.sh" mok-cleanup --password-stdin --yes
+expect "mok-cleanup: the signed driver and Fedora's kernel don't need it" test "$RC" = 20
+
+mok_used <<'EOF'
+rpm() { return 1; }
+EOF
+: > "$T/mokutil_calls"
+SN_STDIN="$T/pw" sn "$T/mok-used.sh" mok-cleanup --password-stdin --yes
+expect "mok-cleanup: can't check, so it refuses" test "$RC:$(grep -c -- --delete "$T/mokutil_calls")" = "1:0"
 
 rm "$T/moks/MOK-0003.der"
 sn "$T/mok.sh" mok-cleanup --json

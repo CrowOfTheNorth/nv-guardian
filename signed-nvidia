@@ -115,6 +115,8 @@ readonly EX_LEFTOVERS=44      # update, restore: something couldn't be put back 
 # restore:
 readonly EX_CONFLICT=47       # the other driver can't be installed here; nothing was changed
 readonly EX_KEPT=48           # it failed, and the driver and the hold are still as they were
+# mok-cleanup:
+readonly EX_KEY_IN_USE=49     # something installed still needs the key (the @@LEFT lines); nothing was queued
 readonly EX_BUSY=50           # check-update, update: another run was still going after the wait
 
 readonly KERNEL_PKGS=(kernel kernel-core kernel-modules kernel-modules-core kernel-modules-extra)
@@ -2548,6 +2550,57 @@ cmd_remove_old_flatpak_sync() {
 # ---------------------------------------------------------------------------
 export_moks() { ( cd "$1" && mokutil --export >/dev/null 2>&1 ); }
 
+# What on this computer still needs the key in CERT, one name per line. With
+# Secure Boot on, it would stop working once the key is gone:
+#   - programs that build their own modules with akmods (RPM Fusion's driver),
+#     if this is the key akmods signs with. Also when nothing is built yet.
+#   - kernel modules signed with it, for any installed kernel
+#   - kernels and boot loaders signed with it
+# 1: couldn't be worked out.
+key_users() {  # CERT SUBJECT
+  local cert=$1 subject=$2 serial skid cn der hex f out key signer name akmods=() files=()
+  serial=$(openssl x509 -inform der -noout -serial -in "$cert" 2>/dev/null) || return 1
+  serial=${serial#serial=}; serial=${serial^^}
+  [[ $serial =~ ^[0-9A-F]+$ ]] || return 1
+  skid=$(openssl x509 -inform der -noout -ext subjectKeyIdentifier -in "$cert" 2>/dev/null | tail -n1 | tr -d ' :') || skid=""
+  cn=$(openssl x509 -inform der -noout -subject -nameopt multiline -in "$cert" 2>/dev/null | sed -n 's/^ *commonName *= //p') || return 1
+
+  if [[ ${subject,,} == *akmods@* ]] || cmp -s "$cert" "$AKMODS_CERT"; then
+    out=$(rpm -qa --qf '%{NAME}\n' 'akmod-*') || return 1
+    if [[ -n $out ]]; then mapfile -t akmods <<<"$out"; fi
+  fi
+
+  if [[ -d $MODULES_DIR ]]; then
+    # Fedora's own modules are in kernel/, signed with a key made for each build.
+    out=$(find "$MODULES_DIR/" -mindepth 2 -path "$MODULES_DIR/*/kernel" -prune -o -type f -name '*.ko*' -print) || return 1
+    while IFS= read -r f; do
+      [[ -n $f ]] || continue
+      key=$(modinfo -F sig_key "$f" 2>/dev/null) && signer=$(modinfo -F signer "$f" 2>/dev/null) || return 1
+      key=${key//:/}; key=${key^^}
+      # A short serial number (a homemade key's "01") says nothing by itself.
+      if [[ ${#key} -ge 16 && ( $key == "$serial" || $key == "${skid^^}" ) ]] || [[ -n $signer && $signer == "$cn" ]]; then files+=("$f"); fi
+    done <<<"$out"
+  fi
+  if [[ -d $BOOT_DIR ]]; then
+    # Their signature is at the end of the file and contains the whole certificate.
+    der=$(od -An -v -tx1 "$cert" | tr -d ' \n') && [[ -n $der ]] || return 1
+    out=$(find "$BOOT_DIR/" -type f \( -name 'vmlinuz-*' -o -iname '*.efi' \) -print 2>/dev/null) || ! is_root || return 1
+    while IFS= read -r f; do
+      [[ -n $f && -r $f ]] || continue   # only root can read all of them (--json also works without)
+      hex=$(tail -c 65536 "$f" | od -An -v -tx1 | tr -d ' \n') || return 1
+      if [[ $hex == *"$der"* ]]; then files+=("$f"); fi
+    done <<<"$out"
+  fi
+
+  {
+    for name in "${akmods[@]}"; do printf '%s\n' "$name"; done
+    for f in "${files[@]}"; do
+      name=$(rpm -qf --qf '%{NAME}\n' "$f" 2>/dev/null | head -n1) || name=$f
+      printf '%s\n' "$name"
+    done
+  } | sed -E 's/^(akmod-nvidia|kmod-nvidia|xorg-x11-drv-nvidia).*/RPM Fusion'"'"'s NVIDIA driver/; s/^akmod-//; s/^kmod-(.*)-[0-9]+\.[0-9]+\.[0-9]+-.*/\1/' | LC_ALL=C sort -u
+}
+
 cmd_mok_cleanup() {
   (( JSON )) || need_root mok-cleanup
   if (( PASSWORD_STDIN )); then read_password_stdin; fi
@@ -2558,7 +2611,7 @@ cmd_mok_cleanup() {
   export_moks "$WORKDIR" || die "could not export the enrolled MOKs"
 
   local f subj fp sha
-  local del_files=() del_subj=() del_fp=() keep_subj=() keep_fp=()
+  local del_files=() del_subj=() del_fp=() del_used=() keep_subj=() keep_fp=() used
   for f in "$WORKDIR"/MOK-*.der; do
     subj=$(openssl x509 -inform der -noout -subject -in "$f" 2>/dev/null | sed 's/^subject= *//') || subj=""
     fp=$(openssl x509 -inform der -noout -fingerprint -sha1 -in "$f" 2>/dev/null | sed 's/^.*Fingerprint=//') || fp=""
@@ -2569,7 +2622,9 @@ cmd_mok_cleanup() {
       warn "could not read $(basename "$f"); leaving it alone"
       keep_subj+=("(unreadable $(basename "$f"))"); keep_fp+=("$fp")
     else
-      del_files+=("$f"); del_subj+=("$subj"); del_fp+=("$fp")
+      used=$(key_users "$f" "$subj") \
+        || die "couldn't check whether something still needs the key '$subj'. Nothing was changed."
+      del_files+=("$f"); del_subj+=("$subj"); del_fp+=("$fp"); del_used+=("$used")
     fi
   done
   local del_pending=0
@@ -2582,7 +2637,10 @@ cmd_mok_cleanup() {
     first=1
     for i in "${!del_subj[@]}"; do
       if (( ! first )); then printf ','; fi; first=0
-      printf '{"subject":%s,"sha1":%s}' "$(json_str "${del_subj[i]}")" "$(json_opt "${del_fp[i]}")"
+      local users=()
+      if [[ -n ${del_used[i]} ]]; then mapfile -t users <<<"${del_used[i]}"; fi
+      printf '{"subject":%s,"sha1":%s,"needed_by":%s}' "$(json_str "${del_subj[i]}")" "$(json_opt "${del_fp[i]}")" \
+        "$(json_str_array "${users[@]}")"
     done
     printf '],"keep":['
     first=1
@@ -2602,6 +2660,23 @@ cmd_mok_cleanup() {
   if (( ${#del_files[@]} == 0 )); then
     log "No MOKs to remove. Only Fedora and Universal Blue keys are enrolled."
     return 0
+  fi
+
+  # Before anything about a request that's already there: that one would do the same harm.
+  used=$(printf '%s\n' "${del_used[@]}" | sed '/^$/d' | LC_ALL=C sort -u)
+  if [[ -n $used ]]; then
+    warn "a security key that would be removed is still needed by:"
+    while IFS= read -r s; do
+      printf '    %s\n' "$s" >&2
+      if (( PROGRESS )); then printf '@@LEFT %s\n' "$s"; fi
+    done <<<"$used"
+    info "With Secure Boot on, Linux only loads drivers signed with a key this computer trusts."
+    info "Without this key they'd stop working at the next start; for a graphics driver, that can mean no desktop."
+    info "Remove or replace them first (for RPM Fusion's NVIDIA driver: sudo $PROG update), then try again."
+    if (( del_pending )); then
+      warn "a key removal is already waiting for the next start. To cancel it: sudo mokutil --revoke-delete"
+    fi
+    die_code "$EX_KEY_IN_USE" "the key is still in use, so its removal wasn't queued. Nothing was changed."
   fi
 
   if (( del_pending )); then
@@ -4209,7 +4284,8 @@ Options:
   -y, --yes              Don't ask for confirmation
       --json             Machine-readable output (status, check, check-update, can-install, kargs,
                          mok-cleanup, flatpak-sync, restore-preview)
-      --progress         Print "@@PROGRESS <step> <total> <message>" lines (update, restore)
+      --progress         Print "@@PROGRESS <step> <total> <message>" lines (update, restore);
+                         mok-cleanup: "@@LEFT <name>" for what still needs the key
       --password-stdin   Read the one-time MOK password from stdin (setup, mok-cleanup,
                          restore, remove-key; all but setup also need --yes)
       --to WHICH         restore (or restore-preview) to rpmfusion (default) or nouveau
@@ -4236,6 +4312,7 @@ Exit codes:
   46  Fedora's download server had a problem, the network is fine (update); nothing was changed
   47  the other driver can't be installed on this computer (restore); nothing was changed
   48  restore failed, but the driver and the hold are still as they were
+  49  something installed still needs the key (mok-cleanup lists it); nothing was changed
   50  another run is still in progress (check-update after waiting a minute,
       update after 30 minutes); nothing was changed
 
@@ -4281,7 +4358,7 @@ main() {
   esac
   if (( APPLY )) && [[ $cmd != kargs ]]; then usage_die "--apply is only for 'kargs'"; fi
   if (( NO_TIMER )) && [[ $cmd != adopt ]]; then usage_die "--no-timer is only for 'adopt'"; fi
-  if (( PROGRESS )) && [[ $cmd != update && $cmd != restore ]]; then usage_die "--progress is only for 'update' and 'restore'"; fi
+  if (( PROGRESS )) && [[ $cmd != update && $cmd != restore && $cmd != mok-cleanup ]]; then usage_die "--progress is only for 'update', 'restore' and 'mok-cleanup'"; fi
   if [[ -n $FP_PREPARE || $FP_FINISH == 1 ]] && [[ $cmd != flatpak-sync ]]; then usage_die "--prepare/--finish are only for 'flatpak-sync'"; fi
   if [[ -n $FP_PREPARE && $FP_FINISH == 1 ]]; then usage_die "use --prepare or --finish, not both"; fi
   if [[ -n $RESTORE_TO && $cmd != restore && $cmd != restore-preview ]]; then usage_die "--to is only for 'restore' and 'restore-preview'"; fi

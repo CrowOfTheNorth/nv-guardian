@@ -270,7 +270,7 @@ one JSON object; human messages go to stderr.
 | `restore-preview [--to nouveau] --json` | no | `to`, `ok`, `removed` and `may_be_removed` (lists of `{name, summary}`), `error`. The packages `restore` would take along because they need the NVIDIA driver, from a dnf dry run. `may_be_removed` (RPM Fusion only): removed if RPM Fusion's driver can't replace what they need. No network, changes nothing. |
 | `kargs --json` | no (root shows every boot entry) | `required[]`, `running_missing[]`, `kernels[]` of `{kernel, missing[]}` or `null`, `boot_entries_ok`, `reboot_required`, `applied`. |
 | `flatpak-sync --json` | yes | `mode` (`now`/`prepare`/`finish`), `flatpak`, `installed[]`, `removed[]`, `failed[]`, `missing_on_remote[]`, `ok`. |
-| `mok-cleanup --json` | no | `delete[]` and `keep[]` of `{subject, sha1}`, `delete_pending`. Lists only; never deletes. |
+| `mok-cleanup --json` | no | `delete[]` and `keep[]` of `{subject, sha1}`, `delete_pending`. Each key in `delete[]` also has `needed_by[]`: programs, modules and kernels that would stop working without it. `mok-cleanup` refuses while there are any. Run it as root for a complete list. Lists only; never deletes. |
 
 `check-update` compares the registry digest with `skopeo inspect` first and only pulls
 the image when it changed. It reports an update only when a Universal Blue-signed
@@ -303,6 +303,7 @@ to remove). With `--progress`, `update` sends no desktop notification; that's up
 front end. If a first install fails part way, `@@PROGRESS-UNDO <step> <total> <message>` means that
 the running step failed and is being undone. With exit code 44, each `@@LEFT <text>`
 line names one thing that couldn't be put back or, for `restore`, says how the PC is now.
+`mok-cleanup --progress` only adds `@@LEFT <name>` lines, with exit code 49: what still needs the key.
 
 `setup --password-stdin`, `mok-cleanup --password-stdin --yes`, `restore --password-stdin --yes` and `remove-key --password-stdin --yes` read the one-time
 MOK password (8–256 characters) from stdin, hash it with `mokutil --generate-hash` (also
@@ -385,6 +386,7 @@ has an NVIDIA module starts by default.
 | 46 | Fedora's download server had a problem, but the network works (`update`, `restore`). Nothing was changed |
 | 47 | the other driver can't be installed on this computer (`restore`). Nothing was changed |
 | 48 | `restore` failed, but the driver and the hold are still as they were |
+| 49 | a key that would be removed is still needed by something installed, e.g. RPM Fusion's driver; the output lists it (`mok-cleanup`). Nothing was changed |
 | 50 | another run is still in progress after waiting a minute (`check-update`) or 30 minutes (`update`). Nothing was changed |
 
 ## Development
