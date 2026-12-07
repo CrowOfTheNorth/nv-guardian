@@ -43,9 +43,11 @@ from nvidia_guardian.constants import (
     DISCOVER_FAILED,
     DISCOVER_UPDATES,
     EXIT_BUSY,
+    EXIT_NO_COPY,
     EXIT_UNAVAILABLE,
     EXIT_UNVERIFIED,
     EXIT_UPDATE_AVAILABLE,
+    NO_COPY_SHORT,
     PKEXEC_CANCELLED_EXITS,
     REFRESH_INTERVAL_MS,
     SUCCESS_EXITS,
@@ -70,6 +72,7 @@ from nvidia_guardian.snapshot import (
     derive_tray_state,
     friendly_time,
     is_test_computer,
+    needs_repair,
     popup_text,
     recovery_text,
     update_headline,
@@ -92,6 +95,7 @@ from nvidia_guardian.ui.main_window import (
     PAGE_UNINSTALL,
     PAGE_UPDATE,
 )
+from nvidia_guardian.ui.update_page import END_REBOOT, END_WAITING
 from nvidia_guardian import links
 from nvidia_guardian import uninstall as un
 from nvidia_guardian.ui.processes import (
@@ -283,6 +287,7 @@ class AppController(QObject):
         self._ready_timer.stop()
         self._debounce.stop()
         self.notifications.close()
+        self.notifications.close_action()
         self._unwatch()
 
     def busy(self) -> bool:
@@ -395,6 +400,11 @@ class AppController(QObject):
         self._show_settings_status()
 
     def maybe_prompt(self, manual: bool = False) -> bool:
+        st = self.snapshot.status if self.snapshot else None
+        if needs_repair(st):  # comes first, and ends with the same update
+            if manual:
+                self._notify_recovery(recovery_text(st), restored=False)
+            return False
         key = self._update_key()
         if key is None:
             if manual:
@@ -474,29 +484,37 @@ class AppController(QObject):
 
     def open_update_window(self) -> bool:
         """Driver update page. True if it offers an update (or one is running)."""
-        if self.update_window.running:
-            self.update_window.present()
+        page, st = self.update_window, self.snapshot.status if self.snapshot else None
+        # A question stays until it's answered, a finished install until the restart.
+        if page.running or page.end_state == END_WAITING or (
+                page.end_state == END_REBOOT and st is not None and st.reboot_required):
+            page.present()
             return True
-        av = self.snapshot.available if self.snapshot else None
-        if av is None or not av.has_update:
-            self._show_no_update()
+        return self._fill_update_page(present=True)
+
+    def _fill_update_page(self, present: bool) -> bool:
+        """The repair, the update or "no update". True if there's something to start."""
+        snap = self.snapshot or Snapshot()
+        av = snap.available if snap.available is not None and snap.available.has_update else None
+        repair = needs_repair(snap.status)
+        if av is None and not repair:
+            self._show_no_update(present=present)
             return False
-        self.notifications.close()
-        self.update_window.open(av, self.snapshot.status, self.gpu,
-                                self.settings.default_snooze_days)
+        if present:
+            self.notifications.close()
+        self.update_window.open(av, snap.status, self.gpu, self.settings.default_snooze_days,
+                                present=present, repair=repair)
+        self.home.detect_once()  # opened from a notification: Home wasn't shown yet
         return True
 
     def _refresh_update_page(self) -> None:
         """Keep an open Driver update page current, without bringing it forward."""
         page = self.update_window
-        if not page.is_visible() or page.running or page.end_state is not None:
+        if page.running:
             return
-        av = self.snapshot.available if self.snapshot else None
-        if av is not None and av.has_update:
-            page.open(av, self.snapshot.status, self.gpu, self.settings.default_snooze_days,
-                      present=False)
-        else:
-            self._show_no_update(present=False)
+        page.show_installed(self.snapshot.status)  # only after an install
+        if page.is_visible() and page.end_state is None:
+            self._fill_update_page(present=False)
 
     def _show_no_update(self, present: bool = True) -> None:
         av = self.snapshot.available if self.snapshot else None
@@ -533,6 +551,7 @@ class AppController(QObject):
     def _on_detected(self, info) -> None:
         if info is not None:
             self.gpu = "" if info.gpu_model == UNKNOWN_GPU else info.gpu_model
+            self.update_window.set_gpu(self.gpu)
 
     def _save_geometry(self) -> None:
         self.settings.window_geometry = self.main.geometry_hex()
@@ -937,15 +956,17 @@ class AppController(QObject):
         if self.busy():
             return False
         self.notifications.close()
+        self.notifications.close_action()
         self.update_window.begin_update()
         self._last_update = "update-without-copy" if without_copy else "update"
         return self._run(self._last_update)
 
     def _repair(self) -> None:
-        """Start the update again after a recovery that didn't work out: the
-        backend first undoes what's left of the old one."""
-        if self.start_update():
-            self.update_window.present()
+        """Put an interrupted update right: the same as an update, but the backend
+        first undoes what's left of the old one."""
+        if not self.busy():
+            self._fill_update_page(present=True)
+            self.start_update()
 
     def _recovery_seen(self) -> None:
         st = self.snapshot.status
@@ -963,7 +984,18 @@ class AppController(QObject):
         self.home.show_recovery(text, restored)
         if st.recovery_at != self._recovery_told:
             self._recovery_told = st.recovery_at
-            self.message.emit("NVIDIA driver update was interrupted", text)
+            self._notify_recovery(text, restored)
+
+    def _notify_recovery(self, text: str, restored: bool) -> None:
+        """Its button opens the Driver update page; the repair starts from there."""
+        title, key = "NVIDIA driver update was interrupted", self._update_key()
+        if not restored:
+            self.notifications.notify_action(title, text, "Repair now", self.open_update_window, urgent=True)
+        elif key is not None:
+            self._prompted.add(key)  # this one offers the update already
+            self.notifications.notify_action(title, text, "View update", self.open_update_window)
+        else:
+            self.message.emit(title, text)
 
     def reboot(self) -> bool:
         return self._run("reboot")
@@ -1004,7 +1036,7 @@ class AppController(QObject):
         if code in SUCCESS_EXITS:
             done = "installed" if what == "install" else "updated"
             self.message.emit(f"NVIDIA driver {done}",
-                              "Reboot to use the new driver." if code == 20 else "Done.")
+                              "Restart to use the new driver." if code == 20 else "Done.")
         else:
             self.message.emit(f"NVIDIA driver {what} didn't finish",
                               update_failed_text(code, self.runner.left)
@@ -1053,7 +1085,12 @@ class AppController(QObject):
         elif updating:
             self.update_window.finish(code, self.runner.left)
             if not cancelled and not self._on_screen(self.update_window):
-                self._notify_result("update", code)
+                if code == EXIT_NO_COPY:
+                    self.notifications.notify_action(
+                        "NVIDIA driver update is waiting for your choice", NO_COPY_SHORT, "Show",
+                        self.update_window.present)
+                else:
+                    self._notify_result("update", code)
         elif action == CHECK_ACTION:
             self._manual_check = "done"
             if cancelled:

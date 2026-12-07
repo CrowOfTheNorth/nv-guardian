@@ -6,4 +6,4 @@ image ghcr.io/ublue-os/akmods-nvidia-open:main-45 digest sha256:dd72
 removing akmod-nvidia
 installing kmod-nvidia 620.85.02
 @@PROGRESS 5 5 Finishing up
-reboot required
+==> Done. Restart to use the new driver.

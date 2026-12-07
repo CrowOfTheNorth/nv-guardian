@@ -1,3 +1,3 @@
 adding kernel arguments to every boot entry: lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on
 grubby --update-kernel=ALL --args=...
-done; reboot to apply
+==> Restart to use the new kernel arguments.

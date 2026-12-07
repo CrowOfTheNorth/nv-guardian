@@ -152,7 +152,7 @@ both with the NV Guardian icon.
    **Install**. On a Fedora that isn't up to date, it must stop within a minute
    and ask you to install Fedora's updates first, with an orange dot, **Open
    Discover** (it should open on Updates) and **Check again**. Install the updates
-   and restart; NV Guardian opens by itself. Click **Install**. "Removing the old
+   and restart; NV Guardian opens by itself. Click **Install**. "Replacing the old
    driver" must show as skipped, and no notification may appear while the window
    shows the result. It downloads about 1 GB. Under **Show details** you should see
    "image signature verified with Universal Blue's key" and, for each kernel
@@ -418,7 +418,9 @@ Update from the app. While it says "Preparing the system to start with the new d
 virt-manager's **Force Off**. Start the VM again:
 
 - Startup takes a little longer (about 20 seconds more in a container), then the login screen appears.
-- Home says that the update was interrupted and the previous driver is back. **OK** hides it.
+  Until then the startup screen says "NV Guardian is restoring your previous driver. Don't turn
+  off your computer."
+- A notification says so too, with **View update**. Home says that the update was interrupted and the previous driver is back. **OK** hides it.
 
 ```bash
 journalctl -b -u signed-nvidia-recover.service          # expect: "Undone. …", no "scriptlet failed"
@@ -428,8 +430,7 @@ sudo ausearch -m avc -ts boot | grep -E 'signed-nvidia|rpm|dracut'    # expect: 
 ```
 
 If the new kernel was the one that started, it stays installed (only its lines differ), and one
-more restart goes back to 7.3.4. Try it once more with **Force Off** during "Installing the new
-kernel and driver".
+more restart goes back to 7.3.4. Try it once more with **Force Off** during "Replacing the old driver".
 
 ### 9d. The recovery service can't block startup
 
@@ -440,10 +441,29 @@ sudo mkdir -p /etc/systemd/system/signed-nvidia-recover.service.d
 printf '[Service]\nExecStart=\nExecStart=/bin/false\n' | sudo tee /etc/systemd/system/signed-nvidia-recover.service.d/test.conf
 ```
 
-The login screen must still appear. Then remove that folder, run `sudo systemctl daemon-reload`
+The login screen must still appear, the notification must have **Repair now**, and Home one button,
+**Repair and update to …**. "Repair now" opens the Driver update page but starts nothing. Then remove that folder, run `sudo systemctl daemon-reload`
 and restart: now the recovery must work, as in 9c.
 
-### 9e. No way back, and a good update
+Once more from the snapshot, this time with the repair from the app instead of that last restart.
+The title must be "Repairing the interrupted update", and the step count must match the list.
+
+### 9e. A damaged copy
+
+From the snapshot, cut the power during "Replacing the old driver". Before starting Fedora again,
+damage the copy: in the boot menu press `e`, add `systemd.mask=signed-nvidia-recover.service` to
+the `linux` line, press Ctrl+X, log in and run
+
+```bash
+f=$(sudo sh -c 'ls /var/lib/signed-nvidia/safety-copy/rpms/kmod-nvidia*.rpm'); echo x | sudo tee -a "$f" >/dev/null
+```
+
+- **Online:** restart. The driver must come back, and the journal must show the download and
+  "image signature verified". Startup waits up to 30 seconds for the network.
+- **Offline** (from the snapshot again, the VM's network unplugged before the restart): startup
+  goes on, and Home offers the repair.
+
+### 9f. No way back, and a good update
 
 ```bash
 sudo mv /var/lib/signed-nvidia/safety-copy /root/

@@ -109,15 +109,15 @@ def test_notification_says_installed_when_the_window_is_away(qapp, at_install, h
 
 def test_skipped_step(qapp):
     panel = ProgressPanel()
-    for line in ("@@PROGRESS 5 10 Installing", "@@PROGRESS-SKIP 6 10 Removing the old driver"):
+    for line in ("@@PROGRESS 5 10 Installing", "@@PROGRESS-SKIP 6 10 Replacing the old driver"):
         panel.on_progress(parse_progress(line))
-    assert panel.statuses() == {"Installing": STEP_COMPLETED, "Removing the old driver": STEP_SKIPPED}
+    assert panel.statuses() == {"Installing": STEP_COMPLETED, "Replacing the old driver": STEP_SKIPPED}
     panel.on_progress(parse_progress("@@PROGRESS 7 10 Preparing"))
     panel_rows = [panel._steps_box.itemAt(i).widget().text() for i in range(3)]
-    assert panel_rows[1].endswith("Removing the old driver (skipped)")
+    assert panel_rows[1].endswith("Replacing the old driver (skipped)")
     assert panel.statuses()["Preparing"] == STEP_IN_PROGRESS
     panel.finish(True)
-    assert panel.statuses()["Removing the old driver"] == STEP_SKIPPED
+    assert panel.statuses()["Replacing the old driver"] == STEP_SKIPPED
 
 
 def test_uninstall_removes_only_our_package():

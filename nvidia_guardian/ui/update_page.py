@@ -15,10 +15,13 @@ Everything shown comes from real data:
 - Versions come from ``available.json`` / ``status --json``.
 - Steps and the progress bar come only from the helper's ``@@PROGRESS``
   lines; a step turns green when the next one starts or the helper exits
-  with success.
+  with success. "Step N of M" counts the rows of that list.
+- After an install, "What was installed" comes from a fresh ``status --json``.
 - The end state comes only from the helper's exit code: 0 → done, 20 →
-  installed, reboot needed (Reboot now / Later), 126/127 → password prompt
+  installed, restart needed (Restart now / Later), 51 → a question, 126/127 → password prompt
   cancelled, anything else → didn't finish. "Success" is never shown otherwise.
+- A repair (an update was cut off and couldn't be undone completely) is the same
+  update with its own titles and one button: the backend first undoes the rest.
 - Release notes: the window links to NVIDIA's release page for the driver
   (asked from GitHub in the background). "Release notes unavailable." only
   when there is no link at all.
@@ -55,6 +58,8 @@ from nvidia_guardian.constants import (
     NO_COPY_ANYWAY,
     NO_COPY_NOT_NOW,
     NO_COPY_QUESTION,
+    NO_COPY_REPAIR_QUESTION,
+    NO_COPY_REPAIR_STOPPED,
     NOTHING_CHANGED_TEXT,
     OPEN_DISCOVER,
     PKEXEC_CANCELLED_EXITS,
@@ -67,8 +72,10 @@ from nvidia_guardian.constants import (
 from nvidia_guardian.models import AvailableInfo, StatusInfo
 from nvidia_guardian.snapshot import (
     HELD_SECURITY_TEXT,
+    NOT_RECOVERED,
     driver_changes,
     includes_system_update,
+    repair_label,
 )
 from nvidia_guardian.ui.main_window import PAGE_UPDATE, bold_font, title_font
 from nvidia_guardian.ui.notifications import snooze_label
@@ -76,6 +83,7 @@ from nvidia_guardian.ui.progress import (  # noqa: F401  (re-exported for caller
     STEP_COMPLETED,
     STEP_FAILED,
     STEP_IN_PROGRESS,
+    STEP_PAUSED,
     STEP_PENDING,
     ProgressPanel,
 )
@@ -86,10 +94,17 @@ log = logging.getLogger(__name__)
 
 END_DONE = "done"
 END_REBOOT = "reboot"
+END_WAITING = "waiting"      # asked the user something; nothing changed so far
 END_CANCELLED = "cancelled"
 END_FAILED = "failed"
 
 NO_UPDATE_TITLE = "No driver update available"
+REPAIR_TITLE = "The last driver update needs a repair"
+REPAIR_RUNNING_TITLE = "Repairing the interrupted update"
+REPAIR_DONE_TITLE = {END_REBOOT: "Update installed. Restart to finish.",
+                     END_DONE: "The repair is finished"}
+REPAIR_NOTE = "This also finishes the update that was interrupted."
+WHAT_HAPPENS_TITLE, WHAT_INSTALLED_TITLE = "What happens", "What was installed"
 UNVERIFIED_TITLE = "New drivers can't be verified"
 NOTES_LINK_TEXT = "View NVIDIA's release notes"
 NOTES_UNAVAILABLE = "Release notes unavailable."
@@ -98,17 +113,17 @@ GITHUB_RELEASE_PAGE = "https://github.com/NVIDIA/open-gpu-kernel-modules/release
 WHAT_HAPPENS_DRIVER = (
     "NV Guardian downloads NVIDIA {driver}, signed by Universal Blue{extra}, and sets your "
     "computer to use it the next time it starts. You'll be asked for your password once, "
-    "and a reboot is needed afterwards."
+    "and a restart is needed afterwards."
 )
 WHAT_HAPPENS_SYSTEM = (
     "NV Guardian installs a Linux system update together with a matching copy of your "
     "NVIDIA {driver} driver, signed by Universal Blue, and sets your computer to use it "
-    "the next time it starts. You'll be asked for your password once, and a reboot is "
+    "the next time it starts. You'll be asked for your password once, and a restart is "
     "needed afterwards."
 )
 END_TEXT = {
-    END_DONE: "Done. The update finished and no reboot is needed.",
-    END_REBOOT: "The new driver is installed. Reboot to start using it; games may fail "
+    END_DONE: "Done. The update finished and no restart is needed.",
+    END_REBOOT: "The new driver is installed. Restart to start using it; games may fail "
                 "to start until you do.",
     END_CANCELLED: "The password prompt was cancelled, so nothing was changed.",
     END_FAILED: "The update didn't finish. See the details below.",
@@ -215,7 +230,10 @@ class UpdatePage(QObject):
         self.running = False
         self.end_state: str | None = None
         self.has_update = False
+        self.repair = False
         self.checking = False
+        self._current = ("unknown", "unknown")  # driver and kernel before the update
+        self._gpu = self._builds = ""
         self._check_details = ""
         self._build()
         if host is not None:
@@ -234,9 +252,12 @@ class UpdatePage(QObject):
         else:
             self.widget.show()
 
-    def open(self, available: AvailableInfo, status: StatusInfo | None, gpu: str = "",
-             default_snooze_days: int = 1, present: bool = True) -> None:
+    def open(self, available: AvailableInfo | None, status: StatusInfo | None, gpu: str = "",
+             default_snooze_days: int = 1, present: bool = True, repair: bool = False) -> None:
+        """``repair``: an interrupted update has to be put right; ``available`` may
+        then be None (no details are shown)."""
         if not self.running:
+            self.repair = repair
             self._fill(available, status, gpu, default_snooze_days)
         if not present:
             return
@@ -252,8 +273,9 @@ class UpdatePage(QObject):
             if present:
                 self.present()
             return
-        self.has_update = False
+        self.has_update = self.repair = False
         self.end_state = None
+        self.versions_label.setVisible(False)
         self.header_label.setText(UNVERIFIED_TITLE if unverified else NO_UPDATE_TITLE)
         if details != self._check_details:  # leave an update's own output alone
             self._check_details = details
@@ -281,7 +303,7 @@ class UpdatePage(QObject):
     def _show_checking(self) -> None:
         self._checking_box.setVisible(self.checking)
         # "No driver update available" isn't known until the check is done.
-        self.header_label.setVisible(not self.checking or self.has_update)
+        self.header_label.setVisible(not self.checking or self.has_update or self.repair)
 
     def notes_text(self) -> str:
         return self.notes_label.text()
@@ -299,7 +321,9 @@ class UpdatePage(QObject):
         """The helper is starting; show the progress area."""
         self.running = True
         self.end_state = None
-        self._progress_box.reset()
+        if self.repair:
+            self.header_label.setText(REPAIR_RUNNING_TITLE)
+        self._progress_box.reset(expected=1 if self.repair else 0)
         self._check_details = ""
         self.output_view.clear()
         self._progress_box.setVisible(True)
@@ -321,30 +345,66 @@ class UpdatePage(QObject):
         if code in SUCCESS_EXITS:
             self.end_state = END_REBOOT if code == EXIT_REBOOT_REQUIRED else END_DONE
             self._progress_box.finish(True)
+            self._update_box.setVisible(False)  # it says what will happen; see show_installed
+            self.subtitle_label.setVisible(False)
+        elif code == EXIT_NO_COPY:
+            self.end_state = END_WAITING
+            self._progress_box.wait_for_choice()
         elif code in PKEXEC_CANCELLED_EXITS:
             self.end_state = END_CANCELLED
             self._progress_box.setVisible(False)
         else:
             self.end_state = END_FAILED
             self._progress_box.finish(False, undone=code == EXIT_UNDONE,
-                                      stopped=code in (EXIT_UPDATES_FIRST, EXIT_NO_COPY))
+                                      stopped=code == EXIT_UPDATES_FIRST)
             self.set_details_visible(code not in NOTHING_CHANGED_TEXT)
-        self.result_label.setText(update_failed_text(code, list(left)) or END_TEXT[self.end_state])
+        if self.end_state == END_DONE:  # nothing new was installed
+            self.versions_label.setVisible(False)
+        if self.repair and self.end_state != END_WAITING:
+            self.header_label.setText(REPAIR_DONE_TITLE.get(self.end_state, REPAIR_TITLE))
+        question = NO_COPY_REPAIR_QUESTION if self.repair else NO_COPY_QUESTION
+        self.result_label.setText(question if self.end_state == END_WAITING
+                                  else update_failed_text(code, list(left)) or END_TEXT[self.end_state])
         self.append_output(f"(finished with exit code {code})")  # details only
         self.result_label.setVisible(True)
         if self.end_state == END_REBOOT:
             self._set_buttons(reboot=True)
         elif self.end_state == END_DONE:
             self._set_buttons()
-        elif code == EXIT_NO_COPY:
-            self.result_label.setText(NO_COPY_QUESTION)
+        elif self.end_state == END_WAITING:
             self._set_buttons(no_copy=True)
             self.not_now_button.setFocus()
         else:
             # Retry is allowed after a cancel or failure, never after success.
-            self._set_buttons(update=True, choices=True, discover=code == EXIT_UPDATES_FIRST)
-            self.update_button.setText(retry_label(code) if self.end_state == END_FAILED else "Update now")
+            self._set_buttons(update=True, choices=not self.repair, discover=code == EXIT_UPDATES_FIRST)
+            self.update_button.setText(retry_label(code) if self.end_state == END_FAILED else self._start_text)
         log.info("update finished: exit %s -> %s", code, self.end_state)
+
+    def show_installed(self, st: StatusInfo | None) -> None:
+        """After a successful install: what's on the computer now, from a fresh status."""
+        if self.end_state != END_REBOOT or st is None or not st.installed_driver or not st.installed_kernel:
+            return
+        driver, kernel = self._current
+        self._show_builds(
+            f"Until you restart:  NVIDIA {driver}  ·  Linux {kernel}\n"
+            f"After the restart:  NVIDIA {st.installed_driver}  ·  Linux {st.installed_kernel}")
+        self.builds_label.setVisible(True)
+        extra = ", together with a Linux system update" if st.installed_kernel != kernel else ""
+        self.what_title.setText(WHAT_INSTALLED_TITLE)
+        self.what_label.setText(f"NVIDIA {st.installed_driver}, signed by Universal Blue{extra}.")
+        self.held_label.setVisible(False)
+        self.flatpak_label.setVisible(False)
+        self.notes_label.setVisible(st.installed_driver == self._version)
+        self._update_box.setVisible(True)
+
+    def _show_builds(self, text: str) -> None:
+        self._builds = text
+        self.builds_label.setText(text + (f"\nGraphics card:  {self._gpu}" if self._gpu else ""))
+
+    def set_gpu(self, gpu: str) -> None:
+        """Found out in the background, maybe after the page was filled."""
+        self._gpu = gpu
+        self._show_builds(self._builds)
 
     def set_details_visible(self, visible: bool) -> None:
         self._details_box.setVisible(visible)
@@ -379,16 +439,47 @@ class UpdatePage(QObject):
             for b in self._check_locked:
                 b.setEnabled(False)
 
-    def _fill(self, av: AvailableInfo, st: StatusInfo | None, gpu: str, snooze_days: int) -> None:
-        self.has_update = True
+    def _fill(self, av: AvailableInfo | None, st: StatusInfo | None, gpu: str, snooze_days: int) -> None:
+        self.has_update = av is not None
+        self._start_text = repair_label(av) if self.repair else "Update now"
+        self._gpu = gpu
+        self.versions_label.setVisible(False)
+        if av is not None:
+            self._fill_versions(av, st)
+        else:
+            self._current = ((st.loaded_driver if st else None) or "unknown",
+                             (st.running_kernel if st else None) or "unknown")
+            self.builds_label.setVisible(False)
+            self.subtitle_label.setVisible(False)
+            self._update_box.setVisible(False)
+        if self.repair:
+            if av is not None:
+                self.versions_label.setText(self.header_label.text())
+                self.versions_label.setVisible(True)
+            self.header_label.setText(REPAIR_TITLE)
+            self.subtitle_label.setText(REPAIR_NOTE if av is not None else NOT_RECOVERED)
+            self.subtitle_label.setVisible(True)
+        self.end_state = None
+        self._progress_box.reset()
+        self._progress_box.setVisible(False)
+        self.result_label.setVisible(False)
+        self.update_button.setText(self._start_text)
+        self._set_buttons(update=True, choices=not self.repair)
+        index = self.snooze_combo.findData(snooze_days)
+        self.snooze_combo.setCurrentIndex(max(0, index))
+        self._check_details = ""
+        self.output_view.clear()
+        self.set_details_visible(False)
+
+    def _fill_versions(self, av: AvailableInfo, st: StatusInfo | None) -> None:
         cur_driver = (st.loaded_driver if st else None) or av.current_driver or "unknown"
         cur_kernel = (st.running_kernel if st else None) or av.current_kernel or "unknown"
+        self._current = (cur_driver, cur_kernel)
         new_driver = av.available_driver or "unknown"
         new_kernel = av.available_kernel or "unknown"
-        self.builds_label.setText(
+        self._show_builds(
             f"Current:  NVIDIA {cur_driver}  ·  Linux {cur_kernel}\n"
-            f"Available:  NVIDIA {new_driver}  ·  Linux {new_kernel}"
-            + (f"\nGraphics card:  {gpu}" if gpu else ""))
+            f"Available:  NVIDIA {new_driver}  ·  Linux {new_kernel}")
         self.builds_label.setVisible(True)
         if driver_changes(av):
             self.header_label.setText(f"{cur_driver} → {new_driver}")
@@ -407,18 +498,9 @@ class UpdatePage(QObject):
         no_runtime = av.flatpak_runtime_available is False
         self.flatpak_label.setText(FLATPAK_RUNTIME_MISSING if no_runtime else "")
         self.flatpak_label.setVisible(no_runtime)
+        self.what_title.setText(WHAT_HAPPENS_TITLE)
+        self.notes_label.setVisible(True)
         self._update_box.setVisible(True)
-        self.end_state = None
-        self._progress_box.reset()
-        self._progress_box.setVisible(False)
-        self.result_label.setVisible(False)
-        self.update_button.setText("Update now")
-        self._set_buttons(update=True, choices=True)
-        index = self.snooze_combo.findData(snooze_days)
-        self.snooze_combo.setCurrentIndex(max(0, index))
-        self._check_details = ""
-        self.output_view.clear()
-        self.set_details_visible(False)
         if av.available_driver and av.available_driver != self._version:
             self._version = av.available_driver
             # Usable right away; replaced by NVIDIA's own page when GitHub answers.
@@ -447,6 +529,10 @@ class UpdatePage(QObject):
         self.header_label = QLabel()
         self.header_label.setFont(title_font(self.header_label, 1.8))
         self.header_label.setWordWrap(True)
+        # Only for a repair, whose title isn't the version.
+        self.versions_label = QLabel()
+        self.versions_label.setFont(title_font(self.versions_label, 1.2))
+        self.versions_label.setVisible(False)
         self.builds_label = QLabel()
         self.builds_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         small = QFont(self.builds_label.font())
@@ -482,13 +568,13 @@ class UpdatePage(QObject):
         self.flatpak_label = QLabel()
         self.flatpak_label.setWordWrap(True)
         self.flatpak_label.setVisible(False)
-        what_title = QLabel("What happens")
-        what_title.setFont(bold_font(what_title))
+        self.what_title = QLabel(WHAT_HAPPENS_TITLE)
+        self.what_title.setFont(bold_font(self.what_title))
         self.what_label = QLabel()
         self.what_label.setWordWrap(True)
         self.notes_label = QLabel(NOTES_UNAVAILABLE)
         self.notes_label.setOpenExternalLinks(True)
-        for w in (self.held_label, self.flatpak_label, what_title, self.what_label,
+        for w in (self.held_label, self.flatpak_label, self.what_title, self.what_label,
                   self.notes_label):
             ul.addWidget(w)
 
@@ -522,8 +608,9 @@ class UpdatePage(QObject):
         self.check_button = QPushButton("Check for updates")
         self.discover_button = QPushButton(OPEN_DISCOVER)
         self.later_button = QPushButton("Later")
-        self.reboot_button = QPushButton("Reboot now")
-        self.update_button = QPushButton("Update now")
+        self.reboot_button = QPushButton("Restart now")
+        self._start_text = "Update now"
+        self.update_button = QPushButton(self._start_text)
         self.update_button.setDefault(True)
         self.anyway_button = QPushButton(NO_COPY_ANYWAY)
         self.anyway_button.setAutoDefault(False)
@@ -545,7 +632,8 @@ class UpdatePage(QObject):
         self.anyway_button.clicked.connect(self._on_anyway_clicked)
         self.not_now_button.clicked.connect(self._on_not_now_clicked)
 
-        for w in (kind_label, self.header_label, self._checking_box, self.builds_label, self.subtitle_label,
+        for w in (kind_label, self.header_label, self._checking_box, self.versions_label,
+                  self.builds_label, self.subtitle_label,
                   self._update_box, self._progress_box, self.result_label):
             layout.addWidget(w)
         layout.addLayout(buttons)
@@ -569,8 +657,12 @@ class UpdatePage(QObject):
         self.anyway_button.setEnabled(True)
 
     def _on_not_now_clicked(self) -> None:
-        self.result_label.setText(NOTHING_CHANGED_TEXT[EXIT_NO_COPY])
-        self._set_buttons(update=True, choices=True)
+        self.end_state = None
+        if self.repair:
+            self.header_label.setText(REPAIR_TITLE)
+        self._progress_box.setVisible(False)
+        self.result_label.setText(NO_COPY_REPAIR_STOPPED if self.repair else NOTHING_CHANGED_TEXT[EXIT_NO_COPY])
+        self._set_buttons(update=True, choices=not self.repair)
         self.home_requested.emit()
 
     def _on_update_clicked(self) -> None:

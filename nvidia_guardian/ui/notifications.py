@@ -14,8 +14,9 @@ notification body) opens the main window's Driver update page, which has the
 1 day / 3 days / 1 week choice inline. When ``notify-send`` is missing or
 fails, the result is the same as Details: the Driver update page opens.
 
-Every other notification (no update available, check results, reboot
-reminders, setup notices, errors) goes through ``NotificationManager.notify``.
+Every other notification (no update available, check results, restart
+reminders, setup notices, errors) goes through ``NotificationManager.notify``, or
+``notify_action`` if it has a button (an interrupted update: "Repair now").
 All of them, the update popup included, are built by ``base_args``: app name
 "NV Guardian" and the shield logo, so they all look the same.
 
@@ -70,6 +71,12 @@ def message_args(title: str, body: str, icon: str, timeout_ms: int = 8000) -> li
             title, body]
 
 
+def action_args(title: str, body: str, icon: str, label: str, urgent: bool = False) -> list[str]:
+    """One button; clicking the notification itself does the same."""
+    return [*base_args(icon), "--urgency", "critical" if urgent else "normal",
+            "--action", f"{ACTION_DETAILS}={label}", title, body]
+
+
 def notify_send_args(text: str, default_snooze_days: int, icon: str) -> list[str]:
     return [
         *base_args(icon),
@@ -108,6 +115,7 @@ class NotificationManager(QObject):
         self._proc: QProcess | None = None
         self._spent: QProcess | None = None  # last finished notify-send, released on the next popup
         self._callback: Callable[[UpdatePromptResult], None] | None = None
+        self._action_proc: QProcess | None = None  # notify_action's, next to the update popup
         self._text = ""
         self._default_days = 1
 
@@ -127,6 +135,44 @@ class NotificationManager(QObject):
         if self.fallback is not None:
             self.fallback(title, body, timeout_ms)
 
+    def notify_action(self, title: str, body: str, label: str, callback: Callable[[], None],
+                      urgent: bool = False) -> None:
+        """A message with one button. ``urgent``: it stays until it's dealt with.
+        Without notify-send it's a plain message."""
+        self.close_action()
+        if not self._use_notify_send:
+            self.notify(title, body)
+            return
+        log.info("message: %s: %s [%s]", title, body, label)
+        proc = QProcess(self)
+        proc.setProgram("notify-send")
+        proc.setArguments(action_args(title, body, self._icon_name, label, urgent))
+        proc.finished.connect(lambda code, _st: self._on_action_done(proc, code, title, body, callback))
+        # "finished" never comes if it can't start.
+        proc.errorOccurred.connect(
+            lambda err: self._on_action_done(proc, -1, title, body, callback)
+            if err == QProcess.ProcessError.FailedToStart else None)
+        self._action_proc = proc
+        proc.start()
+
+    def _on_action_done(self, proc: QProcess, code: int, title: str, body: str,
+                        callback: Callable[[], None]) -> None:
+        if proc is not self._action_proc:
+            return
+        self._action_proc = None
+        out = proc.readAllStandardOutput().data().decode("utf-8", "replace")
+        self._retire(proc)
+        if code != 0:
+            log.warning("notify-send exited %s", code)
+            if self.fallback is not None:
+                self.fallback(title, body, 8000)
+        elif parse_notify_send_output(out) == ACTION_DETAILS:
+            callback()
+
+    def close_action(self) -> None:
+        proc, self._action_proc = self._action_proc, None
+        self._stop(proc)
+
     def show_update_available(self, text: str, default_snooze_days: int,
                               callback: Callable[[UpdatePromptResult], None]) -> None:
         self.close()
@@ -139,9 +185,11 @@ class NotificationManager(QObject):
 
     def close(self) -> None:
         proc, self._proc = self._proc, None
+        self._stop(proc)
+
+    def _stop(self, proc: QProcess | None) -> None:
         if proc is not None:
-            proc.finished.disconnect()
-            proc.errorOccurred.disconnect()
+            proc.blockSignals(True)  # its result doesn't matter any more
             proc.kill()
             proc.waitForFinished(1000)
             self._retire(proc)

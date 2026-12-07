@@ -57,8 +57,9 @@ What works now:
   is no such release), then Skip this version · Remind me in [1 day ▾] ·
   Update now. Then a progress bar and step list driven only
   by the helper's `@@PROGRESS` lines, with a collapsible log. The ending
-  comes only from the exit code: 20 → Reboot now / Later, 0 → done, password
+  comes only from the exit code: 20 → Restart now / Later and what was installed, 0 → done, 51 → a question, password
   prompt cancelled → nothing changed, anything else → didn't finish (log opens).
+  After an interrupted update the same page does the repair, with its own titles.
   With no update, the page says so and offers "Check for updates".
 - **Home page:** one summary line at the top ("✔ Ready for anti-cheat games ·
   Driver is up to date", or what needs attention, with ⚠/✘), the graphics
@@ -104,7 +105,7 @@ What works now:
   5. Security key not added → one-time password (twice, 8+ characters, sent
      to the helper's stdin, never logged or stored) → illustrated guide to the
      blue screen (drawn mockups, step by step, plus "Show these steps on my
-     phone") → **Reboot now**.
+     phone") → **Restart now**.
   6. Driver not installed/running → same progress view as the Driver update page → restart.
      If the driver or its kernel can't be had, nothing changes and the page says so.
   7. Old akmods key still trusted → new one-time password → "Delete" guide → restart.
@@ -211,14 +212,14 @@ tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 | Scenario | What you see |
 |---|---|
 | `up-to-date` | Plain icon, no popup |
-| `update-available` | Badge + popup; Update now runs 8 steps and ends with Reboot now / Later |
+| `update-available` | Badge + popup; Update now runs 11 steps and ends with "What was installed" and Restart now / Later |
 | `held-20-days` | Same, plus the security sentence |
-| `reboot-pending` | Reboot badge |
+| `reboot-pending` | Restart badge |
 | `offline` | Warning; "Check for updates" fails politely |
 | `cant-verify` | New drivers can't be confirmed as genuine: tray warning and Driver update page, no popup |
-| `update-fails` | Update stops at step 4, log opens, Update now can retry |
-| `update-no-copy` | Update now stops and asks "Update without a way back?", with **Not now** as the default |
-| `update-interrupted` | An update was cut off and couldn't be undone completely: Home and the tray say so, **Start the update again** repairs it |
+| `update-fails` | Update stops at step 3, log opens, **Try again** |
+| `update-no-copy` | Update now pauses ("Waiting for your choice") and asks "Update without a way back?", with **Not now** as the default |
+| `update-interrupted` | An update was cut off and couldn't be undone completely: Home, the tray and a notification say so; **Repair and update to 625.12.04** shows 12 steps |
 | `setup-incomplete` | Warning; Game compatibility shows two ✘ items; Setup opens at the startup settings |
 | `setup-fresh` | RPM Fusion driver: walk the whole switch, from "What will happen" to the final screen (see below) |
 | `setup-key-missed` | Restarted but the blue screen was missed: "The security key wasn't added", try again |
@@ -252,7 +253,7 @@ your real ones.
 
 **Walking through setup with `setup-fresh`:** after a successful action the
 fake helper copies `after-<action>[-N]/` over the working copy (N = how many
-times that action ran). "Reboot now" doesn't restart anything; it moves the
+times that action ran). "Restart now" doesn't restart anything; it moves the
 fake machine to its next boot (`after-reboot-1` … `-4`) and the assistant
 shows the next step, as it would after a real restart. Any password of 8+
 characters works. To start over, quit and run the command again (it makes a

@@ -1,4 +1,13 @@
 {
+  "installed_kmod": {
+    "driver": "625.12.04",
+    "kernel": "7.4.2-200.fc45.x86_64",
+    "signer": "ublue kernel"
+  },
+  "managed_kernel": "7.4.2-200.fc45.x86_64",
+  "managed_driver": "625.12.04",
+  "image_digest": "sha256:abcd",
   "reboot_required": true,
+  "kernel_mismatch": true,
   "recovery": null
 }

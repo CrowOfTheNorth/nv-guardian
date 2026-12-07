@@ -55,7 +55,7 @@ def test_update_window_header_and_builds(update_window):
                              "Graphics card:  RTX 5080")
     assert update_window.subtitle_label.isHidden()
     assert "together with a Linux system update" in update_window.what_label.text()
-    assert "reboot is needed" in update_window.what_label.text()
+    assert "restart is needed" in update_window.what_label.text()
     assert update_window.held_label.isHidden()
     assert not update_window.details_visible()
 
@@ -150,7 +150,7 @@ def test_progress_steps_from_real_lines(update_window):
     assert update_window.step_statuses() == {"one": STEP_COMPLETED, "two": STEP_COMPLETED}
     assert update_window.progress_value() == 100
     assert update_window.update_button.isHidden() and update_window.reboot_button.isHidden()
-    assert "no reboot is needed" in update_window.result_label.text()
+    assert "no restart is needed" in update_window.result_label.text()
 
 
 def test_update_button_emits_once(update_window):

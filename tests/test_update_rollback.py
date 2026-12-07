@@ -22,7 +22,7 @@ from nvidia_guardian.constants import (
 from nvidia_guardian.models import StatusInfo
 from nvidia_guardian.settings import load_settings
 from nvidia_guardian.snapshot import NOT_RECOVERED, RECOVERED, TRAY_WARNING, recovery_text
-from nvidia_guardian.ui.update_page import END_FAILED, END_REBOOT
+from nvidia_guardian.ui.update_page import END_REBOOT, END_WAITING
 from test_controller import FORBIDDEN, app_env, run_update  # noqa: F401  (app_env is a fixture)
 
 AT = "2026-12-07T03:21:14+01:00"
@@ -51,7 +51,7 @@ def runs(d):
 
 def test_no_copy_asks_and_not_now_is_the_default(qapp, app_env):  # noqa: F811
     ctl, page, d = no_copy(qapp, app_env)
-    assert page.end_state == END_FAILED and page.result_label.text() == NO_COPY_QUESTION
+    assert page.end_state == END_WAITING and page.result_label.text() == NO_COPY_QUESTION
     assert not page.not_now_button.isHidden() and not page.anyway_button.isHidden()
     assert page.not_now_button.text() == NO_COPY_NOT_NOW and page.anyway_button.text() == NO_COPY_ANYWAY
     assert page.not_now_button.isDefault()
@@ -122,11 +122,12 @@ def test_recovery_worked(qapp, app_env, tmp_path):  # noqa: F811
 
 @pytest.mark.parametrize("result", ["incomplete", "unfinished"])
 def test_recovery_did_not_work(qapp, app_env, result):  # noqa: F811
-    ctl, tray, _, page, messages, d = app_env("up-to-date")
+    ctl, tray, notes, page, messages, d = app_env("up-to-date")
     set_status(d, recovery={"result": result, "at": AT, "left": ["The package x is still installed."]})
     ctl.refresh()
     assert wait_until(qapp, lambda: not ctl.home.recovery_card.isHidden())
-    assert ctl.home.recovery_label.text() == NOT_RECOVERED and messages.count(NOT_RECOVERED) == 1
+    assert ctl.home.recovery_label.text() == NOT_RECOVERED and messages == []
+    assert [(a[1], a[2], a[4]) for a in notes.actions] == [(NOT_RECOVERED, "Repair now", True)]
     assert tray.state.kind == TRAY_WARNING and tray.state.title == "The last driver update needs a repair."
     assert ctl.home.summary_text() == "✘ Not ready for anti-cheat games · The last driver update needs a repair"
     assert ctl.home.state_label.isHidden()  # said once, in the card

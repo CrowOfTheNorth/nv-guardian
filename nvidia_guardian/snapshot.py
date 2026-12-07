@@ -109,7 +109,7 @@ CANT_VERIFY = ("NV Guardian couldn't confirm that new drivers are genuine. NV Gu
 RECOVERED = ("The last driver update was interrupted, for example by a power cut. NV Guardian put "
              "your previous driver back. You can start the update again whenever you like.")
 NOT_RECOVERED = ("The last driver update was interrupted, and NV Guardian couldn't put your previous "
-                 "driver back completely. Start the update again to repair it.")
+                 "driver back completely. The repair puts this right and finishes the update.")
 
 
 NEEDS_REPAIR = "The last driver update needs a repair"
@@ -118,6 +118,13 @@ NEEDS_REPAIR = "The last driver update needs a repair"
 def needs_repair(st: StatusInfo | None) -> bool:
     """An update was cut off, and the previous driver isn't completely back."""
     return st is not None and bool(st.recovery) and st.recovery != "restored"
+
+
+def repair_label(av: AvailableInfo | None) -> str:
+    """The one button for it: the repair ends with the available update."""
+    if av is not None and av.has_update and av.available_driver:
+        return f"Repair and update to {av.available_driver}"
+    return "Repair now"
 
 
 def recovery_text(st: StatusInfo | None) -> str:

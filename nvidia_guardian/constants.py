@@ -90,6 +90,18 @@ NO_COPY_QUESTION = (
     "something goes wrong. This time it can't get that copy.\n\n"
     "If you update anyway and it fails, you could be left without a working NVIDIA driver until "
     "it's fixed. Your current driver keeps working if you don't update. Nothing has changed yet.")
+# In a repair, the leftovers of the old update may be undone by now, and the driver
+# that's there may not work: no "nothing has changed", no "keeps working".
+NO_COPY_REPAIR_QUESTION = (
+    "Finish the repair without a way back?\n\n"
+    f"Before an update, {APP_NAME} keeps a copy of your current driver, so it can put it back if "
+    "something goes wrong. This time it can't get that copy.\n\n"
+    "If you go on and it fails, you could be left without a working NVIDIA driver until it's "
+    "fixed. The new driver hasn't been installed yet.")
+NO_COPY_REPAIR_STOPPED = ("There's no copy of your current driver to go back to, so the new driver "
+                          "wasn't installed.")
+NO_COPY_SHORT = (f"{APP_NAME} can't get a copy of your current driver to go back to. The new driver "
+                 "hasn't been installed yet.")
 NO_COPY_NOT_NOW = "Not now"
 NO_COPY_ANYWAY = "Update without a way back"
 

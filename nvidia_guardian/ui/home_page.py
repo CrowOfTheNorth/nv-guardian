@@ -41,6 +41,7 @@ from nvidia_guardian.snapshot import (
     home_status_line,
     is_test_computer,
     needs_repair,
+    repair_label,
     signed_driver_installed,
     friendly_time,
     includes_system_update,
@@ -126,7 +127,7 @@ class HomePage(QWidget):
         self.recovery_label.setWordWrap(True)
         self.recovery_button = QPushButton("OK")
         self.recovery_button.clicked.connect(self.recovery_seen.emit)
-        self.repair_button = QPushButton("Start the update again")
+        self.repair_button = QPushButton(repair_label(None))
         self.repair_button.clicked.connect(self.repair_requested.emit)
         rl.addWidget(self.recovery_label)
         rl.addWidget(self.recovery_button, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -194,6 +195,10 @@ class HomePage(QWidget):
         """Detect the graphics card and loaded driver again (in a worker thread)."""
         QThreadPool.globalInstance().start(_DetectJob(self._detect_fn, self._signals))
 
+    def detect_once(self) -> None:
+        if not self._detected:
+            self.refresh()
+
     def check_for_updates(self) -> None:
         """The one button: a real update check (the status reloads after it), plus
         a fresh look at the graphics card and loaded driver."""
@@ -243,7 +248,9 @@ class HomePage(QWidget):
                 f"{_v(st.ublue_key_enrolled)} · Daily update check: {daily}"
             )
         av = snap.available
-        has_update = av is not None and av.has_update
+        self.repair_button.setText(repair_label(av))
+        # A repair ends with this same update: one card, one button.
+        has_update = av is not None and av.has_update and not needs_repair(st)
         self.update_card.setVisible(has_update)
         if has_update:
             self.update_title.setText(update_headline(av))

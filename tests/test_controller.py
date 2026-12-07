@@ -37,6 +37,14 @@ class FakeNotifications:
         self.shown = []
         self.callback = None
         self.closed = 0
+        self.actions = []  # (title, body, button, callback, urgent)
+        self.actions_closed = 0
+
+    def notify_action(self, title, body, label, callback, urgent=False):
+        self.actions.append((title, body, label, callback, urgent))
+
+    def close_action(self):
+        self.actions_closed += 1
 
     def show_update_available(self, text, days, callback):
         self.shown.append((text, days))
@@ -167,7 +175,7 @@ def test_update_success_reboot_flow(qapp, app_env):
     assert not ctl.can_quit()
     assert wait_until(qapp, lambda: not ctl.busy())
     statuses = window.step_statuses()
-    assert len(statuses) == 8 and set(statuses.values()) == {STEP_COMPLETED}
+    assert len(statuses) == 11 and set(statuses.values()) == {STEP_COMPLETED}
     assert window.end_state == END_REBOOT and window.progress_value() == 100
     assert window.reboot_button.isVisibleTo(window.widget) and window.later_button.isVisibleTo(window.widget)
     assert "[FAKE BACKEND]" in window.output_text()
@@ -185,7 +193,7 @@ def test_update_failure(qapp, app_env):
     run_update(qapp, ctl)
     assert window.end_state == END_FAILED
     assert list(window.step_statuses().values())[-1] == STEP_FAILED
-    assert len(window.step_statuses()) == 4
+    assert len(window.step_statuses()) == 3
     assert window.progress_value() < 100
     assert window.details_visible()
     assert window.result_label.text() == "The update didn't finish. See the details below."

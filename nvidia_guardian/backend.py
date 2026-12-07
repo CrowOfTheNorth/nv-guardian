@@ -67,11 +67,6 @@ class Progress:
     undo: bool = False  # the step before this one failed; this puts things back
     skipped: bool = False  # this step isn't needed here
 
-    @property
-    def percent_before(self) -> int:
-        """Share of steps already finished when this step starts."""
-        return max(0, min(100, (self.step - 1) * 100 // self.total))
-
 
 def parse_progress(line: str) -> Progress | None:
     m = _PROGRESS_RE.match(line.rstrip("\r\n"))

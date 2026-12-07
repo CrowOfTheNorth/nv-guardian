@@ -16,4 +16,4 @@
 ==> Releasing kernel and NVIDIA packages back to normal updates
     changed: /etc/dnf/dnf.conf (the hold on kernel and NVIDIA packages is removed)
     removed: /etc/dnf/protected.d/nv-guardian.conf
-==> Restored. Reboot. Normal kernel and driver updates are back on.
+==> Restored. Restart your computer. Normal kernel and driver updates are back on.

@@ -638,7 +638,7 @@ class SetupAssistant(QObject):
         p.add_button("phone", "Show these steps on my phone",
                      lambda: self.toggle_phone_steps(kind))
         p.add_button("later", "Later", self._close)
-        p.add_button("reboot", "Reboot now", self._reboot, default=True)
+        p.add_button("reboot", "Restart now", self._reboot, default=True)
         p.finish_layout()
         self._guide_go(0)
         return p
@@ -671,7 +671,7 @@ class SetupAssistant(QObject):
         p = Page(name, title, text)
         p.add_text(REBOOT_NOTE)
         p.add_button("later", "Later", self._close)
-        p.add_button("reboot", "Reboot now", self._reboot, default=True)
+        p.add_button("reboot", "Restart now", self._reboot, default=True)
         p.finish_layout()
         return p
 
@@ -686,7 +686,7 @@ class SetupAssistant(QObject):
         p.add_button("close", "Back to Home", self._close)
         p.add_button("recheck", "Check again", self.recheck, default=not r.other_kernel)
         if r.other_kernel:
-            p.add_button("reboot", "Reboot now", self._reboot, default=True)
+            p.add_button("reboot", "Restart now", self._reboot, default=True)
         p.finish_layout()
         return p
 

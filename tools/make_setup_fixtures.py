@@ -131,10 +131,10 @@ def actions(d: Path) -> None:
     """Helper outputs used across the setup fixtures."""
     write_action(d, "kargs", [
         "adding kernel arguments to every boot entry: " + " ".join(EAC_ARGS),
-        "grubby --update-kernel=ALL --args=...", "done; reboot to apply"], 20)
+        "grubby --update-kernel=ALL --args=...", "==> Restart to use the new kernel arguments."], 20)
     write_action(d, "setup", [
         "verifying the Universal Blue signing key", "queued the Universal Blue key for enrollment",
-        "reboot and enroll it in the blue MOK screen"], 20)
+        "==> Restart, choose Enroll MOK > Continue > Yes, enter the password, then run: sudo signed-nvidia update"], 20)
     write_action(d, "update", [
         "@@PROGRESS 1 5 Checking for the signed driver",
         "image ghcr.io/ublue-os/akmods-nvidia-open:main-45 digest sha256:dd72",
@@ -142,9 +142,9 @@ def actions(d: Path) -> None:
         "@@PROGRESS 3 5 Verifying signatures",
         "@@PROGRESS 4 5 Installing the signed driver",
         "removing akmod-nvidia", "installing kmod-nvidia " + DRIVER,
-        "@@PROGRESS 5 5 Finishing up", "reboot required"], 20)
+        "@@PROGRESS 5 5 Finishing up", "==> Done. Restart to use the new driver."], 20)
     write_action(d, "mok-cleanup", [
-        "queued deletion of: akmods local key", "reboot and delete it in the blue MOK screen"], 20)
+        "queued deletion of: akmods local key", "==> Restart, press a key at the blue MOK screen, choose Delete MOK > Continue > Yes, enter the password, and choose Reboot there."], 20)
     write_action(d, "adopt", [
         "recording driver " + DRIVER, "enabled signed-nvidia-check.timer"], 0)
     write_action(d, "adopt-no-timer", ["recording driver " + DRIVER], 0)
@@ -352,7 +352,7 @@ RESTORE_LINES = [
     "==> Releasing kernel and NVIDIA packages back to normal updates",
     DNF_CHANGED,
     "    removed: /etc/dnf/protected.d/nv-guardian.conf",
-    "==> Restored. Reboot. Normal kernel and driver updates are back on."]
+    "==> Restored. Restart your computer. Normal kernel and driver updates are back on."]
 
 
 def uninstall_actions(d: Path) -> None:
@@ -390,12 +390,12 @@ def uninstall_actions(d: Path) -> None:
         "==> Releasing kernel and NVIDIA packages back to normal updates",
         DNF_CHANGED,
         "    removed: /etc/dnf/protected.d/nv-guardian.conf",
-        "==> Restored. Reboot. Normal kernel and driver updates are back on."])
+        "==> Restored. Restart your computer. Normal kernel and driver updates are back on."])
     write_patch(d / "after-restore-nouveau", "status", {**GONE, "akmod_installed": False,
                                                         "loaded_driver": None})
     write_action(d, "remove-key", [
         "==> Queuing the Universal Blue key for removal; confirm it on the blue screen at next boot",
-        "==> Reboot, choose Delete MOK > Continue > Yes, enter the password, Reboot."], 20)
+        "==> Restart, choose Delete MOK > Continue > Yes, enter the password, and choose Reboot there."], 20)
     write_patch(d / "after-remove-key", "status", {"mok_delete_pending": True})
     purge = [
         "==> Removing the anti-cheat kernel arguments signed-nvidia added: " + " ".join(EAC_ARGS),

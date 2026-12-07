@@ -20,9 +20,10 @@ STEP_IN_PROGRESS = "in_progress"
 STEP_COMPLETED = "completed"
 STEP_FAILED = "failed"
 STEP_SKIPPED = "skipped"
+STEP_PAUSED = "paused"    # waiting for the user's answer
 STEP_STOPPED = "stopped"  # nothing failed, but something else has to be done first
-# Dot colour per step (theme-aware, see resources.status_colour); pending and
-# skipped steps use the theme's dimmed text colour.
+# Dot colour per step (theme-aware, see resources.status_colour); pending, paused
+# and skipped steps use the theme's dimmed text colour.
 DOT_STATUS = {
     STEP_IN_PROGRESS: "warn",
     STEP_COMPLETED: "pass",
@@ -39,10 +40,15 @@ def dot_colour(status: str) -> str:
     return QGuiApplication.palette().color(QPalette.ColorRole.PlaceholderText).name()
 
 
+STEP_NOTE = {STEP_SKIPPED: " (skipped)", STEP_PAUSED: " (paused)"}
+WAITING_TEXT = "Waiting for your choice"
+
+
 class ProgressPanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._steps: dict[str, str] = {}
+        self._expected = 0
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
         self.step_label = QLabel()
@@ -63,8 +69,11 @@ class ProgressPanel(QWidget):
     def value(self) -> int:
         return self.bar.value()
 
-    def reset(self, text: str = "Starting…") -> None:
+    def reset(self, text: str = "Starting…", expected: int = 0) -> None:
+        """``expected``: unnumbered steps that will follow the first one (a repair)."""
         self._steps = {}
+        self._expected = expected
+        self.bar.setFormat("%p%")
         self._refresh()
         self.bar.setValue(0)
         self.step_label.setText(text)
@@ -77,8 +86,24 @@ class ProgressPanel(QWidget):
         self._refresh()
         if p.skipped:
             return  # the next step follows right away
-        self.bar.setValue(p.percent_before)
-        self.step_label.setText(p.message if p.undo else f"Step {p.step} of {p.total}: {p.message}")
+        if p.undo:
+            self.step_label.setText(p.message)
+            return
+        # The backend gives waiting for another run, or undoing an old one, no number
+        # of its own. The count is that of the list below it.
+        extra = max(0, list(self._steps).index(p.message) + 1 - p.step)
+        step, total = p.step + extra, p.total + max(extra, self._expected if p.step == 1 else 0)
+        self.bar.setValue(max(0, min(100, (step - 1) * 100 // total)))
+        self.step_label.setText(f"Step {step} of {total}: {p.message}")
+
+    def wait_for_choice(self) -> None:
+        """Nothing failed and nothing runs: the user has to decide first."""
+        for name, s in self._steps.items():
+            if s == STEP_IN_PROGRESS:
+                self._steps[name] = STEP_PAUSED
+        self._refresh()
+        self.bar.setFormat("Paused")
+        self.step_label.setText(WAITING_TEXT)
 
     def finish(self, success: bool, undone: bool = False, stopped: bool = False) -> None:
         """Mark the running step; only call with the helper's real result.
@@ -102,5 +127,5 @@ class ProgressPanel(QWidget):
                 item.widget().setParent(None)
         for name, status in self._steps.items():
             row = QLabel(f'<span style="color:{dot_colour(status)}">●</span>&nbsp; {name}'
-                         + (" (skipped)" if status == STEP_SKIPPED else ""))
+                         + STEP_NOTE.get(status, ""))
             self._steps_box.addWidget(row)

@@ -44,8 +44,6 @@ def load_helper(path=DEV_HELPER):
 def test_parse_progress():
     p = parse_progress("@@PROGRESS 3 8 Checking the driver image\n")
     assert p == Progress(3, 8, "Checking the driver image")
-    assert p.percent_before == 25
-    assert parse_progress("@@PROGRESS 1 8 x").percent_before == 0
 
 
 @pytest.mark.parametrize("line", [
@@ -325,10 +323,10 @@ def test_action_runner_streams_progress(qapp, scenario):
     backend = FakeBackend(scenario("update-available"))
     lines, progress, done = _run_action(qapp, backend, "update")
     assert done == ("update", 20)
-    assert [p.step for p in progress] == list(range(1, 9))
-    assert progress[-1].message == "Setting the new kernel as the default"
+    assert [p.step for p in progress] == list(range(1, 12))
+    assert progress[-1].message == "Updating the graphics runtime for Flatpak apps"
     assert lines[0].startswith("[FAKE BACKEND]")
-    assert "[3/8] Checking the download" in lines
+    assert "[3/11] Checking the download" in lines
     assert not any(l.startswith("@@PROGRESS") for l in lines)
 
 
@@ -336,8 +334,8 @@ def test_action_runner_failure_exit(qapp, scenario):
     backend = FakeBackend(scenario("update-fails"))
     lines, progress, done = _run_action(qapp, backend, "update")
     assert done == ("update", 1)
-    assert progress[-1].step == 4
-    assert any("dnf transaction failed" in l for l in lines)
+    assert progress[-1].step == 3
+    assert any("expected one kmod-nvidia RPM" in l for l in lines)
 
 
 def test_action_runner_missing_program(qapp):
