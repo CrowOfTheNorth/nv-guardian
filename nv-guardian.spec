@@ -12,7 +12,7 @@
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        12%{?dist}
+Release:        13%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -198,6 +198,16 @@ fi
 %{_presetdir}/80-nv-guardian.preset
 
 %changelog
+* Mon Dec 07 2026 CrowOfTheNorth - 0.2.0~dev0-13
+- An update that was cut off is always noticed, also if the recovery at startup
+  failed or was cut off too. The app then offers the repair.
+- Fedora's basic graphics driver may also start if only a part of the NVIDIA
+  driver is left.
+- No more request to restart when the previous driver already runs.
+- Notifications have their buttons again, and none pops up for an update that's
+  already on the screen.
+- An update no longer stops now and then at "Checking the download".
+
 * Mon Dec 07 2026 CrowOfTheNorth - 0.2.0~dev0-12
 - One project, one name: the backend is now nv-guardian-cli, and its files,
   services and settings are called nv-guardian too.
