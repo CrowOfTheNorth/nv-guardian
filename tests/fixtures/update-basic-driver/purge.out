@@ -1,0 +1,11 @@
+==> Removing the anti-cheat kernel arguments nv-guardian-cli added: lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on
+    changed: boot entries (removed lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on)
+    removed: /etc/systemd/system/nv-guardian-check.service
+    removed: /etc/systemd/system/nv-guardian-check.timer
+    removed: /etc/systemd/system/nv-guardian-flatpak.service
+    removed: /usr/libexec/nv-guardian/helper
+    removed: /usr/share/polkit-1/actions/org.katahdin.nv-guardian.policy
+    removed: /etc/pki/nv-guardian/
+    removed: /var/lib/nv-guardian/
+    removed: /usr/local/sbin/nv-guardian-cli
+==> Everything nv-guardian-cli added is removed.

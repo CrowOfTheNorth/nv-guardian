@@ -38,6 +38,7 @@ from nv_guardian.backend import CHECK_ACTION
 from nv_guardian.constants import (
     APP_ID,
     APP_NAME,
+    BASIC_DRIVER_MARK,
     DRIVER_READY_TEXT,
     DRIVER_RECHECK_MS,
     CHECK_BUSY_TEXT,
@@ -74,6 +75,7 @@ from nv_guardian.snapshot import (
     friendly_time,
     is_test_computer,
     needs_repair,
+    on_basic_driver,
     popup_text,
     recovery_text,
     update_headline,
@@ -208,6 +210,7 @@ class AppController(QObject):
         self._tray_hint = False  # setup just finished; not said yet
         self._last_update = "update"  # or "update-without-copy"
         self._recovery_told: str | None = None  # the recovery a notification was sent for
+        self._basic_told = False  # an update that just ended with nouveau said so itself
         self._preview_loader = RemovalPreviewLoader(backend, self)
         self._preview_loader.loaded.connect(self._on_removal_preview)
         self._preview_for: dict = {}  # page waiting for a preview -> the driver it asked about
@@ -991,11 +994,14 @@ class AppController(QObject):
         self.home.show_recovery(text, restored)
         if st.recovery_at != self._recovery_told:
             self._recovery_told = st.recovery_at
-            self._notify_recovery(text, restored)
+            if not (on_basic_driver(st) and self._basic_told):  # the update's own result said it
+                self._notify_recovery(text, restored)
 
     def _notify_recovery(self, text: str, restored: bool) -> None:
         """Its button opens the Driver update page; the repair starts from there."""
         title, key = "NVIDIA driver update was interrupted", self._update_key()
+        if on_basic_driver(self.snapshot.status if self.snapshot else None):
+            title = "Your NVIDIA driver needs a repair"
         if not restored:
             self.notifications.notify_action(title, text, "Repair now", self.open_update_window, urgent=True)
         elif key is not None:
@@ -1052,6 +1058,8 @@ class AppController(QObject):
     def _on_action_finished(self, action: str, code: int) -> None:
         cancelled = code in PKEXEC_CANCELLED_EXITS
         updating = action in ("update", "update-without-copy")
+        if updating:
+            self._basic_told = BASIC_DRIVER_MARK in self.runner.left
         if updating and code == EXIT_UNAVAILABLE:
             self._wait_for_driver(True)
         elif updating and code in SUCCESS_EXITS:

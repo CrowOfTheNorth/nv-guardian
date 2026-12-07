@@ -111,6 +111,11 @@ RECOVERED = ("The last driver update was interrupted, for example by a power cut
 NOT_RECOVERED = ("The last driver update was interrupted, and NV Guardian couldn't put your previous "
                  "driver back completely. The repair puts this right and finishes the update.")
 
+BASIC_DRIVER = ("The last driver update didn't work, and NV Guardian couldn't put your previous NVIDIA "
+                "driver back. Until it's repaired, your computer uses Fedora's basic graphics driver: "
+                "it's slower, and games may not run. The next driver update fixes this. It needs an "
+                "internet connection.")
+
 
 NEEDS_REPAIR = "The last driver update needs a repair"
 
@@ -118,6 +123,11 @@ NEEDS_REPAIR = "The last driver update needs a repair"
 def needs_repair(st: StatusInfo | None) -> bool:
     """An update was cut off, and the previous driver isn't completely back."""
     return st is not None and bool(st.recovery) and st.recovery != "restored"
+
+
+def on_basic_driver(st: StatusInfo | None) -> bool:
+    """The NVIDIA driver couldn't be put back, and nouveau starts until the next update."""
+    return st is not None and st.recovery == "nouveau"
 
 
 def repair_label(av: AvailableInfo | None) -> str:
@@ -131,6 +141,8 @@ def recovery_text(st: StatusInfo | None) -> str:
     """What happened to an update that was cut off, or ""."""
     if st is None or not st.recovery:
         return ""
+    if on_basic_driver(st):
+        return BASIC_DRIVER
     return NOT_RECOVERED if needs_repair(st) else RECOVERED
 
 
@@ -190,7 +202,7 @@ def derive_tray_state(snap: Snapshot, *, busy: bool = False, checking: bool = Fa
 
     st, av = snap.status, snap.available
     if needs_repair(st):  # a restart wouldn't help
-        return TrayState(TRAY_WARNING, f"{NEEDS_REPAIR}.", [NOT_RECOVERED])
+        return TrayState(TRAY_WARNING, f"{NEEDS_REPAIR}.", [recovery_text(st)])
     if st is not None and st.reboot_required:
         return TrayState(TRAY_REBOOT, "Restart your computer to finish the driver update.")
 

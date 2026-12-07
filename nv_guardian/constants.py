@@ -45,6 +45,7 @@ EXIT_LEFTOVERS = 44     # something couldn't be put back; its LEFT_MARK lines sa
 EXIT_CONFLICT = 47      # the other driver can't be installed here; nothing was changed
 EXIT_KEPT = 48          # it failed, and the driver is still as it was
 LEFT_MARK = "@@LEFT "
+BASIC_DRIVER_MARK = "@@BASIC-DRIVER"  # the NVIDIA driver is gone; nouveau starts until the next update
 EXIT_KEY_IN_USE = 49    # mok-cleanup: something still needs the key; LEFT_MARK lines say what
 # "update" of a working driver stopped before it changed anything:
 EXIT_NO_COPY = 51       # no copy of the current driver to go back to
@@ -78,6 +79,12 @@ NOTHING_CHANGED_TEXT = {
 LEFTOVERS_TEXT = ("The install didn't work, and {app} couldn't put everything back. This is "
                   "still different from before:\n{left}\nTrying again first cleans up what's "
                   "left. If that doesn't help, please copy the details for a bug report.")
+BASIC_DRIVER_TEXT = (
+    f"The update didn't work, and {APP_NAME} couldn't put your previous NVIDIA driver back.\n\n"
+    "When you restart, your computer will use Fedora's basic graphics driver instead. It's slower, "
+    "and games may not run.\n\n"
+    "The next driver update fixes this. Connect to the internet, then click “Try again”, now or "
+    "after a restart.")
 
 
 NO_SPACE_TEXT = ("There isn't enough free disk space, so nothing was changed:\n{left}\n"
@@ -108,6 +115,8 @@ NO_COPY_REPAIR_ANYWAY = "Repair without a way back"
 
 def update_failed_text(code: int, left: list[str]) -> str | None:
     """Plain words for a failed ``update``, or None if there are none for it."""
+    if code == EXIT_LEFTOVERS and BASIC_DRIVER_MARK in left:
+        return BASIC_DRIVER_TEXT
     if code == EXIT_LEFTOVERS and left:
         return LEFTOVERS_TEXT.format(app=APP_NAME, left="\n".join(f"• {item}" for item in left))
     if code == EXIT_NO_SPACE and left:

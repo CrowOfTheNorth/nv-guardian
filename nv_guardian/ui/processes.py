@@ -17,7 +17,7 @@ import logging
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
 from nv_guardian.backend import Command, parse_progress
-from nv_guardian.constants import LEFT_MARK
+from nv_guardian.constants import BASIC_DRIVER_MARK, LEFT_MARK
 from nv_guardian.models import (
     CheckResult,
     KargsInfo,
@@ -117,6 +117,8 @@ class ActionRunner(QObject):
             self.progress.emit(prog)
             self.output.emit(f"[{prog.step}/{prog.total}] {prog.message}"
                              + (" (skipped)" if prog.skipped else ""))
+        elif line == BASIC_DRIVER_MARK:
+            self.left.append(line)
         elif line and not line.startswith(LEFT_MARK):
             self.output.emit(line)
         elif line:

@@ -163,6 +163,7 @@ KEYS_BEFORE=""
 GRUB_RESTORE=""
 UNDO_ACTIVE=0
 UNDO_LEFT=()
+NOUVEAU_ON=0   # the NVIDIA driver couldn't be put back, and Fedora's built-in one may start now
 UNDO_ALIVE_PID=""
 SWITCH_ACTIVE=0         # restore has begun to change packages
 SWITCH_SWAP=0           # ... including the driver's own
@@ -2275,6 +2276,7 @@ undo_install() {  # now|late
     until=$((until + UNDO_GRACE))
     while IFS= read -r f; do
       if on_esp "$f" || (( $(stat -c %Y "$f") <= until )); then continue; fi
+      if [[ -s $d/fallback ]] && grep -qxF "$(sha256sum "$f")" "$d/fallback"; then continue; fi   # that was nouveau_fallback
       printf '%s\n' "$f" >> "$t/later"
       if [[ $(stat -c %s "$f") -lt 1048576 ]]; then mkdir -p "$t/files$(dirname "$f")"; cp -a "$f" "$t/files$f"; fi
     done < <(watched_files | path_of)
@@ -2371,11 +2373,79 @@ undo_install() {  # now|late
     UNDO_LEFT+=("Fedora's built-in graphics driver (nouveau) is still turned off.")
   fi
   rm -rf "${t:?}"
+  if (( ${#UNDO_LEFT[@]} )); then nouveau_fallback; else nouveau_fallback_end; fi
   # The record is only kept if there's more to undo, for one more try by the next update.
   # (At startup that try is still to come: somebody has to start it.)
   if (( ${#UNDO_LEFT[@]} == 0 )) || [[ $mode == late && ! -e $d/tried-now ]]; then rm -rf "${d:?}"; fi
   if [[ $what == update ]]; then recover_off; fi
   undo_report "$mode"
+}
+
+# ---------------------------------------------------------------------------
+# The last resort after a failed undo: no NVIDIA driver is left, and the settings that
+# were put back keep nouveau off. Then nouveau may start, until the next update.
+# Never while any kernel in the boot menu has an NVIDIA module, or akmods could build one.
+# In the module settings, only the lines about nouveau are turned into comments, so
+# they can come back exactly. nova_core stays off: it has no display support yet.
+# ---------------------------------------------------------------------------
+readonly BLOCK_MARK="# nv-guardian, until the NVIDIA driver is back: "
+readonly BLOCK_RE='^[[:space:]]*(blacklist[[:space:]]+nouveau|install[[:space:]]+nouveau[[:space:]]+(/usr)?/bin/(true|false)|alias[[:space:]]+nouveau[[:space:]]+off|options[[:space:]]+nouveau[[:space:]]+modeset=0)[[:space:]]*(#.*)?$'
+readonly BLOCK_ARGS_RE='(^|[[:space:]])((rd\.driver|modprobe)\.blacklist=[^ ]*nouveau|nouveau\.modeset=0)'
+
+nouveau_blocked() { grep -rqsE --include='*.conf' "$BLOCK_RE" "${MODPROBE_DIRS[@]}" || grep -qE "$BLOCK_ARGS_RE" <<<"$(grubby_entries)"; }
+
+no_nvidia_anywhere() {
+  local f akmods
+  akmods=$(rpm -qa --qf '%{NEVRA}\n' 'akmod-nvidia*') && [[ -z $akmods ]] || return 1
+  for f in "$BOOT_DIR"/vmlinuz-*; do
+    if kernel_has_nvidia "${f##*/vmlinuz-}"; then return 1; fi
+  done
+}
+
+nouveau_fallback() {
+  local k f t img a drop=(nouveau.modeset=0)
+  NOUVEAU_ON=0
+  k=$(grubby --default-kernel 2>/dev/null) && k=${k##*/vmlinuz-} || return 0
+  if [[ -z $k ]] || ! no_nvidia_anywhere || ! nouveau_blocked; then return 0; fi
+  [[ -n $(find "$MODULES_DIR/$k" -name 'nouveau.ko*' -print -quit 2>/dev/null) ]] || return 0
+  t=$(mktemp -d) || return 0
+  img="$BOOT_DIR/initramfs-$k.img"
+  log "There's no NVIDIA driver left, so Fedora's built-in driver (nouveau) may start until the next update"
+  watched_files > "$t/before"
+  while IFS= read -r f; do
+    if sed -E "s%$BLOCK_RE%$BLOCK_MARK&%" "$f" > "$t/new" && install_over "$t/new" "$f"; then info "changed: $f (nouveau isn't kept off any more)"; fi
+  done < <(grep -rlsE --include='*.conf' "$BLOCK_RE" "${MODPROBE_DIRS[@]}")
+  for a in "${NOUVEAU_OFF_ARGS[@]}"; do if [[ $a == *nouveau* ]]; then drop+=("$a"); fi; done
+  grubby --update-kernel=ALL --remove-args="${drop[*]}" >/dev/null || true
+  drop_cmdline_tokens "$GRUB_DEFAULTS" "${drop[@]}"
+  drop_cmdline_tokens "$KERNEL_CMDLINE" "${drop[@]}"
+  # The old image may still start the NVIDIA module. If a new one can't be built, one
+  # without it will do: the real module settings are read after it.
+  if nouveau_blocked; then
+    UNDO_LEFT+=("Fedora's built-in graphics driver (nouveau) couldn't be turned on.")
+  elif ( trap - EXIT; UPDATING_FROM=$k; build_startup_image "$k" ) \
+       || { startup_image_ok "$img" "$k" && ! grep -qE '/nvidia[^/]*\.ko' "$WORKDIR/lsinitrd"; }; then
+    NOUVEAU_ON=1
+  else
+    UNDO_LEFT+=("The startup image of kernel $k couldn't be prepared for Fedora's built-in graphics driver.")
+  fi
+  # For the next undo: these changes are ours, not somebody else's.
+  if [[ -d $STATE_DIR/undo ]]; then watched_files | LC_ALL=C comm -13 "$t/before" - > "$STATE_DIR/undo/fallback"; fi
+  rm -rf "${t:?}"; sync
+  if (( NOUVEAU_ON )); then save_recovery nouveau; fi
+}
+
+# The NVIDIA driver is back: keep nouveau off again. Nothing to do without our mark, or
+# while there's still no driver (an install after the fallback failed and was undone).
+nouveau_fallback_end() {
+  local f t any=0
+  if no_nvidia_anywhere; then return 0; fi
+  t=$(mktemp) || return 1
+  while IFS= read -r f; do
+    if sed "s%^$BLOCK_MARK%%" "$f" > "$t" && install_over "$t" "$f"; then any=1; info "changed: $f (nouveau is kept off again)"; fi
+  done < <(grep -rlsF --include='*.conf' "$BLOCK_MARK" "${MODPROBE_DIRS[@]}")
+  rm -f "${t:?}"
+  if (( any )) && command -v nvidia-boot-update >/dev/null; then nvidia-boot-update post || true; fi
 }
 
 undo_report() {  # late: for the log only, the install goes on
@@ -2389,6 +2459,10 @@ undo_report() {  # late: for the log only, the install goes on
     printf '    %s\n' "$line" >&2
     if (( PROGRESS )) && [[ ${1:-} != late ]]; then printf '@@LEFT %s\n' "$line"; fi
   done
+  if (( NOUVEAU_ON )); then
+    warn "your computer will start with Fedora's basic graphics driver (nouveau). The next update puts the NVIDIA driver back: sudo $PROG update"
+    if (( PROGRESS )) && [[ ${1:-} != late ]]; then printf '@@BASIC-DRIVER\n'; fi
+  fi
   return 1
 }
 
@@ -2404,7 +2478,9 @@ failed_update_default() {
   warn "update failed; putting the boot default back to $GRUB_RESTORE"
   grubby --set-default "$GRUB_RESTORE" >/dev/null 2>&1 || true
   if kernel_has_nvidia "$was" || ! nouveau_off; then return 0; fi
-  UNDO_LEFT=("Fedora's built-in graphics driver (nouveau) is turned off, and kernel $was has no NVIDIA driver.")
+  UNDO_LEFT=("Kernel $was has no NVIDIA driver.")
+  nouveau_fallback
+  if (( ! NOUVEAU_ON )); then UNDO_LEFT+=("Fedora's built-in graphics driver (nouveau) is turned off."); fi
   undo_report
 }
 
@@ -2471,7 +2547,7 @@ cmd_recover() {
     echo "$old $INST_DRIVER" > "$REBOOT_FLAG"
     info "Restart once more to use it."
   fi
-  if (( rc )); then save_recovery incomplete; else save_recovery restored; fi
+  if (( NOUVEAU_ON )); then save_recovery nouveau; elif (( rc )); then save_recovery incomplete; else save_recovery restored; fi
   recover_off
   return "$rc"
 }
@@ -2679,6 +2755,7 @@ cmd_update() {
   fi
 
   progress 8 "$UPDATE_STEPS" "Preparing the system to start with the new driver"
+  nouveau_fallback_end
   log "Rebuilding initramfs for $KVER"
   depmod -a "$KVER" || die "depmod failed for $KVER"
   build_startup_image "$KVER"
@@ -4647,7 +4724,8 @@ cmd_status() {
     printf '"flatpak_nvidia_runtimes":%s,' "$(json_bool "$fpruntimes")"
     printf '"test_no_gpu":%s,' "$(json_bool "$(( ${TEST_NO_GPU:-0} == 1 ))")"
     printf '"flatpak_sync_pending":%s,' "$(json_opt "$(cat "$(fp_pending_file)" 2>/dev/null || true)")"
-    # How the last recovery at startup went: restored, incomplete or unfinished.
+    # How the last recovery at startup went: restored, incomplete or unfinished. nouveau: also
+    # after a failed update, there's no NVIDIA driver and Fedora's built-in one starts.
     local rleft=()
     mapfile -t rleft < <(sed -n 's/^LEFT=//p' "$STATE_DIR/recovery" 2>/dev/null)
     if [[ -s $STATE_DIR/recovery ]]; then

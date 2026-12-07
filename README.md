@@ -221,6 +221,7 @@ driver update. Scenarios in `tests/fixtures/`:
 | `update-fails` | Update stops at step 3, log opens, **Try again** |
 | `update-no-copy` | Update now pauses ("Waiting for your choice") and asks "Update without a way back?", with **Not now** as the default |
 | `update-interrupted` | An update was cut off and couldn't be undone completely: Home, the tray and a notification say so; **Repair and update to 625.12.04** shows 12 steps |
+| `update-basic-driver` | The NVIDIA driver couldn't be put back, so Fedora's basic graphics driver is running: Home, the tray and a notification say so, and the repair puts the NVIDIA driver back |
 | `setup-incomplete` | Warning; Game compatibility shows two ✘ items; Setup opens at the startup settings |
 | `setup-fresh` | RPM Fusion driver: walk the whole switch, from "What will happen" to the final screen (see below) |
 | `setup-key-missed` | Restarted but the blue screen was missed: "The security key wasn't added", try again |

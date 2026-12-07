@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from nv_guardian.backend import Progress
 from nv_guardian.constants import (
+    BASIC_DRIVER_MARK,
     CHECKING_TEXT,
     EXIT_NO_COPY,
     EXIT_REBOOT_REQUIRED,
@@ -73,9 +74,10 @@ from nv_guardian.constants import (
 from nv_guardian.models import AvailableInfo, StatusInfo
 from nv_guardian.snapshot import (
     HELD_SECURITY_TEXT,
-    NOT_RECOVERED,
     driver_changes,
     includes_system_update,
+    on_basic_driver,
+    recovery_text,
     repair_label,
 )
 from nv_guardian.ui.main_window import PAGE_UPDATE, bold_font, title_font
@@ -105,6 +107,8 @@ REPAIR_RUNNING_TITLE = "Repairing the interrupted update"
 INSTALLED_TITLE = "Update installed. Restart to finish."
 REPAIR_DONE_TITLE = "The repair is finished"
 REPAIR_NOTE = "This also finishes the update that was interrupted."
+BASIC_RUNNING_TITLE = "Putting the NVIDIA driver back"
+BASIC_NOTE = "This puts the NVIDIA driver back."
 WHAT_HAPPENS_TITLE, WHAT_INSTALLED_TITLE = "What happens", "What was installed"
 UNVERIFIED_TITLE = "New drivers can't be verified"
 NOTES_LINK_TEXT = "View NVIDIA's release notes"
@@ -232,6 +236,7 @@ class UpdatePage(QObject):
         self.end_state: str | None = None
         self.has_update = False
         self.repair = False
+        self._basic = False  # the repair puts the NVIDIA driver back
         self.checking = False
         self._current = ("unknown", "unknown")  # driver and kernel before the update
         self._gpu = self._builds = ""
@@ -259,6 +264,7 @@ class UpdatePage(QObject):
         then be None (no details are shown)."""
         if not self.running:
             self.repair = repair
+            self._basic = on_basic_driver(status)
             self._fill(available, status, gpu, default_snooze_days)
         if not present:
             return
@@ -323,7 +329,7 @@ class UpdatePage(QObject):
         self.running = True
         self.end_state = None
         if self.repair:
-            self.header_label.setText(REPAIR_RUNNING_TITLE)
+            self.header_label.setText(BASIC_RUNNING_TITLE if self._basic else REPAIR_RUNNING_TITLE)
         # The undo adds a row, unless the run that asked the question already did it.
         undone = any(s.startswith("Undoing an earlier") for s in self._progress_box.statuses())
         self._progress_box.reset(expected=1 if self.repair and not undone else 0)
@@ -360,7 +366,7 @@ class UpdatePage(QObject):
             self.end_state = END_FAILED
             self._progress_box.finish(False, undone=code == EXIT_UNDONE,
                                       stopped=code == EXIT_UPDATES_FIRST)
-            self.set_details_visible(code not in NOTHING_CHANGED_TEXT)
+            self.set_details_visible(code not in NOTHING_CHANGED_TEXT and BASIC_DRIVER_MARK not in left)
         if self.end_state == END_DONE:  # nothing new was installed
             self.versions_label.setVisible(False)
         if self.end_state == END_REBOOT:
@@ -385,7 +391,9 @@ class UpdatePage(QObject):
             self.not_now_button.setFocus()
         else:
             # Retry is allowed after a cancel or failure, never after success.
-            self._set_buttons(update=True, choices=not self.repair, discover=code == EXIT_UPDATES_FIRST)
+            basic = BASIC_DRIVER_MARK in left
+            self._set_buttons(update=True, choices=not self.repair and not basic, reboot=basic,
+                              discover=code == EXIT_UPDATES_FIRST)
             self.update_button.setText(retry_label(code) if self.end_state == END_FAILED else self._start_text)
         log.info("update finished: exit %s -> %s", code, self.end_state)
 
@@ -467,7 +475,8 @@ class UpdatePage(QObject):
                 self.versions_label.setText(self.header_label.text())
                 self.versions_label.setVisible(True)
             self.header_label.setText(REPAIR_TITLE)
-            self.subtitle_label.setText(REPAIR_NOTE if av is not None else NOT_RECOVERED)
+            self.subtitle_label.setText((BASIC_NOTE if self._basic else REPAIR_NOTE) if av is not None
+                                        else recovery_text(st))
             self.subtitle_label.setVisible(True)
         self.end_state = None
         self._progress_box.reset()

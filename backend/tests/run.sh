@@ -1604,6 +1604,10 @@ grubby() {
                   printf 'kernel="/boot/vmlinuz-%s"\nargs="%s"\n' "$e" "$(sed -n 's/^options //p' "$BOOT_DIR/loader/entries/id-$e.conf")"
                 done ;;
     --info=*) e=${1##*/vmlinuz-}; [[ ! -e $BOOT_DIR/loader/entries/id-$e.conf ]] || echo "kernel=\"/boot/vmlinuz-$e\"" ;;
+    --update-kernel=ALL) if [[ $2 == --remove-args=* ]]; then
+                  echo "args off" >> "$U/log"
+                  for e in ${2#*=}; do sed -i -E "s/ $e( |\$)/\\1/" "$BOOT_DIR"/loader/entries/*.conf; done
+                fi ;;
     --set-default) echo "grubby $*" >> "$U/log"; sed -i "s/^saved_entry=.*/saved_entry=id-${2##*/vmlinuz-}/" "$BOOT_DIR/grub2/grubenv" ;;
     *) echo "grubby $*" >> "$U/log" ;;
   esac
@@ -2119,6 +2123,64 @@ done
 for how in none old-image-unsigned old-image-other; do
   working_machine; touch "$U/dracut-fails" "$U/$how"; if [[ $how != none ]]; then touch "$U/old-image"; fi; sn "$T/up-damage.sh" update --yes --progress
   expect "damaged, online, but the download is no good ($how): never installed" eval '[[ $RC = 44 ]] && ! grep -q ^back "$U/log" && grep -qx "@@LEFT The saved copy of the previous driver is damaged, and that version couldn.t be downloaded again." <<<"$OUT"'
+done
+
+# The driver can't be put back: nouveau may start, until the next update. Never otherwise.
+OFF="rd.driver.blacklist=nouveau,nova-core"
+blocked_machine() {  # as after a real install: module settings and arguments keep nouveau off
+  working_machine; touch "$M/lib-modules/$OK_/nouveau.ko.xz"
+  printf 'blacklist nouveau\nblacklist nova_core\noptions nvidia x=1\n' > "$M/usr-modprobe.d/nvidia.conf"
+  printf '# a guide said so\nblacklist nouveau  # old\noptions nouveau modeset=0\n' > "$M/etc-modprobe.d/guide.conf"
+  echo "options ro my.arg=1 $OFF quiet" > "$M/boot/loader/entries/id-$OK_.conf"
+  echo "GRUB_CMDLINE_LINUX=\"my.arg=1 $OFF quiet\"" > "$T/grub"; echo "ro my.arg=1 $OFF quiet" > "$T/kernel_cmdline"
+  machine_state > "$U/before"
+}
+fallback_on() {
+  ! grep -rqE '^(blacklist|options) +nouveau' "$M"/*-modprobe.d && ! grep -rq 'blacklist=' "$M/boot/loader" "$T/grub" "$T/kernel_cmdline" \
+    && grep -q '^options ro .*my.arg=1' "$M/boot/loader/entries/id-$OK_.conf" \
+    && grep -qx RESULT=nouveau "$T/state/recovery"
+}
+no_fallback() { [[ $OUT$ERR != *BASIC-DRIVER* && $OUT$ERR != *"basic graphics driver"* ]] && ! grep -q "args off" "$U/log" && ! grep -rq "until the NVIDIA driver is back" "$M" && ! grep -qs RESULT=nouveau "$T/state/recovery"; }
+blocked_machine; touch "$U/dracut-fails" "$U/no-net"; sn "$T/up-damage.sh" update --yes --progress
+expect "only what's about nouveau went" eval 'grep -qx "options ro my.arg=1 quiet" "$M/boot/loader/entries/id-$OK_.conf" && grep -qx "blacklist nova_core" "$M/usr-modprobe.d/nvidia.conf"'
+expect "no way back to the driver: nouveau may start, and the app is told" eval '[[ $RC = 44 ]] && fallback_on && grep -qx "@@BASIC-DRIVER" <<<"$OUT" && grep -q "The next update puts the NVIDIA driver back" <<<"$ERR"'
+sn "$T/up.sh" status --json
+expect "status says so too" test "$(jqv .recovery.result)" = nouveau
+rm "${U:?}/dracut-fails" "${U:?}/no-net"; touch "$U/old-image" "$U/resolve-fails"; update
+expect "next update, online: the old driver and every block are back first, exactly" eval '[[ $RC = 42 ]] && all_back && grep -qx RESULT=restored "$T/state/recovery"'
+blocked_machine; touch "$U/dracut-fails" "$U/no-net"; sn "$T/up-damage.sh" update --yes --progress
+touch -d '3 hours ago' "$T/state/undo/alive"; rm "${U:?}/dracut-fails" "${U:?}/no-net"; touch "$U/old-image" "$U/resolve-fails"; update
+expect "the same hours later: our own changes aren't taken for somebody else's" eval '[[ $RC = 42 ]] && all_back'
+blocked_machine; touch "$U/dracut-fails" "$U/no-net"; sn "$T/up-damage.sh" update --yes --progress
+touch -d '3 hours ago' "$T/state/undo/alive"; echo "# mine" >> "$M/etc-modprobe.d/guide.conf"; rm "${U:?}/dracut-fails" "${U:?}/no-net"; touch "$U/old-image" "$U/resolve-fails"; update
+expect "a file the user changed since keeps the change, and blocks again" eval '[[ $RC = 42 ]] && grep -qx "# mine" "$M/etc-modprobe.d/guide.conf" && grep -qx "options nouveau modeset=0" "$M/etc-modprobe.d/guide.conf"'
+# Still offline the next time, and then an install that fails as well.
+blocked_machine; touch "$U/dracut-fails" "$U/no-net"; sn "$T/up-damage.sh" update --yes --progress; touch "$U/offline" "$U/offline-fedora"; update
+expect "next update still offline: nouveau may still start" eval '[[ $RC != 0 && $RC != 20 ]] && fallback_on'
+rm -f "${U:?}/working" "${U:?}/no-net" "${U:?}/offline" "${U:?}/offline-fedora"; update
+expect "an install after that fails and is undone: nouveau may still start" eval '[[ $RC = 43 ]] && fallback_on'
+rm "${U:?}/dracut-fails"; update
+expect "the next good install ends it: every block is back, the message is gone" eval '[[ $RC = 20 && ! -e $T/state/recovery ]] && grep -q "^blacklist nouveau" "$M/usr-modprobe.d/nvidia.conf" && grep -qx "options nouveau modeset=0" "$M/etc-modprobe.d/guide.conf" && ! grep -rq "until the NVIDIA driver is back" "$M"'
+blocked_machine; touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-image"; touch "$U/no-net"; echo x >> "$COPY/rpms/nvidia-driver-610.1-1.fc45.x86_64.rpm"; recover
+expect "the same at startup after a power cut" eval '[[ $RC = 44 ]] && fallback_on && service_is disable'
+blocked_machine; rm -rf "${COPY:?}"; touch "$U/dracut-fails"; printf 'depmod() { rm -f "$MODULES_DIR/$NK/nvidia.ko.xz"; }\n' | cat "$T/up.sh" - > "$T/up-nomodule.sh"; sn "$T/up-nomodule.sh" update --yes --progress --without-copy
+expect "updated without a way back, and no module is left: nouveau may start" eval '[[ $RC = 44 ]] && fallback_on && grep -qx "@@BASIC-DRIVER" <<<"$OUT"'
+for why in none kernel-fails install-fails dracut-fails one-script-fails; do
+  blocked_machine; touch "$U/$why"; update
+  expect "the driver is fine ($why): nouveau stays off" eval '[[ $RC = 20 || $RC = 43 ]] && no_fallback && grep -q "^blacklist nouveau" "$M/usr-modprobe.d/nvidia.conf"'
+done
+blocked_machine; touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-image"; recover
+expect "the driver is fine (recovered at startup): nouveau stays off" eval '[[ $RC = 0 ]] && no_fallback && all_back'
+blocked_machine; rm -rf "${COPY:?}"; touch "$U/dracut-fails"; sn "$T/up.sh" update --yes --progress --without-copy
+expect "a kernel with the new module can start: nouveau stays off" no_fallback
+for why in module no-nouveau; do
+  blocked_machine; touch "$U/dracut-fails" "$U/no-net"
+  case $why in
+    module) mkdir -p "$M/lib-modules/7.1.1"; touch "$M/lib-modules/7.1.1/nvidia.ko" "$M/boot/vmlinuz-7.1.1" ;;
+    no-nouveau) rm "$M/lib-modules/$OK_/nouveau.ko.xz" ;;
+  esac
+  sn "$T/up-damage.sh" update --yes --progress
+  expect "undo fails, but ($why): the settings aren't touched" eval '[[ $RC = 44 ]] && no_fallback'
 done
 
 # Power cuts, and what the service does at the next start.
