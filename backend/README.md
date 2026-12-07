@@ -171,7 +171,8 @@ driver. After a failure before the switch, two harmless things can stay: the key
 `restore --to nouveau` first makes sure the kernel has nouveau and does a test run
 of the removal. Then it removes the NVIDIA packages, takes out the kernel
 arguments that blacklist nouveau, rebuilds the startup images and removes
-the Flatpak NVIDIA runtimes. (Going to RPM Fusion leaves them.) Exit codes 44, 47 and
+the Flatpak NVIDIA runtimes. Other arguments stay, such as `nvidia-drm.modeset=1` or
+`modprobe.blacklist=nova_core`: the driver doesn't add those, so they're the user's own. (Going to RPM Fusion leaves them.) Exit codes 44, 47 and
 48 mean the same as above.
 
 Either way the dnf.conf hold is put back byte for byte, the timers are
@@ -265,7 +266,7 @@ one JSON object; human messages go to stderr.
 
 | Command | Root? | Output |
 |---|---|---|
-| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `protected`, `rpmfusion_enabled` (its non-free repo), `nvidia_gpu`, `nvidia_packages`, `flatpak_nvidia_runtimes`, `flatpak_sync_pending`, `recovery{result,at,left[]}` or `null`, `test_no_gpu`. Fields that can't be read are `null`. `kernel_mismatch`: the driver in charge, or the installed module, is for another kernel than the running or managed one. |
+| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `old_tool_files{}` (per old tool, the files and units that would be removed), `protected`, `rpmfusion_enabled` (its non-free repo), `nvidia_gpu`, `nvidia_packages`, `flatpak_nvidia_runtimes`, `flatpak_sync_pending`, `recovery{result,at,left[]}` or `null`, `test_no_gpu`. Fields that can't be read are `null`. `kernel_mismatch`: the driver in charge, or the installed module, is for another kernel than the running or managed one. |
 | `check --json` | no | `overall` (`pass`/`warn`/`fail`), `fails`, `warns`, `checks[]` of `{id, status, message, fix_hint}`. Stable ids: `secure_boot`, `tpm`, `iommu`, `lockdown`, `kexec`, `bpf_lsm`, `unsigned_modules`, `module_signer`, `foreign_mok`, `akmod_installed`, `gpu_blacklist`, `kargs`, `flatpak_runtime`. |
 | `check-update --json` | yes | Same object it writes to `/var/lib/nv-guardian/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `kernel_available` (can the exact kernel be had? `null` = couldn't find out), `kernel_source` (`installed`, `repos`, `archive`, `koji`), `flatpak_runtime_available`, `note`, `unverified` (true: the image isn't signed with the Universal Blue key this version knows; `update_available` is then `null`), `error`. An update whose kernel can't be had is not reported as available. |
 | `can-install --json` | no | `can_install` (true/false/null), `kernel`, `kernel_source`, `image`, `error`. A quick look at whether `update` could get the driver and its kernel now; downloads no packages. |
@@ -292,8 +293,8 @@ that there's no card, with `test_no_gpu`); another restart won't help by itself.
 once the runtimes match or if there are none.
 
 `status --json` also reports `boot_id` (this boot) and `requested_in_boot`
-(`enroll`, `delete`, `kargs`): the boot in which `setup`, `mok-cleanup` or
-`kargs --apply` last queued its change. Same boot → restart to finish;
+(`enroll`, `delete`, `kargs`, `updates`): the boot in which `setup`, `mok-cleanup`,
+`kargs --apply` or `fedora-updates` last made its change. Same boot → restart to finish;
 different boot and still not done → the change didn't take (for example
 the blue MOK screen was missed), so offer to try again. Stored in
 `/var/lib/nv-guardian/requests`.
@@ -308,6 +309,8 @@ the running step failed and is being undone. With exit code 44, each `@@LEFT <te
 line names one thing that couldn't be put back or, for `restore`, says how the PC is now.
 `@@BASIC-DRIVER` after them: there's no NVIDIA driver any more, and nouveau starts until the next `update`.
 With exit code 52, each names a disk without enough free space.
+With exit code 45, `update --progress` adds `@@UPDATES <count> <size>`, as dnf gives them
+(`@@UPDATES 212 1.4 GiB`), if dnf could work them out. `fedora-updates --progress` has the same `@@PROGRESS` lines.
 `mok-cleanup --progress` only adds `@@LEFT <name>` lines, with exit code 49: what still needs the key.
 
 `recovery` in `status --json` is there after an update was cut off or couldn't be undone:
@@ -361,6 +364,16 @@ The install adds no recommended packages and never updates the rest of the
 system along the way. If the driver needs newer versions of packages that are
 already installed, `update` stops (exit 45) and asks for Fedora's updates first.
 On a first install it finds that out before the big download.
+
+`fedora-updates` installs them: a normal `dnf upgrade` of the whole system, so the hold still
+applies. It downloads everything first. Once the install has begun, closing the app or the
+terminal doesn't stop it.
+
+### More time at the blue screen
+
+`restart --mok-timeout N` (10 to 30) restarts the computer and has the blue screen wait N
+seconds for a key instead of 10. It counts for one start: MokManager deletes the setting when it
+reads it. If it can't be set, the computer isn't restarted.
 
 ### When an install fails
 
@@ -425,11 +438,11 @@ download may take 5 minutes.
 | 1 | error |
 | 2 | usage error |
 | 10 | update available (`check-update`) |
-| 20 | done, restart required (`update`, `setup`, `mok-cleanup`, `kargs`, `restore`, `remove-key`, `status`) |
+| 20 | done, restart required (`update`, `setup`, `mok-cleanup`, `kargs`, `restore`, `remove-key`, `fedora-updates`, `status`) |
 | 30 | setup incomplete (`check`, `kargs`, `mok-cleanup --json`) |
 | 40 | not available right now: no driver image for this Fedora version, or Fedora doesn't offer its exact kernel (`update`, `can-install`) or that kernel's `kernel-devel` (`restore`). Nothing was changed |
 | 41 | a signature is missing, wrong or can't be checked (`update`, `check-update`). Nothing was changed |
-| 42 | a download or the test run of the install failed (`update`, `restore`). Nothing was changed |
+| 42 | a download or the test run of the install failed (`update`, `restore`, `fedora-updates`). Nothing was changed |
 | 43 | it failed part way and was undone; everything is as it was before (`update`) |
 | 44 | it failed part way and something couldn't be put back; the output lists it (`update`), or says how it is now (`restore`) |
 | 45 | Fedora's updates have to be installed first (`update`, `restore`). Nothing was changed |
@@ -437,7 +450,7 @@ download may take 5 minutes.
 | 47 | the other driver can't be installed on this computer (`restore`). Nothing was changed |
 | 48 | `restore` failed, but the driver and the hold are still as they were |
 | 49 | a key that would be removed is still needed by something installed, e.g. RPM Fusion's driver; the output lists it (`mok-cleanup`). Nothing was changed |
-| 50 | another run is still in progress after waiting a minute (`check-update`) or 30 minutes (`update`). Nothing was changed |
+| 50 | another run is still in progress after waiting a minute (`check-update`) or 30 minutes (`update`, `fedora-updates`). Nothing was changed |
 | 51 | there's no copy of the current driver to go back to (`update`; see `--without-copy`). Nothing was changed |
 | 52 | not enough free disk space (`update`). Nothing was changed |
 

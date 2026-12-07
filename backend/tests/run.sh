@@ -604,6 +604,7 @@ expect "mok-cleanup records the boot that queued deletion" grep -qx 'DELETE=boot
 expect "mok-cleanup keeps the enrollment record" grep -qx 'ENROLL=boot-A' "$T/state/requests"
 sn "$T/req.sh" status --json
 expect "status --json: enroll request boot" test "$(jqv '.requested_in_boot.enroll')" = boot-A
+expect "status --json: no updates request, no old tools' files" test "$(jqv '.requested_in_boot.updates'),$(jqv '.old_tool_files | map(length) | add')" = null,0
 expect "status --json: delete request boot" test "$(jqv '.requested_in_boot.delete')" = boot-B
 expect "requests file is world-readable" test "$(stat -c %a "$T/state/requests")" = 644
 echo "boot-C" > "$T/boot_id"
@@ -944,6 +945,73 @@ expect "remove: daemon-reload fails: exit 1" test "$RC" = 1
 expect "remove: rollback puts every file back byte for byte" old_unchanged
 expect "remove: rollback keeps the script executable" test -x "$T/old/sbin/fortnite-on-linux"
 expect "remove: rollback says so" grep -q 'undone: put' <<<"$OUT"
+
+# The list the app shows is what the removal deletes.
+for tool in fortnite-on-linux nvidia-flatpak-sync; do
+  old_reset; mkdir -p "$T/old/fortnite-data" "$T/old/bin" "$T/old/log"
+  echo "nvidia-flatpak-sync.sh" > "$T/old/units/nvidia-flatpak-sync.service"; echo "# nvidia-flatpak-sync" > "$T/old/bin/nvidia-flatpak-sync.sh"
+  echo x > "$T/old/log/nvidia-flatpak-sync.log"
+  printf 'source "$SN_T/rm-old.sh"\nowner_uid() { echo 0; }\n' > "$T/rm-list.sh"
+  printf 'source "$SN_T/rm-old.sh"\nmain() { old_tool_files "$@"; }\n' > "$T/list-old.sh"
+  sn "$T/list-old.sh" "$tool"; listed=$(sort <<<"$OUT")
+  sn "$T/rm-list.sh" "remove-$tool" --yes
+  expect "$tool: the list is exactly what gets removed" test -n "$listed" -a "$(sed -n 's/^    removed: //p' <<<"$OUT" | sort)" = "$listed"
+done
+old_reset
+
+# ---------------------------------------------------------------------------
+echo "# fedora-updates"
+cat > "$T/fu.sh" <<'EOF'
+source "$SN_T/common.sh"
+WORK_BASE="$SN_T/tmp"
+rpm() { cat "$SN_T/fu/pkgs"; }
+dnf() {
+  echo "dnf $*" >> "$SN_T/fu/calls"
+  case "$*" in
+    *--assumeno*) if [[ -e $SN_T/fu/none ]]; then echo "Nothing to do."; return 0; fi; cat "$SN_T/fu/upgrade"; return 1 ;;
+    *--downloadonly*) [[ ! -e $SN_T/fu/offline ]] ;;
+    *) if [[ -e $SN_T/fu/front-end-dies ]]; then kill -TERM $$; kill -HUP $$; fi
+       [[ ! -e $SN_T/fu/refused ]] || { echo "Transaction failed"; return 1; }
+       echo curl-8.21.0-12.fc45.x86_64 > "$SN_T/fu/pkgs"
+       if [[ -e $SN_T/fu/script ]]; then echo ">>> [RPM] %posttrans(x) scriptlet failed, exit status 1"; fi ;;
+  esac
+}
+EOF
+fu() {  # FLAG...
+  rm -rf "${T:?}/fu" "${T:?}/state"; mkdir -p "$T/fu" "$T/state"; echo boot-U > "$M/boot_id"
+  echo curl-8.21.0-10.fc45.x86_64 > "$T/fu/pkgs"; printf ' Upgrading:  2 packages\nNeed to download 729 KiB.\n' > "$T/fu/upgrade"
+  local f; for f in "$@"; do touch "$T/fu/$f"; done
+  sn "$T/fu.sh" fedora-updates --yes --progress
+}
+fu_untouched() { [[ $(cat "$T/fu/pkgs") == *-10.fc45* && ! -e $T/state/requests ]]; }
+fu
+expect "fedora-updates: exit 20, restart recorded" test "$RC:$(cat "$T/state/requests")" = "20:UPDATES=boot-U"
+expect "fedora-updates: looks, downloads, then installs" test "$(paste -sd'|' "$T/fu/calls")" = "dnf upgrade --refresh --assumeno|dnf upgrade -y --downloadonly|dnf upgrade -y"
+expect "fedora-updates: the size is dnf's" grep -qx "@@PROGRESS 2 3 Downloading 2 updates (729 KiB)" <<<"$OUT"
+fu none;    expect "fedora-updates, none: exit 0, no restart" eval '[[ $RC = 0 ]] && fu_untouched'
+fu offline; expect "fedora-updates, download fails: exit 42, nothing installed" eval '[[ $RC = 42 && $(wc -l < "$T/fu/calls") = 2 ]] && fu_untouched'
+fu refused; expect "fedora-updates, dnf refuses: exit 42, nothing changed" eval '[[ $RC = 42 ]] && fu_untouched'
+fu script;  expect "fedora-updates, a package script fails: exit 1, but a restart is due" test "$RC:$(cat "$T/state/requests")" = "1:UPDATES=boot-U"
+fu front-end-dies; expect "fedora-updates: finishes if the app is gone" test "$RC:$(cat "$T/state/requests")" = "20:UPDATES=boot-U"
+sn "$T/fu.sh" fedora-updates --json; expect "fedora-updates --json: usage error" test "$RC" = 2
+
+echo "# restart --mok-timeout"
+cat > "$T/rs.sh" <<'EOF'
+source "$SN_T/common.sh"
+have_efi() { return 0; }
+mokutil() { echo "mokutil $*" >> "$SN_T/rs_calls"; [[ ! -e $SN_T/rs_fails ]]; }
+systemctl() { echo "systemctl $*" >> "$SN_T/rs_calls"; }
+EOF
+: > "$T/rs_calls"; sn "$T/rs.sh" restart --mok-timeout 25
+expect "restart: sets the timeout, then restarts" test "$RC:$(paste -sd'|' "$T/rs_calls")" = "0:mokutil --timeout 25|systemctl reboot"
+: > "$T/rs_calls"
+for n in 9 31 -1 08 abc 100; do sn "$T/rs.sh" restart --mok-timeout "$n"; expect "restart --mok-timeout $n: usage error" test "$RC" = 2; done
+sn "$T/rs.sh" restart; expect "restart without a timeout: usage error" test "$RC" = 2
+sn "$T/rs.sh" status --mok-timeout 20; expect "--mok-timeout elsewhere: usage error" test "$RC" = 2
+expect "... and none of them did anything" test ! -s "$T/rs_calls"
+touch "$T/rs_fails"; sn "$T/rs.sh" restart --mok-timeout 25
+expect "restart: the timeout can't be set, so no restart" test "$RC:$(cat "$T/rs_calls")" = "1:mokutil --timeout 25"
+rm -rf "${T:?}/fu" "${T:?}/state" "${T:?}/rs_fails" "${M:?}/boot_id"
 
 # ---------------------------------------------------------------------------
 echo "# restore --password-stdin"
@@ -1944,6 +2012,7 @@ rpm() {
 }
 dnf() {
   if [[ $1 == --dump-main-config ]]; then echo "installonly_limit = 3"; return; fi
+  if [[ $* == "upgrade --assumeno" ]]; then cat "$U/upgrade" 2>/dev/null; return 1; fi
   [[ $1 == --setopt=disable_excludes=\* ]] || { echo "excludes not lifted: $*" >> "$U/log"; return 1; }
   local k a store="" files=()
   for a in "$@"; do case $a in --store=*) store=${a#*=} ;; /*.rpm) files+=("$a") ;; esac; done
@@ -2214,6 +2283,28 @@ expect "cut off, running the new kernel: it stays, without the driver" eval 'gre
 new_machine; offer koji fedora; touch "$U/needs-updates"; update
 expect "missing updates: exit 45 before the big download" eval '[[ $RC = 45 && ! -s $U/fetched ]] && untouched && as_before'
 expect "missing updates: says what to do, and which packages" eval 'grep -q "Install Fedora.s updates first" <<<"$ERR" && grep -q "glibc-2.44-2.fc45.x86_64" <<<"$OUT"'
+expect "missing updates, size unknown: nothing made up" eval '[[ $OUT != *@@UPDATES* ]]'
+# As dnf 5 in Fedora 45 prints it.
+cat > "$T/upgrade-out" <<'EOF'
+Repositories loaded.
+Package              Arch   Version          Repository                            Size
+Upgrading:
+ curl                x86_64 0:8.21.0-12.fc45 updates                          487.9 KiB
+   replacing curl    x86_64 0:8.21.0-10.fc45 eaedae6a96d848f4a879b590bf50f804 487.9 KiB
+Installing dependencies:
+ newlib              x86_64 0:1-1.fc45       updates                            1.1 MiB
+
+Transaction Summary:
+ Installing:         1 package
+ Upgrading:        411 packages
+ Replacing:        411 packages
+
+Total size of inbound packages is 900 MiB. Need to download 729 MiB.
+After this operation, 72 B extra will be used (install 2 MiB, remove 2 MiB).
+Operation aborted by the user.
+EOF
+new_machine; offer koji fedora; touch "$U/needs-updates"; cp "$T/upgrade-out" "$U/upgrade"; update
+expect "missing updates: how many and how big, from dnf" eval '[[ $RC = 45 ]] && grep -qx "@@UPDATES 412 729 MiB" <<<"$OUT" && untouched && as_before'
 new_machine; offer koji fedora; touch "$U/needs-updates-late"; update
 expect "only the full plan shows it: exit 45, nothing changed" eval '[[ $RC = 45 ]] && untouched && as_before'
 

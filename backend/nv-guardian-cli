@@ -164,6 +164,7 @@ FP_PREPARE=""
 FP_FINISH=0
 RESTORE_TO=""
 PUT_BACK_OLD=0
+MOK_TIMEOUT=""
 APPLY=0
 NO_TIMER=0
 WORKDIR=""
@@ -1335,7 +1336,7 @@ notify_desktop() {
 BOOT_ID_FILE="/proc/sys/kernel/random/boot_id"
 boot_id() { cat "$BOOT_ID_FILE" 2>/dev/null || true; }
 
-record_request() {  # ENROLL | ENROLL_AKMODS | DELETE | KARGS
+record_request() {  # ENROLL | ENROLL_AKMODS | DELETE | KARGS | UPDATES
   (( DRY_RUN )) && return 0
   mkdir -p "$STATE_DIR"
   local f="$STATE_DIR/requests" id
@@ -1737,13 +1738,26 @@ plan_system_changes() {  # PLAN
               && $2 != "@commandline" && $3 !~ /^nvidia-driver-selinux-/ { print $3 }' "$1"
 }
 
+# What "dnf upgrade" would do right now: "COUNT SIZE", with the size as dnf says it
+# ("412 1 GiB"). Nothing if there are no updates, or dnf can't work it out.
+read_updates() {  # FILE (the output of dnf upgrade --assumeno)
+  awk '/^ (Upgrading|Installing):/ { n += $2 }
+       match($0, /Need to download [0-9.]+ [KMGT]?i?B/) { size = substr($0, RSTART + 17, RLENGTH - 17) }
+       END { if (n && size != "") print n " " size }' "$1"
+}
+
 updates_first() {  # PLAN
-  local list n
+  local list n found
   list=$(plan_system_changes "$1")
   [[ -n $list ]] || return 0
   info "packages that would have to change first:"
   while read -r n; do info "  $n"; done <<<"$list"
   n=$(wc -l <<<"$list")
+  if (( PROGRESS )) && [[ -z $RESTORE_TO ]]; then   # for the front end's offer to install them (fedora-updates)
+    LC_ALL=C.UTF-8 dnf upgrade --assumeno </dev/null >"$WORKDIR/upgrade.log" 2>&1 || true
+    found=$(read_updates "$WORKDIR/upgrade.log")
+    if [[ -n $found ]]; then printf '@@UPDATES %s\n' "$found"; fi
+  fi
   die_code "$EX_UPDATES_FIRST" "this driver needs newer versions of packages that are already on this computer ($n of them). Install Fedora's updates first (in Discover, or with: sudo dnf upgrade --refresh), restart, then try again. Nothing was changed."
 }
 
@@ -2930,6 +2944,62 @@ cmd_update() {
 }
 
 # ---------------------------------------------------------------------------
+# fedora-updates: Fedora's own updates, for a computer that misses some the driver
+# needs. The same as "dnf upgrade", with the system's settings and any hold.
+# ---------------------------------------------------------------------------
+cmd_fedora_updates() {
+  need_root fedora-updates
+  preflight
+  wait_for_lock "$UPDATE_LOCK_WAIT"
+  stop_old_tool
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROJECT}.XXXXXXXX")
+  local found rc=0 steps=3
+  progress 1 "$steps" "Looking for Fedora updates"
+  # --assumeno: exit 1 if there's something to do
+  LC_ALL=C.UTF-8 dnf upgrade --refresh --assumeno </dev/null >"$WORKDIR/upgrade.log" 2>&1 || rc=$?
+  cat "$WORKDIR/upgrade.log"
+  if (( rc == 0 )); then log "Fedora has no updates to install"; return 0; fi
+  found=$(read_updates "$WORKDIR/upgrade.log")
+  [[ -n $found ]] || die_code "$EX_NOT_FETCHED" "dnf can't work out the updates. Nothing was changed."
+  if (( DRY_RUN )); then log "Dry run: ${found%% *} updates, ${found#* } to download"; return 0; fi
+  confirm "Install ${found%% *} updates?" || die "cancelled"
+  progress 2 "$steps" "Downloading ${found%% *} updates (${found#* })"
+  LC_ALL=C.UTF-8 dnf upgrade -y --downloadonly </dev/null \
+    || die_code "$EX_NOT_FETCHED" "the updates couldn't be downloaded. Nothing was changed."
+
+  progress 3 "$steps" "Installing the updates"
+  installed_packages > "$WORKDIR/before" && [[ -s $WORKDIR/before ]] || die "can't list the installed packages. Nothing was changed."
+  # The updates can replace the running desktop. If that ends the front end, they still
+  # have to be finished: no signal and no closed pipe may stop dnf half way.
+  trap '' HUP INT TERM PIPE
+  rc=0
+  dnf_tx dnf upgrade -y || rc=$?
+  installed_packages > "$WORKDIR/after" || true
+  if ! cmp -s "$WORKDIR/after" "$WORKDIR/before"; then
+    record_request UPDATES
+  elif (( rc )); then
+    die_code "$EX_NOT_FETCHED" "dnf couldn't install the updates. Nothing was changed."
+  fi
+  (( rc == 0 )) || die "not all updates were installed cleanly"
+  log "The updates are installed. Restart to use them." || true
+  return "$EX_REBOOT_REQUIRED"
+}
+
+# ---------------------------------------------------------------------------
+# restart --mok-timeout N: restart, and have the blue screen (MokManager) wait N
+# seconds for a key instead of 10. It deletes the setting when it reads it, so this
+# counts once and needs no reset; "mokutil --timeout 10" also just deletes it.
+# ---------------------------------------------------------------------------
+cmd_restart() {
+  need_root restart
+  [[ $MOK_TIMEOUT =~ ^([12][0-9]|30)$ ]] || usage_die "restart needs --mok-timeout with 10 to 30 seconds"
+  have_efi || die "mokutil or EFI firmware not available"
+  run mokutil --timeout "$MOK_TIMEOUT" || die "couldn't set the blue screen's timeout, so the computer isn't restarted"
+  info "the blue screen will wait $MOK_TIMEOUT seconds at the next start"
+  run systemctl reboot
+}
+
+# ---------------------------------------------------------------------------
 # setup: first-time key enrollment and migration
 # ---------------------------------------------------------------------------
 cmd_setup() {
@@ -3182,6 +3252,15 @@ OLD_TOOL_UNIT_DIR="/etc/systemd/system"
 OLD_TOOL_DATA="/var/lib/fortnite-on-linux"
 OLD_FLATPAK_SCRIPT="/usr/local/bin/nvidia-flatpak-sync.sh"
 OLD_FLATPAK_LOG="/var/log/nvidia-flatpak-sync.log"
+
+# What the two commands below would delete, one path per line. Keep in step with them.
+old_tool_files() {  # fortnite-on-linux | nvidia-flatpak-sync
+  local f files=("$OLD_TOOL_UNIT_DIR/$OLD_TOOL_SERVICE" "$OLD_TOOL_UNIT_DIR/$OLD_TOOL_TIMER" "$OLD_TOOL_SCRIPT" "$OLD_TOOL_DATA")
+  if [[ $1 == nvidia-flatpak-sync ]]; then files=("$OLD_TOOL_UNIT_DIR/$OLD_FLATPAK_SERVICE" "$OLD_FLATPAK_SCRIPT" "$OLD_FLATPAK_LOG"); fi
+  for f in "${files[@]}"; do
+    if [[ -d $f ]]; then printf '%s/\n' "$f"; elif [[ -e $f ]]; then printf '%s\n' "$f"; fi
+  done
+}
 
 # remove_tool_files NAME "path|must-contain" ...
 # An empty must-contain only checks that it's a regular file (log files).
@@ -5002,6 +5081,9 @@ cmd_status() {
   if nvidia_flatpak_sync_present; then nfs=1; fi
   if [[ -e $PROTECT_FILE ]]; then protected=1; fi
   mapfile -t backups < <(old_tool_backups)
+  local fol_files=() nfs_files=()
+  mapfile -t fol_files < <(old_tool_files fortnite-on-linux)
+  mapfile -t nfs_files < <(old_tool_files nvidia-flatpak-sync)
   local akmods_mok=""
   if [[ -n $UB_ENROLLED ]]; then akmods_mok=$(( ${#FOREIGN_MOKS[@]} > 0 )); fi
   # What a front end needs to describe a restore truthfully ("" = unknown).
@@ -5042,6 +5124,8 @@ cmd_status() {
     printf '"fortnite_on_linux":%s,' "$(json_bool "$fol")"
     printf '"nvidia_flatpak_sync":%s,' "$(json_bool "$nfs")"
     printf '"old_tool_backups":%s,' "$(json_str_array "${backups[@]}")"
+    printf '"old_tool_files":{"fortnite-on-linux":%s,"nvidia-flatpak-sync":%s},' \
+      "$(json_str_array "${fol_files[@]}")" "$(json_str_array "${nfs_files[@]}")"
     printf '"protected":%s,' "$(json_bool "$protected")"
     printf '"replaced_driver":%s,' "$(json_opt "$(cat "$STATE_DIR/replaced-driver" 2>/dev/null || true)")"
     printf '"rpmfusion_enabled":%s,' "$(rf_enabled_json)"
@@ -5056,9 +5140,9 @@ cmd_status() {
       printf '"recovery":null,'
     fi
     printf '"boot_id":%s,' "$(json_opt "$(boot_id)")"
-    printf '"requested_in_boot":{"enroll":%s,"delete":%s,"kargs":%s}' \
+    printf '"requested_in_boot":{"enroll":%s,"delete":%s,"kargs":%s,"updates":%s}' \
       "$(json_opt "$(request_boot ENROLL)")" "$(json_opt "$(request_boot DELETE)")" \
-      "$(json_opt "$(request_boot KARGS)")"
+      "$(json_opt "$(request_boot KARGS)")" "$(json_opt "$(request_boot UPDATES)")"
     printf '}\n'
     } >&3
   else
@@ -5192,6 +5276,8 @@ Commands:
                    turn on the daily update check (--no-timer: turn it off)
   update           Install the latest signed driver and its matching Fedora kernel. If it
                    fails, the driver you have now is put back from a saved copy
+  fedora-updates   Install Fedora's own updates (dnf upgrade), if the driver needs them first
+  restart          Restart with a longer wait on the blue MOK screen, once (--mok-timeout)
   recover          Put that driver back after an update was cut off (run once at the next
                    start by $RECOVER_SERVICE)
   check-update     See whether a newer signed driver is available; writes
@@ -5225,11 +5311,13 @@ Options:
   -y, --yes              Don't ask for confirmation
       --json             Machine-readable output (status, check, check-update, can-install, kargs,
                          mok-cleanup, flatpak-sync, restore-preview)
-      --progress         Print "@@PROGRESS <step> <total> <message>" lines (update, restore);
+      --progress         Print "@@PROGRESS <step> <total> <message>" lines (update, restore,
+                         fedora-updates); update: "@@UPDATES <count> <size>" with exit code 45;
                          mok-cleanup: "@@LEFT <name>" for what still needs the key
       --password-stdin   Read the one-time MOK password from stdin (setup, mok-cleanup,
                          restore, remove-key; all but setup also need --yes)
       --to WHICH         restore (or restore-preview) to rpmfusion (default) or nouveau
+      --mok-timeout N    restart: seconds the blue screen waits for a key (10 to 30)
       --apply            Add missing kernel arguments to every boot entry (kargs)
       --no-timer         adopt without the daily update check (turns it off)
       --auto             Unattended mode for the optional auto-install timer (never switches drivers)
@@ -5241,13 +5329,14 @@ Exit codes:
   1   error
   2   usage error
   10  update available (check-update)
-  20  restart needed (update, setup, mok-cleanup, kargs, status)
+  20  restart needed (update, setup, mok-cleanup, kargs, fedora-updates, status)
   30  setup incomplete (check, kargs, mok-cleanup --json)
   40  not available right now: no driver image, or Fedora doesn't offer its exact
       kernel (update, can-install); nothing was changed
   41  a signature is missing, wrong or can't be checked (update, check-update);
       nothing was changed
-  42  a download or the test run of the install failed (update); nothing was changed
+  42  a download or the test run of the install failed (update, fedora-updates);
+      nothing was changed
   43  the install or update failed part way and was undone; everything is as it was before
   44  it failed part way and something couldn't be put back (update and restore list it)
   45  Fedora's updates have to be installed first (update); nothing was changed
@@ -5285,6 +5374,7 @@ main() {
       --prepare) shift; FP_PREPARE=${1:-}; [[ -n $FP_PREPARE ]] || usage_die "--prepare needs a driver version" ;;
       --to) shift; RESTORE_TO=${1:-}; [[ -n $RESTORE_TO ]] || usage_die "--to needs rpmfusion or nouveau" ;;
       --put-back-old-tools) PUT_BACK_OLD=1 ;;
+      --mok-timeout) shift; MOK_TIMEOUT=${1:-}; [[ -n $MOK_TIMEOUT ]] || usage_die "--mok-timeout needs a number of seconds" ;;
       -h|--help) usage; exit 0 ;;
       -*) usage_die "unknown option: $1" ;;
       *) args+=("$1") ;;
@@ -5304,7 +5394,8 @@ main() {
   if (( APPLY )) && [[ $cmd != kargs ]]; then usage_die "--apply is only for 'kargs'"; fi
   if (( WITHOUT_COPY )) && [[ $cmd != update || $AUTO == 1 ]]; then usage_die "--without-copy is only for 'update', and not with --auto"; fi
   if (( NO_TIMER )) && [[ $cmd != adopt ]]; then usage_die "--no-timer is only for 'adopt'"; fi
-  if (( PROGRESS )) && [[ $cmd != update && $cmd != restore && $cmd != mok-cleanup ]]; then usage_die "--progress is only for 'update', 'restore' and 'mok-cleanup'"; fi
+  if (( PROGRESS )) && [[ ! $cmd =~ ^(update|restore|mok-cleanup|fedora-updates)$ ]]; then usage_die "--progress is only for 'update', 'restore', 'mok-cleanup' and 'fedora-updates'"; fi
+  if [[ -n $MOK_TIMEOUT && $cmd != restart ]]; then usage_die "--mok-timeout is only for 'restart'"; fi
   if [[ -n $FP_PREPARE || $FP_FINISH == 1 ]] && [[ $cmd != flatpak-sync ]]; then usage_die "--prepare/--finish are only for 'flatpak-sync'"; fi
   if [[ -n $FP_PREPARE && $FP_FINISH == 1 ]]; then usage_die "use --prepare or --finish, not both"; fi
   if [[ -n $RESTORE_TO && $cmd != restore && $cmd != restore-preview ]]; then usage_die "--to is only for 'restore' and 'restore-preview'"; fi
@@ -5323,6 +5414,8 @@ main() {
     setup)        cmd_setup ;;
     adopt)        cmd_adopt ;;
     update)       cmd_update ;;
+    fedora-updates) cmd_fedora_updates ;;
+    restart)      cmd_restart ;;
     recover)      cmd_recover ;;
     check-update) cmd_check_update ;;
     can-install)  cmd_can_install ;;
