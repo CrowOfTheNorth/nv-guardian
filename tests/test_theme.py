@@ -3,6 +3,7 @@
 
 """NV Guardian's own look, "Use my system colors", and WCAG AA contrast (4.5:1)."""
 
+import configparser
 import json
 import re
 from collections import Counter
@@ -29,6 +30,7 @@ def look(qapp):
     qapp.setStyleSheet("")
     qapp.setStyle(style)
     qapp.setPalette(QPalette())
+    qapp.setProperty(theme.SCHEME_PROPERTY, None)
     resources.own_theme = False
 
 
@@ -130,6 +132,34 @@ def test_text_on_every_page_as_drawn(qapp, look, scenario, name, system):
     assert checked > 40 and bad == []
 
 
+def _scheme() -> dict[str, dict[str, str]]:
+    parser = configparser.ConfigParser()
+    parser.optionxform = str
+    parser.read(theme.SCHEME_FILE)
+    return {name: {k: QColor(*map(int, v.split(","))).name() for k, v in parser[name].items()}
+            for name in parser.sections() if name != "General"}
+
+
+def test_title_bar_scheme_matches_the_theme():
+    s = _scheme()
+    assert (s["WM"]["activeBackground"], s["WM"]["activeForeground"]) == (theme.WINDOW, theme.TEXT)
+    assert "Colors:Header" not in s  # KWin would ignore [WM]
+    for name, back, text in (("Window", theme.WINDOW, theme.TEXT), ("View", theme.FIELD, theme.TEXT),
+                             ("Button", theme.BUTTON, theme.TEXT), ("Selection", theme.GREEN, theme.ON_GREEN)):
+        assert (s[f"Colors:{name}"]["BackgroundNormal"], s[f"Colors:{name}"]["ForegroundNormal"]) == (back, text)
+    known = {v for v in vars(theme).values() if isinstance(v, str) and v.startswith("#")} | set(resources.OWN_SHADES.values())
+    assert {c for group in s.values() for c in group.values()} <= known
+
+
+def test_title_bar_scheme_contrast():
+    for name, g in _scheme().items():
+        if name == "WM":
+            pairs = [(g["activeForeground"], g["activeBackground"]), (g["inactiveForeground"], g["inactiveBackground"])]
+        else:
+            pairs = [(v, g["BackgroundNormal"]) for k, v in g.items() if k.startswith("Foreground")]
+        assert min(theme.contrast(*p) for p in pairs) >= AA, name
+
+
 def test_checkmark_is_there():
     assert f'url("{theme._CHECK}")' in theme.STYLESHEET and QImage(theme._CHECK).isNull() is False
 
@@ -160,13 +190,16 @@ def test_switching_in_settings(qapp, look, scenario):
     assert box.text() == "Use my system colors" and not box.isChecked()
     assert qapp.palette().color(R.Window) == QColor(theme.WINDOW) and theme.GREEN in mark.text()
 
+    assert qapp.property("KDE_COLOR_SCHEME_PATH") == theme.SCHEME_FILE  # the title bar
     box.click()
+    assert qapp.property("KDE_COLOR_SCHEME_PATH") == ""
     assert load_settings(file).use_system_colors is True
     assert qapp.styleSheet() == "" and qapp.palette().color(R.Window) != QColor(theme.WINDOW)
     assert resources.status_colour("pass") in mark.text() and theme.GREEN not in mark.text()
 
     box.click()
     assert json.loads(file.read_text())["use_system_colors"] is False
+    assert qapp.property("KDE_COLOR_SCHEME_PATH") == theme.SCHEME_FILE
     assert qapp.palette().color(R.Highlight) == QColor(theme.GREEN) and theme.GREEN in mark.text()
     controller.stop()
     main.close()

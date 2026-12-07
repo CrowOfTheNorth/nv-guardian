@@ -39,7 +39,13 @@ DISABLED = "#83958a"
 
 MIN_CONTRAST = 4.5  # WCAG AA for normal text
 
-_CHECK = (Path(__file__).resolve().parent.parent / "assets" / "theme" / "check.svg").as_posix()
+_ASSETS = Path(__file__).resolve().parent.parent / "assets" / "theme"
+_CHECK = (_ASSETS / "check.svg").as_posix()
+# KWin draws the title bar and the border. It's told which colours to use the way
+# KColorSchemeManager does it: this property of the app, set before the palette
+# (plasma-integration passes it on when the palette changes or a window opens).
+SCHEME_PROPERTY = "KDE_COLOR_SCHEME_PATH"
+SCHEME_FILE = (_ASSETS / "NVGuardian.colors").as_posix()
 
 # Progress bars aren't in here on purpose: Fusion draws the percentage dark on the
 # green part and light on the rest, which a stylesheet can't.
@@ -182,12 +188,14 @@ def apply(app: QApplication, system_colours: bool) -> None:
     old = _used_colours()
     resources.own_theme = not system_colours
     if system_colours:
+        app.setProperty(SCHEME_PROPERTY, "")
         app.styleHints().unsetColorScheme()
         app.setStyleSheet("")
         app.setStyle(app.property("systemStyle"))
         _system_palette(app)
     else:
-        app.styleHints().setColorScheme(Qt.ColorScheme.Dark)  # asks for a dark title bar too
+        app.setProperty(SCHEME_PROPERTY, SCHEME_FILE)
+        app.styleHints().setColorScheme(Qt.ColorScheme.Dark)  # other desktops
         app.setStyle("Fusion")
         palette = own_palette()
         app.setPalette(palette)

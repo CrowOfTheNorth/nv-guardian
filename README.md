@@ -197,7 +197,7 @@ From this folder (no `PYTHONPATH` needed):
 The examples use `/usr/bin/python3` on purpose: if a venv is active, a plain
 `python3` may be the venv's interpreter instead of Fedora's.
 
-### Try every popup and window safely: `--fake-backend`
+### Try every window safely: `--fake-backend`
 
 ```bash
 /usr/bin/python3 -m nv_guardian --fake-backend tests/fixtures/update-available
@@ -206,7 +206,9 @@ The examples use `/usr/bin/python3` on purpose: if a venv is active, a plain
 The app then reads `status.json`, `check.json` and `available.json` from that
 folder, and "runs" helper actions by replaying `<action>.out` / `<action>.exit`
 (`nv_guardian/fake_helper.py`). Nothing on the system changes, and the
-tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
+tray tooltip and windows say **FAKE BACKEND**. Popups and other notifications are only
+logged in fake mode ("update popup: …"), because on the desktop they'd look like a real
+driver update. Scenarios in `tests/fixtures/`:
 
 | Scenario | What you see |
 |---|---|
@@ -536,7 +538,11 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   and a small stylesheet). **Use my system colors** in Settings switches to the
   desktop's style and colours at once; only dimmed text and links are adjusted there,
   if they're too faint. `tests/test_theme.py` checks WCAG AA contrast (4.5:1) for the
-  palette, the stylesheet and the pages as drawn. Plasma draws the tray menu and the
+  palette, the stylesheet and the pages as drawn. KWin draws the title bar and border in
+  the same colours, from `assets/theme/NVGuardian.colors`: the app names it in its
+  `KDE_COLOR_SCHEME_PATH` property, as KColorSchemeManager does. Breeze and Oxygen honour
+  that; Oxygen's glow around the active window keeps the system's accent colour, and other
+  window decorations may ignore the file. Plasma draws the tray menu and the
   notifications, so they always have the desktop's colours. The tray badges, the drawn
   blue-screen pictures and the QR code are the same in both looks.
 - **Check names:** "Kernel lockdown", "Kernel replacement blocked" and "Linux
