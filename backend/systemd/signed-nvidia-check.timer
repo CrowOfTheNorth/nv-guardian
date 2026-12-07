@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Daily check for a new signed NVIDIA driver
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

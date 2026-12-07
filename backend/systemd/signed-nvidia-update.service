@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Install the latest Universal Blue-signed NVIDIA driver and matching kernel (optional)
+Documentation=https://github.com/CrowOfTheNorth/signed-nvidia
+Wants=network-online.target
+After=network-online.target
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/signed-nvidia update --auto
+# 20 = installed, reboot required; that's a success.
+SuccessExitStatus=20
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
