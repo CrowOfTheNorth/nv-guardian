@@ -434,6 +434,7 @@ class UpdatePage(QObject):
         self.not_now_button.setVisible(no_copy)
         self.not_now_button.setDefault(no_copy)
         self.update_button.setDefault(not no_copy)
+        self.reboot_button.setDefault(reboot and not update)
         self.discover_button.setVisible(discover)
         self.update_button.setVisible(update)
         self.update_button.setEnabled(update)
@@ -534,7 +535,7 @@ class UpdatePage(QObject):
         layout.setSpacing(10)
 
         kind_label = QLabel("NVIDIA driver update")
-        kind_label.setEnabled(False)  # theme's secondary text colour
+        kind_label.setForegroundRole(QPalette.ColorRole.PlaceholderText)  # dimmed
         self.header_label = QLabel()
         self.header_label.setFont(title_font(self.header_label, 1.8))
         self.header_label.setWordWrap(True)
@@ -547,10 +548,7 @@ class UpdatePage(QObject):
         small = QFont(self.builds_label.font())
         small.setPointSizeF(small.pointSizeF() * 0.9)
         self.builds_label.setFont(small)
-        secondary = self.builds_label.palette()
-        secondary.setColor(QPalette.ColorRole.WindowText,
-                           secondary.color(QPalette.ColorRole.PlaceholderText))
-        self.builds_label.setPalette(secondary)
+        self.builds_label.setForegroundRole(QPalette.ColorRole.PlaceholderText)
         self.subtitle_label = QLabel()
         self.subtitle_label.setWordWrap(True)
 

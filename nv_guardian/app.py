@@ -83,7 +83,9 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     from nv_guardian.icons import best_icon_file
     from nv_guardian.ui.main_window import MainWindow
     from nv_guardian.ui.resources import app_icon, clear_cache
+    from nv_guardian.ui import theme
     from nv_guardian.ui.tray import TrayIcon
+    from nv_guardian.settings import load_settings
 
     from nv_guardian.diagnostics import setup_file_logging
     from nv_guardian.selinux import EXPECTED_TYPE, problem_text, unexpected_type
@@ -121,10 +123,12 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     app.setDesktopFileName(APP_ID)
     app.setWindowIcon(app_icon())
 
+    files = user_files(backend)
+    theme.apply(app, load_settings(files.get("settings_file")).use_system_colors)
     main = MainWindow(label=label)  # the one window; every page lives in it
     tray = TrayIcon(label=label)
     notifications = NotificationManager(icon_name=best_icon_file(128))
-    controller = AppController(backend, tray, notifications, main, **user_files(backend))
+    controller = AppController(backend, tray, notifications, main, **files)
 
     def quit_app() -> None:
         if controller.can_quit():

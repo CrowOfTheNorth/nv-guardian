@@ -69,7 +69,7 @@ What works now:
   technical names, backend messages and fix commands are under "Show
   details"), Check again, Open setup assistant.
 - **Settings page**, applied as soon as something changes (no Save button):
-  popup on/off, "Remind me later" default, start at login
+  popup on/off, "Remind me later" default, **Use my system colors**, start at login
   (`~/.config/autostart/nv-guardian.desktop`), forget skipped version,
   **Check for driver updates every day** (turns the check timer on or off
   through the password prompt; the box always shows what the system reports),
@@ -413,6 +413,7 @@ suite runs in the RPM's `%check` under mock.
 | `tools/make_setup_fixtures.py` | Writes the `tests/fixtures/setup-*` scenarios | new |
 | `nv_guardian/ui/home_page.py` | Home page | replaces the `VisualTestWindow` debug panel |
 | `nv_guardian/ui/pages.py` | Game compatibility and Settings pages | new |
+| `nv_guardian/ui/theme.py` | The dark look, and "Use my system colors" | new |
 | `nv_guardian/uninstall.py`, `ui/uninstall_page.py` | Uninstall steps (order, user files) and the Uninstall page | new |
 | `nv_guardian/ui/about_page.py`, `links.py` | About page; every web address, from one `GITHUB_ACCOUNT` constant | new |
 | `nv_guardian/ui/single_instance.py` | One instance per user; `--show` / `--uninstall` hand-over | new |
@@ -530,12 +531,14 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 - **Tray-only starts** depend only on `setup_complete` in the settings, so a
   confirmed install never pops the window up at login, even if something
   later needs attention (the tray icon and popups say so instead).
-- **Colours:** nothing sets a background or text colour except the ✔/⚠/✘
-  marks, progress dots and the FAKE BACKEND tag, which pick a light-theme or
-  dark-theme shade from the window colour (`resources.status_colour`, tested
-  for 3:1 contrast on light and dark Breeze-like backgrounds). The only fixed
-  colours left are the tray badges, the drawn blue-screen pictures (they show
-  a real screen) and the QR code (black on white so phones can read it).
+- **Colours:** NV Guardian has its own dark look, in the banner's colours, whatever
+  the desktop uses (`nv_guardian/ui/theme.py`: Qt's Fusion style, a complete palette
+  and a small stylesheet). **Use my system colors** in Settings switches to the
+  desktop's style and colours at once; only dimmed text and links are adjusted there,
+  if they're too faint. `tests/test_theme.py` checks WCAG AA contrast (4.5:1) for the
+  palette, the stylesheet and the pages as drawn. Plasma draws the tray menu and the
+  notifications, so they always have the desktop's colours. The tray badges, the drawn
+  blue-screen pictures and the QR code are the same in both looks.
 - **Check names:** "Kernel lockdown", "Kernel replacement blocked" and "Linux
   security features" became "Core system protected from tampering", "Running
   system can't be swapped out" and "Security monitoring for anti-cheat"; the

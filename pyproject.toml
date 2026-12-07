@@ -24,7 +24,7 @@ version = { attr = "nv_guardian.__version__" }
 include = ["nv_guardian*"]
 
 [tool.setuptools.package-data]
-nv_guardian = ["assets/nv-guardian-[0-9]*.png", "assets/mok/*.svg"]  # not the -source.png master
+nv_guardian = ["assets/nv-guardian-[0-9]*.png", "assets/theme/*.svg", "assets/mok/*.svg"]  # not the -source.png master
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

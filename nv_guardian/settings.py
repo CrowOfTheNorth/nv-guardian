@@ -67,6 +67,7 @@ class Settings:
     # The last install stopped because the driver wasn't available: keep looking.
     waiting_for_driver: bool = False
     recovery_seen: str | None = None  # when the recovery happened that was already read
+    use_system_colors: bool = False  # False: NV Guardian's own dark look
     window_geometry: str | None = None  # main window size/position (Qt saveGeometry, hex)
 
     # ---- skip / snooze ----------------------------------------------------

@@ -38,7 +38,8 @@ from PySide6.QtWidgets import (
 )
 
 from nv_guardian.constants import APP_NAME
-from nv_guardian.ui.resources import app_icon, status_colour
+from nv_guardian.ui.resources import app_icon
+from nv_guardian.ui.theme import mark_label
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +91,7 @@ def page_title(text: str) -> QLabel:
 def card() -> tuple[QFrame, QVBoxLayout]:
     """A framed box for one group of content."""
     frame = QFrame()
+    frame.setObjectName("card")
     frame.setFrameShape(QFrame.Shape.StyledPanel)
     layout = QVBoxLayout(frame)
     layout.setContentsMargins(14, 12, 14, 12)
@@ -135,6 +137,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
 
         sidebar = QWidget()
+        sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(SIDEBAR_WIDTH)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(12, 18, 12, 12)
@@ -143,6 +146,7 @@ class MainWindow(QMainWindow):
         icon.setPixmap(app_icon().pixmap(64, 64))
         icon.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         name = QLabel(APP_NAME)
+        name.setObjectName("appName")
         name.setFont(title_font(name, 1.25))
         name.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         side.addWidget(icon)
@@ -150,12 +154,12 @@ class MainWindow(QMainWindow):
         if label:
             tag = QLabel(label)
             tag.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-            tag.setStyleSheet(f"color: {status_colour('fail')}; font-weight: bold;")
+            mark_label(tag, "fail")
             side.addWidget(tag)
         self.test_tag = QLabel(TEST_MODE_TAG)
         self.test_tag.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self.test_tag.setWordWrap(True)
-        self.test_tag.setStyleSheet(f"color: {status_colour('fail')}; font-weight: bold;")
+        mark_label(self.test_tag, "fail")
         self.test_tag.setVisible(False)
         side.addWidget(self.test_tag)
         self.nav = self._nav_list(PAGES)
@@ -165,6 +169,7 @@ class MainWindow(QMainWindow):
         side.addWidget(self.nav_bottom)
 
         line = QFrame()
+        line.setObjectName("sidebarLine")
         line.setFrameShape(QFrame.Shape.VLine)
         line.setFrameShadow(QFrame.Shadow.Sunken)
 
@@ -274,6 +279,7 @@ class MainWindow(QMainWindow):
 
     def _nav_list(self, pages) -> QListWidget:
         nav = QListWidget()
+        nav.setObjectName("nav")
         nav.setFrameShape(QFrame.Shape.NoFrame)
         nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         for key, text in pages:
@@ -281,7 +287,7 @@ class MainWindow(QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole, key)
             item.setSizeHint(QSize(0, 36))
             nav.addItem(item)
-        nav.setStyleSheet("QListWidget { background: transparent; }")
+        nav.viewport().setAutoFillBackground(False)  # the window's colour, not a list's
         # Arrow keys move the current row; a click on the row that is current
         # but not highlighted (About or Uninstall is showing) is a click too.
         nav.currentRowChanged.connect(lambda row, n=nav: self._on_nav(n, row))

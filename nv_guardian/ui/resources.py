@@ -86,13 +86,15 @@ def clear_cache() -> None:
 
 # ---- text colours that follow the theme ---------------------------------------
 # One shade for light themes and one for dark themes, each readable on that
-# background (at least 3:1, see tests/test_ui.py). Nothing else in the window
-# sets a colour: backgrounds, text and frames all come from the KDE palette.
+# background (at least 4.5:1, see tests/test_theme.py). They're for "Use my system
+# colors"; NV Guardian's own look has its own. All its other colours are in theme.py.
 STATUS_SHADES: dict[str, tuple[str, str]] = {   # (on a light window, on a dark window)
     "pass": ("#1d7a35", "#6fcf86"),
     "warn": ("#8a5a00", "#f2c14e"),
     "fail": ("#b3261e", "#ff8a80"),
 }
+OWN_SHADES = {"pass": "#76e01a", "warn": "#ffb347", "fail": "#ff7b72"}
+own_theme = False  # set by theme.apply
 
 
 def is_dark_theme(palette=None) -> bool:
@@ -104,5 +106,7 @@ def is_dark_theme(palette=None) -> bool:
 
 def status_colour(status: str, palette=None) -> str:
     """Colour for a ✔/⚠/✘ mark or a progress dot (pass, warn or fail)."""
+    if own_theme and palette is None:
+        return OWN_SHADES[status]
     light, dark = STATUS_SHADES[status]
     return dark if is_dark_theme(palette) else light

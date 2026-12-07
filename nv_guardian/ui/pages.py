@@ -243,7 +243,7 @@ RESTORE_FAILED = "The RPM Fusion driver couldn't be restored. The details below 
 class SettingsPage(QWidget):
     """``load`` refills the page from settings; every change is reported at once."""
 
-    changed = Signal()                       # notifications / snooze / autostart / skip
+    changed = Signal()                       # notifications / snooze / autostart / colors / skip
     timer_requested = Signal(bool)           # turn the daily check on (True) or off
     preview_requested = Signal(str)          # what else goes with the driver? (restore)
     restore_requested = Signal(bytes)        # the one-time password line, for stdin
@@ -276,11 +276,14 @@ class SettingsPage(QWidget):
         form.addRow(self.notifications)
         form.addRow("“Remind me later” default:", self.snooze)
         form.addRow(self.autostart)
+        self.system_colors = QCheckBox("Use my system colors")
+        form.addRow(self.system_colors)
         bl.addLayout(form)
         layout.addWidget(box)
         # clicked / activated fire only for the user's own changes, not for load().
         self.notifications.clicked.connect(lambda _on: self.changed.emit())
         self.autostart.clicked.connect(lambda _on: self.changed.emit())
+        self.system_colors.clicked.connect(lambda _on: self.changed.emit())
         self.snooze.activated.connect(lambda _index: self.changed.emit())
 
         # Driver updates.
@@ -407,6 +410,7 @@ class SettingsPage(QWidget):
         self.restore_button = QPushButton(RESTORE_BUTTON)
         self.restore_button.clicked.connect(self._on_restore)
         self.reboot_button = QPushButton("Restart now")
+        self.reboot_button.setDefault(True)
         self.reboot_button.clicked.connect(lambda: self.reboot_requested.emit())
         self.reboot_button.setVisible(False)
         buttons.addWidget(self.restore_cancel)
@@ -435,6 +439,7 @@ class SettingsPage(QWidget):
         self.notifications.setChecked(settings.notifications_enabled)
         self.snooze.setCurrentIndex(max(0, self.snooze.findData(settings.default_snooze_days)))
         self.autostart.setChecked(autostart)
+        self.system_colors.setChecked(settings.use_system_colors)
         self.skipped_label.setText(
             f"Skipped: NVIDIA {settings.skipped_driver}" if settings.skipped_driver
             else "No skipped version.")
@@ -506,6 +511,7 @@ class SettingsPage(QWidget):
         """Copy the choices into ``settings``; returns the autostart choice."""
         settings.notifications_enabled = self.notifications.isChecked()
         settings.default_snooze_days = int(self.snooze.currentData())
+        settings.use_system_colors = self.system_colors.isChecked()
         if self._clear_skip_requested:
             settings.clear_skip()
             self._clear_skip_requested = False

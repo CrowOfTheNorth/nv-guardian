@@ -32,6 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
+from PySide6.QtWidgets import QApplication
 
 from nv_guardian.backend import CHECK_ACTION
 from nv_guardian.constants import (
@@ -79,6 +80,7 @@ from nv_guardian.snapshot import (
 )
 from nv_guardian.state import StateStore
 from nv_guardian.driver_info import UNKNOWN_GPU
+from nv_guardian.ui import theme
 from nv_guardian.ui.notifications import (
     ACTION_LATER,
     ACTION_SKIP,
@@ -619,7 +621,10 @@ class AppController(QObject):
 
     def apply_settings_page(self) -> None:
         """A setting changed on the page: apply and save it now."""
+        system_colors = self.settings.use_system_colors
         autostart = self.settings_page.apply_to(self.settings)
+        if self.settings.use_system_colors != system_colors:
+            theme.apply(QApplication.instance(), self.settings.use_system_colors)
         error = ""
         try:
             save_settings(self.settings, self._settings_file)

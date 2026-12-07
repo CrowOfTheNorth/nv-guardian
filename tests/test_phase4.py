@@ -421,16 +421,16 @@ def test_status_colours_readable_on_light_and_dark_themes(qapp, window):
     pal.setColor(QPalette.ColorRole.Window, QColor(window))
     assert is_dark_theme(pal) == (QColor(window).lightness() < 128)
     for status in STATUS_SHADES:
-        assert _contrast(status_colour(status, pal), window) >= 3.0, (status, window)
+        assert _contrast(status_colour(status, pal), window) >= 4.5, (status, window)
 
 
 def test_no_hard_coded_colours_in_pages():
-    """Only resources.py picks colours (theme-aware); qr.py must be black on white."""
+    """Only resources.py and theme.py pick colours; qr.py must be black on white."""
     ui = Path(__file__).resolve().parent.parent / "nv_guardian" / "ui"
     colour = re.compile(r"#[0-9a-fA-F]{6}\b|\b(white|black|gray|grey)\b\s*[;\"')]")
     bad = []
     for path in ui.glob("*.py"):
-        if path.name in ("resources.py", "qr.py"):
+        if path.name in ("resources.py", "theme.py", "qr.py"):
             continue
         for n, line in enumerate(path.read_text().splitlines(), 1):
             if colour.search(line):

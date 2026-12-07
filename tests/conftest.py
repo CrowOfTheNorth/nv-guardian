@@ -114,3 +114,8 @@ def wait_until(app, condition, timeout=10.0):
         time.sleep(0.01)
     app.processEvents()
     return condition()
+
+
+def pytest_collection_modifyitems(items):
+    """The theme tests first: windows left by other tests would be restyled each time."""
+    items.sort(key=lambda item: item.path.name != "test_theme.py")
