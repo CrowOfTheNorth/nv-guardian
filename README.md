@@ -220,6 +220,8 @@ tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 | `setup-firmware` | Secure Boot and IOMMU off: firmware instructions |
 | `setup-atomic` | Atomic Fedora: not needed there |
 | `setup-test-no-gpu` | A VM with `TEST_NO_GPU=1` in `/etc/signed-nvidia.conf`: no NVIDIA card, but setup carries on (opens at the startup settings) and the sidebar shows **TEST MODE** |
+| `setup-test-no-gpu-restarted` | The same VM after installing the driver and restarting: setup goes on to its last screen |
+| `setup-driver-not-started` | A real card, restarted after the install, but the driver isn't running: "The NVIDIA driver didn't start", with likely causes and **Copy diagnostics** |
 | `setup-already-both` | fortnite-on-linux and nvidia-flatpak-sync both installed: after Continue, "Remove the old tools?" |
 | `flatpak-runtime-behind` | Game compatibility: ⚠ Flatpak runtime, **Fix now** installs it |
 | `update-no-flatpak-runtime` | Update available, but Flathub has no matching runtime yet: warning on the Driver update page |
@@ -593,7 +595,11 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 - **TEST_NO_GPU=1** (in `/etc/signed-nvidia.conf`) lets setup run in a VM:
   signed-nvidia warns instead of stopping, reports `test_no_gpu` in
   `status --json`, and NV Guardian shows a red **TEST MODE** tag in the
-  sidebar for as long as it is on.
+  sidebar for as long as it is on. The driver can't load without a card, so
+  setup accepts that there and goes on to its last screen.
+- **Restart or problem?** Setup asks for a restart only while signed-nvidia
+  reports one as pending. If the driver still isn't running afterwards, it
+  shows what may be wrong instead of asking again.
 
 ## Support the project
 

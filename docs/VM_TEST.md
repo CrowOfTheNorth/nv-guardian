@@ -158,8 +158,9 @@ both with the NV Guardian icon.
    To try the undo, take a snapshot before this step and turn the VM off hard
    while it says "Installing the new kernel and driver". Start it, open NV
    Guardian and click **Install** again: it first undoes the cut-off install.
-7. Restart. **Stop here:** without an NVIDIA card the driver can't start, so
-   setup keeps asking for a restart. That's expected in this VM.
+7. Restart. Setup must not ask for another restart: it shows "Setup works on
+   this test computer". The driver can't start without an NVIDIA card, and test
+   mode accepts that. Leave both boxes ticked and click **Continue**.
 
 Check:
 
@@ -167,6 +168,9 @@ Check:
 mokutil --list-enrolled | grep -i -A2 'universal\|ublue'   # the key is listed
 cat /proc/cmdline                                          # the anti-cheat arguments are there
 uname -r                                                   # the driver's kernel
+systemctl is-enabled signed-nvidia-check.timer             # expect: enabled
+signed-nvidia status --json | grep -oE '"(reboot_required|driver_library_mismatch|flatpak_sync_pending)":[^,]*'
+                                                           # expect: false, false, null
 rpm -qa gpg-pubkey --qf '%{SUMMARY}\n' | grep -i negativo   # expect: nothing
 ls /var/cache/libdnf5 | grep signed-nvidia                 # expect: nothing
 grep -c 'signed-nvidia managed block' /etc/dnf/dnf.conf    # expect: 2 (the hold)

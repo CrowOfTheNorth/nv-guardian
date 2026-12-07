@@ -14,6 +14,8 @@ Nothing is remembered between runs except ``setup_complete`` (the user saw
 and confirmed the final screen once). "Reboot to finish" versus "the change
 didn't take" comes from signed-nvidia's record of the boot in which each
 change was queued (``requested_in_boot``) compared with the current boot.
+For the driver it's ``reboot_required``, which a restart always clears: a
+driver that still isn't running then is a problem, not another restart.
 Never repeat a step that's already done: each test below looks at the
 actual system, not at what the wizard did before.
 """
@@ -24,7 +26,7 @@ from dataclasses import dataclass, field
 
 from nvidia_guardian.models import CheckResult, KargsInfo, StatusInfo
 from nvidia_guardian.probe import SystemFacts
-from nvidia_guardian.snapshot import CHECK_PROBLEMS, UNKNOWN_PROBLEM
+from nvidia_guardian.snapshot import CHECK_PROBLEMS, UNKNOWN_PROBLEM, no_card_expected
 
 STAGE_ERROR = "error"
 STAGE_UNSUPPORTED = "unsupported"
@@ -35,6 +37,7 @@ STAGE_ENROLL = "enroll"
 STAGE_ENROLL_REBOOT = "enroll-reboot"
 STAGE_INSTALL = "install"
 STAGE_INSTALL_REBOOT = "install-reboot"
+STAGE_DRIVER_PROBLEM = "driver-problem"   # restarted, but the driver isn't running
 STAGE_REMOVE_KEY = "remove-key"
 STAGE_REMOVE_REBOOT = "remove-reboot"
 STAGE_OTHER = "other"
@@ -57,6 +60,16 @@ FIRMWARE_HELP = {
              "AMD-Vi / SVM (AMD).",
 }
 
+# Why the driver may not be running after the restart. The key and Secure Boot
+# were checked by then, so setup can't tell which of the general ones it is.
+CAUSE_OTHER_DRIVER = ("Another graphics driver is using the card. If you installed one yourself, "
+                      "remove it and restart.")
+CAUSE_KEY = ("Your computer doesn't accept the driver's security key, for example because a "
+             "firmware (BIOS/UEFI) update or reset changed the Secure Boot settings. Check in the "
+             "firmware settings that Secure Boot is turned on, then start Fedora again.")
+CAUSE_DRIVER = ("This driver version has a problem with your graphics card. A newer one may fix "
+                "it: right-click the tray icon and choose “Check for updates”.")
+
 
 @dataclass
 class SetupFacts:
@@ -74,6 +87,9 @@ class StageResult:
     fixes: list[str] = field(default_factory=list)      # plain "how to fix" lines
     already_set_up: bool = False          # FINISH reached without switching drivers here
     via_fortnite: bool = False
+    key_lost: bool = False                # ENROLL: the driver is installed, its key isn't there
+    other_kernel: str | None = None       # DRIVER_PROBLEM: the kernel that has the driver
+    no_card: bool = False                 # FINISH/DONE on a test machine without a card
     # Show "What will happen" first: the driver itself is being switched and
     # the user hasn't seen that screen yet.
     needs_intro: bool = False
@@ -119,6 +135,22 @@ INTRO_STAGES = (STAGE_KARGS, STAGE_ENROLL, STAGE_INSTALL)
 def driver_is_ublue(st: StatusInfo) -> bool:
     """Installed and running nvidia module both signed by Universal Blue."""
     return _signed_by_ublue(st.installed_signer) and _signed_by_ublue(st.module_signer)
+
+
+def _other_kernel(st: StatusInfo) -> str | None:
+    """The driver's kernel, if the computer runs a different one."""
+    if st.installed_kernel and st.running_kernel and st.installed_kernel != st.running_kernel:
+        return st.installed_kernel
+    return None
+
+
+def _driver_problem(st: StatusInfo, ck: CheckResult) -> StageResult:
+    other = _other_kernel(st)
+    if other:
+        return StageResult(STAGE_DRIVER_PROBLEM, other_kernel=other)
+    if st.loaded_driver or _failed(ck, ("gpu_blacklist", "module_signer")):
+        return StageResult(STAGE_DRIVER_PROBLEM, problems=[CAUSE_OTHER_DRIVER])
+    return StageResult(STAGE_DRIVER_PROBLEM, problems=[CAUSE_KEY, CAUSE_DRIVER])
 
 
 def derive_stage(facts: SetupFacts, *, setup_complete: bool = False,
@@ -169,21 +201,27 @@ def _derive(facts: SetupFacts, *, setup_complete: bool = False,
             return StageResult(STAGE_KARGS_REBOOT)
         return StageResult(STAGE_KARGS, missed=_rebooted_since(st.kargs_requested_boot, st.boot_id))
 
-    # 3. Universal Blue security key.
-    if not st.ublue_key_enrolled:
-        if _rebooted_since(st.enroll_requested_boot, st.boot_id):
-            return StageResult(STAGE_ENROLL, missed=True)
-        if _queued(st.ublue_key_pending, st.enroll_requested_boot, st.boot_id):
-            return StageResult(STAGE_ENROLL_REBOOT)
-        return StageResult(STAGE_ENROLL)
-
-    # 4. The driver itself: installed, running, and RPM Fusion's gone.
     installed_ok = _signed_by_ublue(st.installed_signer)
     running_ok = _signed_by_ublue(st.module_signer)
-    if st.reboot_required or (installed_ok and not running_ok and not st.akmod_installed):
+
+    # 3. Universal Blue security key.
+    if not st.ublue_key_enrolled:
+        lost = installed_ok and not st.loaded_driver
+        if _rebooted_since(st.enroll_requested_boot, st.boot_id):
+            return StageResult(STAGE_ENROLL, missed=True, key_lost=lost)
+        if _queued(st.ublue_key_pending, st.enroll_requested_boot, st.boot_id):
+            return StageResult(STAGE_ENROLL_REBOOT)
+        return StageResult(STAGE_ENROLL, key_lost=lost)
+
+    # 4. The driver itself: installed, running, and RPM Fusion's gone.
+    if st.reboot_required:
         return StageResult(STAGE_INSTALL_REBOOT)
-    if not (installed_ok and running_ok) or st.akmod_installed:
+    if not installed_ok or st.akmod_installed:
         return StageResult(STAGE_INSTALL)
+    # Without a card the module can't load; that's fine on a test machine.
+    no_card = no_card_expected(st) and not st.loaded_driver
+    if not running_ok and (not no_card or _other_kernel(st)):
+        return _driver_problem(st, ck)
 
     # 5. Old security keys that anti-cheat rejects.
     if st.akmods_mok_enrolled or st.foreign_moks or _failed(ck, ("foreign_mok",)):
@@ -204,6 +242,6 @@ def _derive(facts: SetupFacts, *, setup_complete: bool = False,
         return StageResult(STAGE_OTHER, problems=problems)
 
     if setup_complete:
-        return StageResult(STAGE_DONE)
-    return StageResult(STAGE_FINISH, already_set_up=not switched_here,
+        return StageResult(STAGE_DONE, no_card=no_card)
+    return StageResult(STAGE_FINISH, already_set_up=not switched_here, no_card=no_card,
                        via_fortnite=bool(st.fortnite_on_linux))

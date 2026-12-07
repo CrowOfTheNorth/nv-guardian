@@ -59,6 +59,7 @@ from nvidia_guardian.setup_stage import (
     DRIVER_NVIDIA,
     DRIVER_RPMFUSION,
     STAGE_DONE,
+    STAGE_DRIVER_PROBLEM,
     STAGE_ENROLL,
     STAGE_ENROLL_REBOOT,
     STAGE_ERROR,
@@ -140,6 +141,11 @@ ENROLL_MISSED = (
     "before a key was pressed on the blue screen. Nothing broke. Create a one-time "
     "password again to retry."
 )
+ENROLL_LOST = (
+    "The signed NVIDIA driver is installed, but it can't start without its security key, and "
+    "the key isn't on your computer. Either the blue screen was missed, or a firmware "
+    "(BIOS/UEFI) update or reset removed it. Create a one-time password to add it again."
+)
 REMOVE_TITLE = "Remove the old security key"
 REMOVE_TEXT = (
     "Your computer still trusts the old security key that was used to sign the RPM Fusion "
@@ -198,6 +204,18 @@ INSTALL_REBOOT_TITLE = "Restart to start using the new driver"
 INSTALL_REBOOT_TEXT = ("The signed driver is installed. Restart your computer to start "
                        "using it.")
 
+DRIVER_PROBLEM_TITLE = "The NVIDIA driver didn't start"
+DRIVER_PROBLEM_TEXT = ("The signed driver is installed and your computer has restarted, but the "
+                       "driver isn't running. Restarting again probably won't help. Likely causes:")
+DRIVER_PROBLEM_KERNEL = (
+    "The signed driver only works with the Linux version it was installed with, and your "
+    "computer started a different one. Restart and, if a start menu appears, choose the entry "
+    "with {kernel}. If no menu appears, hold Shift or press Esc while the computer starts.")
+DRIVER_PROBLEM_HELP = ("If that doesn't help, choose Copy diagnostics and paste the text where you "
+                       "ask for help. To use a different driver, open “Uninstall NV Guardian” "
+                       "from your app menu.")
+DIAGNOSTICS_COPIED = "Copied to the clipboard."
+
 FIRMWARE_TITLE = "Change a setting in your computer's firmware"
 FIRMWARE_TEXT = (
     "These settings can only be changed in your computer's firmware (BIOS/UEFI) setup, "
@@ -223,6 +241,11 @@ FINISH_SWITCHED_TEXT = (
     "Everything checks out: the signed NVIDIA driver{version} is running and your computer "
     "passes every check. You're ready for EAC games like Fortnite. NV Guardian will sit in "
     "your system tray and let you know when a new driver is available."
+)
+FINISH_TEST_TITLE = "Setup works on this test computer"
+FINISH_TEST_TEXT = (
+    "The signed NVIDIA driver is installed. It isn't running, because this computer has no "
+    "NVIDIA graphics card; that's expected in test mode. None of the other checks failed."
 )
 DONE_TITLE = "Setup is complete"
 DONE_TEXT = ("Your computer passes every check. NV Guardian is in your system tray and "
@@ -460,12 +483,15 @@ class SetupAssistant(QObject):
             STAGE_KARGS_REBOOT: lambda r: self._reboot_page(STAGE_KARGS_REBOOT, KARGS_REBOOT_TITLE,
                                                             KARGS_REBOOT_TEXT),
             STAGE_ENROLL: lambda r: self._password_page(STAGE_ENROLL, "setup", ENROLL_TITLE,
-                                                        ENROLL_TEXT, ENROLL_MISSED, r.missed),
+                                                        ENROLL_TEXT,
+                                                        ENROLL_LOST if r.key_lost else ENROLL_MISSED,
+                                                        r.missed or r.key_lost),
             STAGE_ENROLL_REBOOT: lambda r: self._guide_page(STAGE_ENROLL_REBOOT, "enroll"),
             STAGE_INSTALL: self._install_page,
             STAGE_INSTALL_REBOOT: lambda r: self._reboot_page(STAGE_INSTALL_REBOOT,
                                                               INSTALL_REBOOT_TITLE,
                                                               INSTALL_REBOOT_TEXT),
+            STAGE_DRIVER_PROBLEM: self._driver_problem_page,
             STAGE_REMOVE_KEY: lambda r: self._password_page(STAGE_REMOVE_KEY, "mok-cleanup",
                                                             REMOVE_TITLE, REMOVE_TEXT,
                                                             REMOVE_MISSED, r.missed),
@@ -643,10 +669,31 @@ class SetupAssistant(QObject):
         p.finish_layout()
         return p
 
+    def _driver_problem_page(self, r: StageResult) -> Page:
+        p = Page(STAGE_DRIVER_PROBLEM, DRIVER_PROBLEM_TITLE,
+                 DRIVER_PROBLEM_KERNEL.format(kernel=r.other_kernel) if r.other_kernel
+                 else DRIVER_PROBLEM_TEXT)
+        for line in r.problems:
+            p.add_text(f"•  {line}")
+        p.add_text(DRIVER_PROBLEM_HELP)
+        p.add_button("diagnostics", "Copy diagnostics", self._copy_diagnostics)
+        p.add_button("close", "Back to Home", self._close)
+        p.add_button("recheck", "Check again", self.recheck, default=not r.other_kernel)
+        if r.other_kernel:
+            p.add_button("reboot", "Reboot now", self._reboot, default=True)
+        p.finish_layout()
+        return p
+
+    def _copy_diagnostics(self) -> None:
+        self._controller.copy_diagnostics()
+        self._set_status(DIAGNOSTICS_COPIED)
+
     def _finish_page(self, r: StageResult) -> Page:
         st = self.facts.status if self.facts else None
         version = f" (NVIDIA {st.loaded_driver})" if st and st.loaded_driver else ""
-        if r.already_set_up:
+        if r.no_card:
+            p = Page(STAGE_FINISH, FINISH_TEST_TITLE, FINISH_TEST_TEXT)
+        elif r.already_set_up:
             text = FINISH_ALREADY_TEXT.format(version=version)
             if r.via_fortnite:
                 text += FINISH_FORTNITE
@@ -667,7 +714,7 @@ class SetupAssistant(QObject):
         return p
 
     def _done_page(self, r: StageResult) -> Page:
-        p = Page(STAGE_DONE, DONE_TITLE, DONE_TEXT)
+        p = Page(STAGE_DONE, DONE_TITLE, FINISH_TEST_TEXT if r.no_card else DONE_TEXT)
         p.add_button("close", "Back to Home", self._close, default=True)
         p.finish_layout()
         return p

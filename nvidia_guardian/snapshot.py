@@ -98,10 +98,22 @@ CHECK_TECHNICAL = {
 UNKNOWN_PROBLEM = "A readiness check failed."
 NO_STATUS = "Couldn't read the driver status."
 NO_CHECK = "Couldn't run the readiness check."
+DRIVER_NOT_RUNNING = "The signed NVIDIA driver is installed, but it didn't start."
 KEY_NOT_ENROLLED = "The Universal Blue security key isn't installed yet."
 CHECK_FAILED = "Couldn't check for driver updates. NV Guardian will try again later."
 CANT_VERIFY = ("NV Guardian couldn't confirm that new drivers are genuine. NV Guardian itself may "
                "need an update.")
+
+
+def no_card_expected(st: StatusInfo) -> bool:
+    """A test machine (TEST_NO_GPU=1) without a card: the driver can't start there."""
+    return st.test_no_gpu and st.nvidia_gpu is not True
+
+
+def driver_not_running(st: StatusInfo | None) -> bool:
+    """The signed driver is installed and no restart is pending, but it isn't loaded."""
+    return (st is not None and "ublue" in (st.installed_signer or "").lower()
+            and not st.loaded_driver and not st.reboot_required and not no_card_expected(st))
 
 
 def setup_problems(snap: Snapshot) -> list[str]:
@@ -116,6 +128,8 @@ def setup_problems(snap: Snapshot) -> list[str]:
             text = CHECK_PROBLEMS.get(item.id, UNKNOWN_PROBLEM)
             if text not in problems:
                 problems.append(text)
+    if driver_not_running(snap.status):
+        problems.append(DRIVER_NOT_RUNNING)
     if snap.status is not None and snap.status.ublue_key_enrolled is False:
         problems.append(KEY_NOT_ENROLLED)
     return problems
@@ -223,12 +237,15 @@ def home_status_line(snap: Snapshot, *, skipped: bool = False) -> tuple[str, str
         "warn": ("Ready for anti-cheat games, with warnings", MARK_WARN),
         "fail": ("Not ready for anti-cheat games yet", MARK_FAIL),
     }.get(overall or "", ("Game compatibility unknown", MARK_WARN))
-    if st is not None and st.ublue_key_enrolled is False and mark == MARK_OK:
+    stopped = driver_not_running(st)
+    if st is not None and (stopped or st.ublue_key_enrolled is False):
         games, mark = "Not ready for anti-cheat games yet", MARK_FAIL
 
     attention = True
     if st is not None and st.reboot_required:
         driver = "Restart to finish the driver update"
+    elif stopped:
+        driver = "The NVIDIA driver didn't start"
     elif av is not None and av.has_update and not skipped:
         driver = "Driver update available"
     elif av is None:

@@ -7,14 +7,14 @@
 # nvidia_guardian.__version__ is 0.2.0.dev0; RPM spells a pre-release ~dev0.
 %global pyversion 0.2.0.dev0
 # signed-nvidia is its own source repo, built into this package.
-%global sn_version 0.4.6
+%global sn_version 0.4.7
 # Never a name starting with "nvidia" in /usr/bin: SELinux would run it as the X server.
 %global app_id nv-guardian
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        7%{?dist}
+Release:        8%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -204,6 +204,13 @@ fi
 %{_presetdir}/80-signed-nvidia.preset
 
 %changelog
+* Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-8
+- Setup no longer asks for another restart when the driver isn't running after
+  one; it says that the driver didn't start, with likely causes.
+- Test mode without an NVIDIA card: setup continues to the last step.
+- The Flatpak request left by a driver install is cleared after the restart when
+  there are no NVIDIA runtimes, and waits for a running update check.
+
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-7
 - The command is now nv-guardian, and all installed files use that name.
   SELinux ran /usr/bin/nvidia-guardian as the X server, so no package script
