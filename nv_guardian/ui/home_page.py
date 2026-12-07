@@ -92,6 +92,7 @@ def _v(value, missing: str = "unknown") -> str:
     return str(value)
 
 
+BASIC_DRIVER_NAME = "nouveau (Fedora's basic driver)"
 _MARK_STATUS = {"✔": "pass", "⚠": "warn", "✘": "fail"}
 
 
@@ -306,4 +307,5 @@ class HomePage(QWidget):
             self.driver_label.setText("Loaded driver: unknown")
         else:
             self.gpu_label.setText(f"Graphics card: {info.gpu_model}")
-            self.driver_label.setText(f"Loaded driver: {info.installed_version}")
+            self.driver_label.setText("Loaded driver: " + (
+                BASIC_DRIVER_NAME if info.basic_driver else info.installed_version))

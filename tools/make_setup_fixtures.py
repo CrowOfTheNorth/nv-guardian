@@ -51,6 +51,8 @@ FAIL_MESSAGES = {
     "foreign_mok": ("self-enrolled MOK found: akmods local key",
                     "sudo nv-guardian-cli mok-cleanup"),
     "akmod_installed": ("akmod-nvidia (RPM Fusion) is installed", "sudo nv-guardian-cli update"),
+    "gpu_blacklist": ("competing GPU driver loaded: nouveau (it can claim the GPU before nvidia)",
+                      "sudo nv-guardian-cli update, then restart"),
     "kargs": ("missing kernel arguments: " + " ".join(EAC_ARGS),
               "sudo nv-guardian-cli kargs --apply"),
 }
@@ -259,6 +261,24 @@ def main() -> None:
                 check("kargs", "module_signer"), kargs(True))
     (d / "lspci.txt").write_text(VM_GPU, encoding="utf-8")
 
+    # 11. Fedora's basic driver (nouveau), as on real hardware. After exit code 20 the state
+    # looks as if nothing happened until the restart: only the exit code says what's next.
+    d = fixture("setup-from-nouveau")
+    nouveau = dict(loaded_driver=None, module_signer=None, akmod_installed=False,
+                   akmods_mok_enrolled=False, foreign_moks=[], nvidia_packages=False,
+                   ublue_key_enrolled=True, flatpak_nvidia_runtimes=False)
+    write_state(d, rpmfusion("boot-1", **nouveau), check("gpu_blacklist", "kargs"), kargs(True))
+    write_state(d / "after-reboot-1", rpmfusion("boot-2", **nouveau), check("gpu_blacklist"), kargs(False))
+    write_state(d / "after-update", rpmfusion("boot-2", **{**nouveau, "nvidia_packages": True}, installed_kmod={
+        "driver": DRIVER, "kernel": KERNEL, "signer": "ublue kernel"}), check("gpu_blacklist"), kargs(False))
+    write_state(d / "after-reboot-2", status("boot-3", check_timer="disabled", replaced_driver="none"),
+                check(), kargs(False))
+    write_state(d / "after-adopt", status("boot-3", replaced_driver="none"), check(), kargs(False))
+    write_state(d / "after-adopt-no-timer", status("boot-3", check_timer="disabled", replaced_driver="none"),
+                check(), kargs(False))
+    write_action(d, "check-update", ["{}"], 0)
+    write_available(d / "after-check-update", update=False)
+
     phase4b_fixtures()
 
     common_actions()
@@ -305,7 +325,7 @@ def phase4b_fixtures() -> None:
 
     # The same, but RPM Fusion's non-free source is off: restore stops at once.
     d = fixture("uninstall-no-rpmfusion")
-    write_state(d, status("boot-1"), check(), kargs(False))
+    write_state(d, status("boot-1", rpmfusion_enabled=False), check(), kargs(False))
     write_available(d, update=False)
 
 
@@ -317,6 +337,7 @@ def write_available(d: Path, *, update: bool, flatpak_runtime_available: bool | 
           "available_digest": "sha256:abcd", "image": "ghcr.io/ublue-os/akmods-nvidia-open:main-45",
           "held_since": None, "held_days": 2 if update else None,
           "flatpak_runtime_available": flatpak_runtime_available, "note": None, "error": None}
+    d.mkdir(parents=True, exist_ok=True)
     (d / "available.json").write_text(json.dumps(av, indent=2) + "\n", encoding="utf-8")
 
 

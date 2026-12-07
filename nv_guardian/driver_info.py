@@ -27,6 +27,7 @@ from nv_guardian.models import DriverVersionInfo
 from nv_guardian.versions import is_known_version
 
 SYS_MODULE_VERSION = Path("/sys/module/nvidia/version")
+SYS_MODULE_NOUVEAU = Path("/sys/module/nouveau")
 UNKNOWN_VERSION = "unknown"
 UNKNOWN_GPU = "Unknown NVIDIA GPU"
 
@@ -89,4 +90,5 @@ def detect(
     return DriverVersionInfo(
         gpu_model=model or UNKNOWN_GPU,
         installed_version=version or UNKNOWN_VERSION,
+        basic_driver=version is None and SYS_MODULE_NOUVEAU.is_dir(),
     )

@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
 
 from nv_guardian.constants import (
     APP_NAME,
+    EXIT_REBOOT_REQUIRED,
     EXIT_UNAVAILABLE,
     EXIT_UNDONE,
     EXIT_UPDATES_FIRST,
@@ -82,6 +83,7 @@ from nv_guardian.setup_stage import (
     current_driver,
     derive_stage,
 )
+from nv_guardian.snapshot import signed_driver_installed
 from nv_guardian.ui.main_window import PAGE_HOME, PAGE_SETUP, title_font
 from nv_guardian.ui.progress import ProgressPanel
 from nv_guardian.ui.qr import qr_pixmap
@@ -94,8 +96,9 @@ PAGE_CHECKED = "checked"
 PAGE_INTRO = "intro"
 
 PASSWORD_MIN, PASSWORD_MAX = 8, 256
-# These say that NV Guardian opens again after the restart.
-RESTART_STAGES = (STAGE_KARGS_REBOOT, STAGE_ENROLL_REBOOT, STAGE_INSTALL_REBOOT, STAGE_REMOVE_REBOOT)
+# What exit code 20 ("restart to finish") means after each action.
+RESTART_STAGE_AFTER = {"kargs": STAGE_KARGS_REBOOT, "setup": STAGE_ENROLL_REBOOT,
+                       "update": STAGE_INSTALL_REBOOT, "mok-cleanup": STAGE_REMOVE_REBOOT}
 
 # ---- texts -------------------------------------------------------------------
 
@@ -385,6 +388,9 @@ class SetupAssistant(QObject):
         self.facts: SetupFacts | None = None
         self.result: StageResult | None = None
         self._action: str | None = None
+        # (stage, boot id) after exit code 20: nothing else counts until the restart.
+        self._restart: tuple[str, str | None] | None = None
+        self._first_check = False
         self._startup = self._show_done = False
         self._checked_ok = False
         self._intro_ok = False
@@ -467,8 +473,17 @@ class SetupAssistant(QObject):
             return
         self.facts = facts
         s = self._controller.settings
-        self.result = derive_stage(facts, setup_complete=s.setup_complete,
-                                   switched_here=s.switched_here)
+        # Settings outlive the driver (uninstalled, or Fedora set up again by hand):
+        # without the signed driver, an earlier "setup is complete" is over.
+        over = self._starting_over()
+        self.result = derive_stage(facts, setup_complete=s.setup_complete and not over,
+                                   switched_here=s.switched_here and not over)
+        if self._restart is not None:
+            stage, boot = self._restart
+            if facts.status is None or facts.status.boot_id == boot:
+                self.result = StageResult(stage)
+            else:
+                self._restart = None
         log.info("setup stage: %s%s", self.result.stage, " (missed)" if self.result.missed else "")
         if self._startup:
             self._startup = False
@@ -480,6 +495,11 @@ class SetupAssistant(QObject):
             self._show(self._intro_page() if self._checked_ok else self._checked_page())
         else:
             self._show(self._page_for(self.result))
+
+    def _starting_over(self) -> bool:
+        st = self.facts.status if self.facts is not None else None
+        return (self._controller.settings.setup_complete and st is not None
+                and not signed_driver_installed(st))
 
     def _page_for(self, r: StageResult) -> Page:
         builders = {
@@ -737,8 +757,9 @@ class SetupAssistant(QObject):
     def _intro_continue(self) -> None:
         self._intro_ok = True
         s = self._controller.settings
-        if not s.switched_here:
+        if not s.switched_here or self._starting_over():
             s.switched_here = True
+            s.setup_complete = False  # it ends with the last page again, which turns everything on
             self._controller.save()
         if self.result is not None:
             self.result.needs_intro = False
@@ -839,6 +860,14 @@ class SetupAssistant(QObject):
                         self.page.buttons[key].setText(
                             retry_label(code) if action == "update" else "Try again")
             return
+        if code == EXIT_REBOOT_REQUIRED and action in RESTART_STAGE_AFTER:
+            # The backend said so itself; the running system can't show the change yet.
+            st = self.facts.status if self.facts is not None else None
+            self.result = StageResult(RESTART_STAGE_AFTER[action])
+            self._restart = (self.result.stage, st.boot_id if st is not None else None)
+            log.info("setup stage: %s (after %s)", self.result.stage, action)
+            self._show(self._page_for(self.result))
+            return
         if action == "reboot":
             # A real restart ends this session. The fake backend only moves
             # to the next state, so show it as if the computer had restarted.
@@ -869,6 +898,7 @@ class SetupAssistant(QObject):
         self._controller.save()
         self._controller.set_autostart(getattr(self, "_autostart_choice", True))
         log.info("setup complete")
+        self._first_check = True  # once the last page is closed
         tools = old_tools_present(self.facts.status if self.facts else None)
         if tools:
             self._show(self._old_tool_page(tools))
@@ -984,10 +1014,8 @@ class SetupAssistant(QObject):
             self._guide_box = None
             self.phone_panel = None
         self.page = page
-        s = self._controller.settings
-        if page.name in RESTART_STAGES and not s.resume_setup:
-            s.resume_setup = True  # also if the user restarts some other way
-            self._controller.save()
+        if "reboot" in page.buttons or page.name == STAGE_FIRMWARE:
+            self._come_back()  # also if the user restarts some other way
         self._page_holder.addWidget(page)
         page.show()
         self._set_status("")
@@ -1005,6 +1033,9 @@ class SetupAssistant(QObject):
 
     def _close(self) -> None:
         """Leave the assistant (Later / Not now / Back to Home)."""
+        if self._first_check:
+            self._first_check = False
+            self._controller.first_check()
         if self._host is not None:
             self._host.show_page(PAGE_HOME)
         else:

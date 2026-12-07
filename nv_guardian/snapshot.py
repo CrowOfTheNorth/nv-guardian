@@ -75,7 +75,7 @@ CHECK_NAMES = {
     "unsigned_modules": "Only signed drivers loaded",
     "module_signer": "NVIDIA driver signed by Universal Blue",
     "foreign_mok": "No rejected security keys installed",
-    "akmod_installed": "Old RPM Fusion driver removed",
+    "akmod_installed": "No RPM Fusion driver installed",
     "gpu_blacklist": "Other graphics drivers kept off the NVIDIA card",
     "flatpak_runtime": "Flatpak graphics runtime matches your driver",
 }
@@ -98,6 +98,7 @@ CHECK_TECHNICAL = {
 UNKNOWN_PROBLEM = "A readiness check failed."
 NO_STATUS = "Couldn't read the driver status."
 NO_CHECK = "Couldn't run the readiness check."
+DRIVER_NOT_INSTALLED = "The NVIDIA driver isn't installed."
 DRIVER_NOT_RUNNING = "The signed NVIDIA driver is installed, but it didn't start."
 KEY_NOT_ENROLLED = "The Universal Blue security key isn't installed yet."
 TEST_COMPUTER = "Test computer without an NVIDIA card"
@@ -185,11 +186,25 @@ def driver_not_running(st: StatusInfo | None) -> bool:
             and not st.loaded_driver and not st.reboot_required and not no_card_expected(st))
 
 
+def driver_not_installed(st: StatusInfo | None) -> bool:
+    """A card, but no NVIDIA driver of any kind: Fedora's basic driver runs it."""
+    return (st is not None and not st.loaded_driver and not st.installed_driver
+            and st.nvidia_packages is False and not no_card_expected(st))
+
+
+def nothing_set_up(st: StatusInfo | None) -> bool:
+    """Setup hasn't changed anything yet."""
+    return (st is not None and not signed_driver_installed(st) and not st.managed_driver
+            and not (st.kargs_requested_boot or st.enroll_requested_boot or st.delete_requested_boot))
+
+
 def setup_problems(snap: Snapshot) -> list[str]:
     """Reasons the system isn't ready (from status/check), as plain user-facing lines."""
     problems: list[str] = []
     if snap.status is None:
         problems.append(NO_STATUS)
+    if driver_not_installed(snap.status):
+        problems.append(DRIVER_NOT_INSTALLED)
     if snap.check is None:
         problems.append(NO_CHECK)
     else:
@@ -211,7 +226,9 @@ def home_fix_label(snap: Snapshot) -> str:
         return ""
     if problems == [CHECK_PROBLEMS["foreign_mok"]]:
         return "Remove the key"
-    return "Show what to do" if problems == [DRIVER_NOT_RUNNING] else "Finish setup"
+    if problems == [DRIVER_NOT_RUNNING]:
+        return "Show what to do"
+    return "Set up" if nothing_set_up(snap.status) else "Finish setup"
 
 
 def derive_tray_state(snap: Snapshot, *, busy: bool = False, checking: bool = False,
@@ -237,8 +254,8 @@ def derive_tray_state(snap: Snapshot, *, busy: bool = False, checking: bool = Fa
         return TrayState(TRAY_UPDATE, update_headline(av),
                          [SYSTEM_UPDATE_TEXT] if driver_changes(av) and includes_system_update(av) else [])
 
-    if av is None:
-        return TrayState(TRAY_WARNING, "NV Guardian hasn't checked for driver updates yet.",
+    if av is None:  # not a problem, so no red dot
+        return TrayState(TRAY_OK, "NV Guardian hasn't checked for driver updates yet.",
                          ["Use “Check for updates”."])
     if av.error or av.unverified:
         details = ([f"Last successful check: {friendly_time(av.last_success_at)}"]
@@ -326,13 +343,15 @@ def home_status_line(snap: Snapshot, *, skipped: bool = False) -> tuple[str, str
         "warn": ("Ready for anti-cheat games, with warnings", MARK_WARN),
         "fail": ("Not ready for anti-cheat games yet", MARK_FAIL),
     }.get(overall or "", ("Game compatibility unknown", MARK_WARN))
-    stopped = driver_not_running(st)
-    if st is not None and (stopped or st.ublue_key_enrolled is False):
+    stopped, absent = driver_not_running(st), driver_not_installed(st)
+    if st is not None and (stopped or absent or st.ublue_key_enrolled is False):
         games, mark = "Not ready for anti-cheat games yet", MARK_FAIL
 
     attention = True
     if st is not None and st.reboot_required:
         driver = "Restart to finish the driver update"
+    elif absent:
+        driver = "The NVIDIA driver isn't installed"
     elif stopped:
         driver = "The NVIDIA driver didn't start"
     elif av is not None and av.has_update and not skipped:

@@ -18,6 +18,8 @@ afterwards. "Uninstall NV Guardian…" opens the Uninstall page; a small
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -70,6 +72,8 @@ def _note(text: str = "") -> QLabel:
 
 TEST_COMPUTER_CHECKS = ("None of these checks failed, but this is a test computer without an NVIDIA "
                         "card: the driver isn't running, so games can't be tried here.")
+CHECKING = "Checking…"
+CHECK_AGAIN_FAILED = "The check didn't work."
 FLATPAK_FIX_TEXT = ("Flatpak games (Steam, Heroic…) need a graphics runtime from Flathub "
                     "that matches your NVIDIA driver. NV Guardian can install it now.")
 FLATPAK_WORKING = "Installing the matching graphics runtime…"
@@ -114,16 +118,17 @@ class CompatibilityPage(QWidget):
         self.flatpak_box.setVisible(False)
         layout.addWidget(self.flatpak_box)
 
-        note = QLabel("The setup assistant walks you through fixing anything marked ✘.")
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        self.setup_note = _note("The setup assistant walks you through fixing anything marked ✘.")
+        layout.addWidget(self.setup_note)
         buttons = QHBoxLayout()
         self.recheck_button = QPushButton("Check again")
-        self.recheck_button.clicked.connect(self.recheck_requested.emit)
+        self.recheck_button.clicked.connect(self._on_recheck)
         self.setup_button = QPushButton("Open setup assistant")
         self.setup_button.clicked.connect(self.setup_requested.emit)
         buttons.addWidget(self.recheck_button)
         buttons.addWidget(self.setup_button)
+        self.checked_label = QLabel()
+        buttons.addWidget(self.checked_label)
         buttons.addStretch()
         layout.addLayout(buttons)
 
@@ -133,6 +138,16 @@ class CompatibilityPage(QWidget):
         self.details_button = _details_toggle(self.details)
         layout.addWidget(self.details_button, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.details)
+
+    def _on_recheck(self) -> None:
+        self.recheck_button.setEnabled(False)
+        self.checked_label.setText(CHECKING)
+        self.recheck_requested.emit()
+
+    def checked(self, ok: bool, when: datetime | None = None) -> None:
+        """A check finished (also one that ran by itself)."""
+        self.recheck_button.setEnabled(True)
+        self.checked_label.setText(f"Checked at {when or datetime.now():%H:%M:%S}" if ok else CHECK_AGAIN_FAILED)
 
     def _clear_rows(self) -> None:
         while self._list_layout.count():
@@ -151,6 +166,9 @@ class CompatibilityPage(QWidget):
         """``test_computer``: no NVIDIA card or running driver, so never "ready"."""
         self._clear_rows()
         self.details.clear()
+        all_pass = check is not None and check.overall == "pass"
+        self.setup_button.setVisible(not all_pass)
+        self.setup_note.setVisible(not all_pass)
         flatpak = next((i for i in check.items if i.id == "flatpak_runtime"), None) if check else None
         self.flatpak_box.setVisible((flatpak is not None and flatpak.status != "pass")
                                     or bool(self.flatpak_status.text()))

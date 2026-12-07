@@ -58,6 +58,7 @@ def fake_machine(tmp_path_factory, monkeypatch):
     machine = root / "fs"
     machine.mkdir()
     monkeypatch.setattr(driver_info, "SYS_MODULE_VERSION", machine / "sys-module-nvidia-version")
+    monkeypatch.setattr(driver_info, "SYS_MODULE_NOUVEAU", machine / "sys-module-nouveau")
     monkeypatch.setattr(probe, "OSTREE_BOOTED", machine / "ostree-booted")
     monkeypatch.setattr(icons, "THEME_ICON_CHECK", machine / "hicolor-nv-guardian.png")
     monkeypatch.setattr(backend, "CLI_PATHS", (machine / "usr-bin-nv-guardian-cli",))

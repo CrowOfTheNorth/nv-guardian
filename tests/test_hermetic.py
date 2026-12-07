@@ -25,7 +25,7 @@ REVIEWED = {
     },
     "backend.py": {'"/usr/bin/python3"'},  # only when sys.executable is empty
     "diagnostics.py": {'"/etc/os-release"'},
-    "driver_info.py": {'"/sys/module/nvidia/version"'},
+    "driver_info.py": {'"/sys/module/nvidia/version"', '"/sys/module/nouveau"'},
     "icons.py": {'"/usr/share/icons/hicolor/256x256/apps"'},
     "selinux.py": {'"/sys/fs/selinux/enforce"', '"/proc/self/attr/current"'},
     "probe.py": {'"/run/ostree-booted"'},
@@ -52,7 +52,8 @@ def test_constants_are_only_used_through_backend():
 
 
 def test_fixture_points_everything_into_the_fake_machine(fake_machine):
-    for value in (driver_info.SYS_MODULE_VERSION, probe.OSTREE_BOOTED, icons.THEME_ICON_CHECK,
+    for value in (driver_info.SYS_MODULE_VERSION, driver_info.SYS_MODULE_NOUVEAU,
+                  probe.OSTREE_BOOTED, icons.THEME_ICON_CHECK,
                   backend.HELPER_PATH, backend.CHECK_HELPER_PATH, backend.AVAILABLE_JSON, backend.DEV_CLI,
                   diagnostics.OS_RELEASE, *backend.CLI_PATHS):
         assert fake_machine in Path(value).parents

@@ -332,7 +332,7 @@ def test_setup_offers_both_old_tools(qapp, scenario, tmp_path):
         a.page.buttons["remove"].click()
         assert wait_until(qapp, lambda: not a.is_visible())
         settle(qapp, ctl)
-        assert runs(d) == {"adopt": 1, "remove-old-tool": 1, "remove-old-flatpak-sync": 1}
+        assert runs(d) == {"adopt": 1, "remove-old-tool": 1, "remove-old-flatpak-sync": 1, "check-update": 1}
         assert messages[-1] == "fortnite-on-linux and nvidia-flatpak-sync were removed."
     finally:
         ctl.stop()

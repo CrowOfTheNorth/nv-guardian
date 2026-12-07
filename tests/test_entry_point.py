@@ -37,4 +37,5 @@ def test_detect_prints_json(fake_machine, capsys):
     assert main(["--detect"]) == 0
     data = json.loads(capsys.readouterr().out)
     # No lspci or nvidia-smi on the (empty) PATH; the version comes from the fake /sys.
-    assert data == {"gpu_model": UNKNOWN_GPU, "installed_version": "620.85.02"}
+    assert data == {"gpu_model": UNKNOWN_GPU, "installed_version": "620.85.02",
+                    "basic_driver": False}

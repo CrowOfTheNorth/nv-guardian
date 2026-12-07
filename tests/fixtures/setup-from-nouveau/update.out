@@ -1,0 +1,9 @@
+@@PROGRESS 1 5 Checking for the signed driver
+image ghcr.io/ublue-os/akmods-nvidia-open:main-45 digest sha256:dd72
+@@PROGRESS 2 5 Downloading the signed driver
+@@PROGRESS 3 5 Verifying signatures
+@@PROGRESS 4 5 Installing the signed driver
+removing akmod-nvidia
+installing kmod-nvidia 620.85.02
+@@PROGRESS 5 5 Finishing up
+==> Done. Restart to use the new driver.

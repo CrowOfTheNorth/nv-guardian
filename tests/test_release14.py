@@ -159,9 +159,7 @@ def test_restart_from_setup_opens_the_window_again(qapp, started):  # noqa: F811
         f.setText(PW)
     ctl.assistant.page.buttons["continue"].click()
     assert wait_until(qapp, lambda: ctl.assistant.page_name == STAGE_REMOVE_REBOOT)
-    assert load_settings(d / "settings.json").resume_setup  # even if it's restarted from the menu
-    assert not ctl.autostart_on()
-    ctl.assistant._come_back()  # "Restart now", without the fake restart
+    # Even if it's restarted from the menu.
     s = load_settings(d / "settings.json")
     assert ctl.autostart_on() and s.resume_setup and s.autostart_for_setup
 

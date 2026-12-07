@@ -75,7 +75,7 @@ def test_no_check_yet():
     snap = load("up-to-date")
     snap.available = None
     state = derive_tray_state(snap)
-    assert state.kind == TRAY_WARNING and "hasn't checked" in state.title
+    assert state.kind == TRAY_OK and "hasn't checked" in state.title  # no red dot
 
 
 def test_popup_text_and_held_sentence():

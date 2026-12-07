@@ -224,6 +224,7 @@ driver update. Scenarios in `tests/fixtures/`:
 | `update-basic-driver` | The NVIDIA driver couldn't be put back, so Fedora's basic graphics driver is running: Home, the tray and a notification say so, and the repair puts the NVIDIA driver back |
 | `setup-incomplete` | Warning; Game compatibility shows two ✘ items; Setup opens at the startup settings |
 | `setup-fresh` | RPM Fusion driver: walk the whole switch, from "What will happen" to the final screen (see below) |
+| `setup-from-nouveau` | Fedora's basic driver, as on real hardware: Home says the NVIDIA driver isn't installed, **Set up**; every step that ends with exit code 20 leads to "Restart to finish" although the state hasn't changed yet |
 | `setup-key-missed` | Restarted but the blue screen was missed: "The security key wasn't added", try again |
 | `setup-remove-key` | Universal Blue driver running, old key still there: opens at "Remove the old security key" |
 | `setup-already-fortnite` | Already set up by fortnite-on-linux: the single "already set up" screen |

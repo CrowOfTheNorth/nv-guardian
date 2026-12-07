@@ -181,6 +181,7 @@ class AppController(QObject):
         self._prompt_key: tuple[str, str] | None = None
         # "" / "running" (check-update started) / "done" (next snapshot reports it)
         self._manual_check = ""
+        self._quiet_check = False  # the one that Setup starts
         self._watcher: QFileSystemWatcher | None = None
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
@@ -378,6 +379,7 @@ class AppController(QObject):
         self._bus.publish(TOPIC_SNAPSHOT_CHANGED, snap)
         self.snapshot_changed.emit(snap)
         self.compat.show_check(snap.check, is_test_computer(snap.status))
+        self.compat.checked(snap.check is not None)
         self._refresh_update_page()
         self._show_recovery()
         if self.uninstall_page.current_part() == "choose":
@@ -635,6 +637,7 @@ class AppController(QObject):
             set_autostart(enabled, self._autostart_file)
         except OSError as exc:
             log.error("could not change autostart: %s", exc)
+        self.settings_page.autostart.setChecked(self.autostart_on())
 
     def open_settings(self) -> None:
         self.settings_page.load(self.settings, self.autostart_on())
@@ -681,7 +684,8 @@ class AppController(QObject):
 
     def can_restore(self) -> bool:
         st = self.snapshot.status if self.snapshot else None
-        return bool(st is not None and (st.managed_driver or driver_is_ublue(st)))
+        return bool(st is not None and (st.managed_driver or driver_is_ublue(st))
+                    and st.replaced_driver != "none")  # there's no RPM Fusion driver to go back to
 
     def _show_settings_status(self) -> None:
         flatpak = self.offers_old_flatpak()
@@ -689,6 +693,7 @@ class AppController(QObject):
             self.snapshot.status if self.snapshot else None, busy=self.busy(),
             offer_old_tool=self.offers_old_tool_removal(), offer_old_flatpak=bool(flatpak),
             can_restore=self.can_restore())
+        self.settings_page.autostart.setChecked(self.autostart_on())
         self.settings_page.set_old_flatpak_mode(flatpak)
 
     def set_daily_check(self, on: bool) -> bool:
@@ -984,6 +989,10 @@ class AppController(QObject):
         self._manual_check = "running"
         return True
 
+    def first_check(self) -> None:
+        """Right after Setup, without a password or a popup: so there's a result to show."""
+        self._quiet_check = self._run(CHECK_ACTION)
+
     def start_update(self, without_copy: bool = False) -> bool:
         """``without_copy``: only after the user confirmed going on without a way back."""
         if self.busy():
@@ -1137,6 +1146,9 @@ class AppController(QObject):
                         self.update_window.present)
                 else:
                     self._notify_result("update", code)
+        elif action == CHECK_ACTION and self._quiet_check:
+            self._quiet_check = False
+            log.info("first update check exited %s", code)
         elif action == CHECK_ACTION:
             self._manual_check = "done"
             if cancelled:

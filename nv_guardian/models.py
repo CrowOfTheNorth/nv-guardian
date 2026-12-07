@@ -21,6 +21,7 @@ from typing import Any
 class DriverVersionInfo:
     gpu_model: str
     installed_version: str
+    basic_driver: bool = False  # nouveau is loaded instead of NVIDIA's
 
 
 def _str(d: dict, key: str) -> str | None:
@@ -139,6 +140,9 @@ class StatusInfo:
     nvidia_flatpak_sync: bool | None = None
     old_tool_backups: list[str] = field(default_factory=list)
     protected: bool | None = None
+    # What the signed driver replaced: "rpmfusion", "none" (no NVIDIA driver before),
+    # or None (not recorded: installed before release 15, or by another tool).
+    replaced_driver: str | None = None
     rpmfusion_enabled: bool | None = None         # its non-free software source
     flatpak_sync_pending: str | None = None
     # After an update was cut off or couldn't be undone: "restored", "incomplete", "unfinished"
@@ -188,6 +192,7 @@ class StatusInfo:
             nvidia_flatpak_sync=_bool(d, "nvidia_flatpak_sync"),
             old_tool_backups=[b for b in backups if isinstance(b, str) and b],
             protected=_bool(d, "protected"),
+            replaced_driver=_str(d, "replaced_driver"),
             rpmfusion_enabled=_bool(d, "rpmfusion_enabled"),
             flatpak_sync_pending=_str(d, "flatpak_sync_pending"),
             recovery=_str(rec, "result"),

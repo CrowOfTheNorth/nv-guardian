@@ -187,7 +187,13 @@ def autostart_desktop_entry(exec_line: str, icon: str) -> str:
 
 
 def autostart_enabled(path: Path | None = None) -> bool:
-    return (path or autostart_path()).is_file()
+    """Is there an entry, and not one that a desktop's own settings turned off?"""
+    try:
+        text = (path or autostart_path()).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    lines = {line.replace(" ", "").lower() for line in text.splitlines()}
+    return not lines & {"hidden=true", "x-gnome-autostart-enabled=false"}
 
 
 def set_autostart(enabled: bool, path: Path | None = None, exec_line: str | None = None,

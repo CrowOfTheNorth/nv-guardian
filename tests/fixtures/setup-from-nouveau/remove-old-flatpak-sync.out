@@ -1,0 +1,9 @@
+==> Removing the old nvidia-flatpak-sync tool
+    /etc/systemd/system/nvidia-flatpak-sync.service
+    /usr/local/bin/nvidia-flatpak-sync.sh
+    /var/log/nvidia-flatpak-sync.log
+    removed: /etc/systemd/system/nvidia-flatpak-sync.service
+    removed: /usr/local/bin/nvidia-flatpak-sync.sh
+    removed: /var/log/nvidia-flatpak-sync.log
+    Kept the backup of its dnf hook: /var/lib/nv-guardian/nvidia-flatpak-sync.actions.bak
+==> nvidia-flatpak-sync removed
