@@ -12,7 +12,7 @@
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        14%{?dist}
+Release:        15%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -198,6 +198,18 @@ fi
 %{_presetdir}/80-nv-guardian.preset
 
 %changelog
+* Mon Dec 07 2026 CrowOfTheNorth - 0.2.0~dev0-15
+- Setup goes on to "Restart to finish" after the startup settings and the driver
+  install, also on computers with a strict umask, and always opens again.
+- Flatpak graphics runtimes are installed for the apps that need them, also if
+  there were none before.
+- A fresh setup always ends with the daily check and the start at sign-in turned
+  on, and with a first update check.
+- Takes over from fortnite-on-linux more carefully: its timer goes off at once,
+  and an update that it's installing is finished first.
+- Home says when the NVIDIA driver isn't installed. Game compatibility shows when
+  it checked. Going back to RPM Fusion is offered only if its driver was replaced.
+
 * Mon Dec 07 2026 CrowOfTheNorth - 0.2.0~dev0-14
 - Uninstall always starts at the choice of driver, selects only what it
   recommends, and greys out RPM Fusion's driver while its source is turned off.
