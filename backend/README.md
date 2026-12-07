@@ -221,8 +221,9 @@ Before anything changes, the merged file is checked with dnf itself
 are all-or-nothing: every check runs first, and if a step still fails
 afterwards, the changes already made (fortnite-on-linux's timer, `dnf.conf`,
 its override file, the saved state, the daily check) are undone, and the
-output says what was put back. Other files in `/etc/dnf/repos.override.d/`
-are never touched; only `80-fortnite-on-linux.repo` is moved aside.
+output says what was put back. Every step of Setup that runs as root first turns
+fortnite-on-linux's timer off and waits for an update that it has already started. Other files in `/etc/dnf/repos.override.d/`
+are never touched; only fortnite-on-linux's own (by name, or because the file names that tool) is moved aside.
 
 ## What it does differently
 

@@ -23,9 +23,9 @@ REAL_TOOLS=(
   bash sh cat cp mv rm rmdir mkdir ln ls touch chmod chown stat mktemp readlink realpath
   basename dirname head tail sort uniq wc tr cut paste tee comm cmp diff od
   grep sed awk gawk find xargs date sleep env id printf true false seq
-  sha256sum shred truncate flock openssl jq sync
+  sha256sum shred truncate flock openssl jq sync timeout
 )
-mkdir -p "$T/realbin" "$T/home" "$T/tmp"
+mkdir -p "$T/realbin" "$T/home" "$T/tmp" "$T/overrides"
 for cmd in "${REAL_TOOLS[@]}"; do
   p=$(type -P "$cmd") || { echo "missing $cmd (see Needs: at the top)" >&2; exit 2; }
   ln -s "$p" "$T/realbin/$cmd"
@@ -91,7 +91,9 @@ HASH_DIR="$SN_T"
 REBOOT_FLAG="$SN_T/reboot-required"
 DNF_CONF="$SN_T/dnf.conf"
 # Every system path the tool may touch points into the temp dir.
-OLD_TOOL_OVERRIDE="$SN_T/override.repo"
+OVERRIDE_DIR="$SN_T/overrides"
+OLD_TOOL_POLL=0
+FP_SYSTEM_DIR="$SN_T/fpsys"
 OLD_TOOL_SCRIPT="$SN_T/old/sbin/fortnite-on-linux"
 OLD_TOOL_UNIT_DIR="$SN_T/old/units"
 OLD_TOOL_DATA="$SN_T/old/fortnite-data"
@@ -488,6 +490,20 @@ printf '/boot/vmlinuz-7.3.6\t%s\n' "$FULL" > "$T/entries"
 sn "$T/kargs-root.sh" kargs --json
 expect "entries ok but running kernel missing: exit 20 (reboot)" test "$RC:$(jqv .reboot_required)" = "20:true"
 
+rm -rf "${T:?}/state"
+sn "$T/kargs-root.sh" kargs --apply
+expect "kargs --apply, entries fine already: exit 20, and the request is recorded" test "$RC" = 20 -a -n "$(grep '^KARGS=' "$T/state/requests")"
+
+# A session umask of 027 (login.defs) must not hide the state from the app.
+expect "state files are readable whatever the session's umask" eval '
+  rm -rf "${T:?}/state"; (umask 027; sn "$T/kargs-root.sh" kargs --apply)
+  [[ $(stat -c %a "$T/state" "$T/state/requests" | paste -sd" ") == "755 644" ]]'
+mkdir -p "$T/m/nv-guardian"; echo x > "$T/m/nv-guardian/state"; mkdir "$T/m/nv-guardian/undo"
+chmod 0750 "$T/m/nv-guardian"; chmod 0640 "$T/m/nv-guardian/state"; chmod 0700 "$T/m/nv-guardian/undo"
+printf 'source "$SN_T/common.sh"\nSTATE_DIR="$SN_T/m/nv-guardian"\nis_root() { return 0; }\nmain() { fix_state_modes; }\n' > "$T/modes.sh"
+sn "$T/modes.sh"
+expect "older installs: folder and files made readable, private folders stay private" test "$(stat -c %a "$T/m/nv-guardian" "$T/m/nv-guardian/state" "$T/m/nv-guardian/undo" | paste -sd' ')" = "755 644 700"
+
 # The record decides what uninstalling removes: what was on every entry before stays.
 ALL4="lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on"
 kargs_round() {  # ARGS-BEFORE: Setup adds the arguments, then purge runs. Prints what was recorded
@@ -599,13 +615,17 @@ expect "dry runs never record requests" test "$(cat "$T/state/requests")" = "$be
 echo "# adopt"
 cat > "$T/adopt.sh" <<'EOF'
 source "$SN_T/common.sh"
-installed_kmod_info() { INST_DRIVER=620.85.02 INST_KERNEL=7.3.6-300.fc45.x86_64 INST_SIGNER="${SN_INST_SIGNER-ublue kernel}"; }
+installed_kmod_info() { echo "look at the driver" >> "$SN_T/systemctl_calls"; INST_DRIVER=620.85.02 INST_KERNEL=7.3.6-300.fc45.x86_64 INST_SIGNER="${SN_INST_SIGNER-ublue kernel}"; }
 module_signer() { echo "${SN_RUN_SIGNER-ublue kernel}"; }
 collect_mok_facts() { UB_ENROLLED=${SN_UB_ENROLLED-1}; }
 unit_state() { if [[ $1 == "$CHECK_TIMER" ]]; then cat "$SN_T/timer_state"; else echo enabled; fi; }
 systemctl() {
   echo "systemctl $*" >> "$SN_T/systemctl_calls"
   case $1 in
+    show)  # fortnite-on-linux's update runs for as many looks as old_running says
+      local n; n=$(cat "$SN_T/old_running" 2>/dev/null || echo 0)
+      if (( n > 0 )); then echo $((n - 1)) > "$SN_T/old_running"; echo activating; else echo inactive; fi
+      return 0 ;;
     list-unit-files)
       if [[ $2 == fortnite-on-linux-update.timer && -e $SN_T/old_timer ]]; then echo "$2 enabled"; fi
       if [[ $2 == nvidia-flatpak-sync.service && -e $SN_T/old_fsvc ]]; then echo "$2 enabled"; fi
@@ -618,21 +638,51 @@ systemctl() {
 }
 EOF
 adopt_reset() {
-  rm -rf "${T:?}/state" "${T:?}/systemctl_calls" "${T:?}/override.repo" "${T:?}/old_timer"
+  rm -rf "${T:?}/state" "${T:?}/systemctl_calls" "${T:?}/overrides/80-fortnite-on-linux.repo" "${T:?}/old_timer"
   printf '[main]\ngpgcheck=True\n' > "$T/dnf.conf"
   echo "${1:-disabled}" > "$T/timer_state"
 }
 calls() { cat "$T/systemctl_calls" 2>/dev/null || true; }
 
-adopt_reset disabled; echo "[x]" > "$T/override.repo"; touch "$T/old_timer"
+adopt_reset disabled; echo "[x]" > "$T/overrides/80-fortnite-on-linux.repo"; touch "$T/old_timer"
 sn "$T/adopt.sh" adopt
 expect "adopt (fortnite-on-linux): exit 0" test "$RC" = 0
 expect "adopt: fortnite timer disabled" grep -q 'disable --now fortnite-on-linux-update.timer' <<<"$(calls)"
-expect "adopt: fortnite override moved aside" test ! -e "$T/override.repo" -a -e "$T/state/80-fortnite-on-linux.repo.bak"
+expect "adopt: fortnite override moved aside" test ! -e "$T/overrides/80-fortnite-on-linux.repo" -a -e "$T/state/80-fortnite-on-linux.repo.bak"
 expect "adopt: packages held in dnf.conf" grep -q 'managed block' "$T/dnf.conf"
 expect "adopt: state records the installed kernel" grep -qx 'KVER=7.3.6-300.fc45.x86_64' "$T/state/state"
 expect "adopt: state records the installed driver" grep -qx 'DRIVER_VER=620.85.02' "$T/state/state"
 expect "adopt: daily check turned on" grep -q 'enable --now nv-guardian-check.timer' <<<"$(calls)"
+
+# Its override under another name: found by what's in it. Others stay.
+adopt_reset disabled; mkdir -p "$T/overrides"
+printf '# Written by /usr/local/sbin/fortnite-on-linux, removed by its --restore.\n[fedora]\nexcludepkgs=kernel\n' > "$T/overrides/50-kernels.repo"
+printf '[fedora]\nexcludepkgs=kernel\n' > "$T/overrides/10-mine.repo"
+sn "$T/adopt.sh" adopt
+expect "adopt: renamed fortnite override found by its content" test "$RC" = 0 -a ! -e "$T/overrides/50-kernels.repo" -a -e "$T/state/50-kernels.repo.bak"
+expect "adopt: the user's own override stays" test -e "$T/overrides/10-mine.repo" -a ! -e "$T/state/10-mine.repo.bak"
+rm -f "$T/overrides/10-mine.repo"
+
+# Its update is running: adopt waits for it, then looks at the driver.
+adopt_reset disabled; touch "$T/old_timer"; echo 3 > "$T/old_running"
+sn "$T/adopt.sh" adopt
+expect "adopt: waits for fortnite-on-linux's running update" test "$RC" = 0 -a "$(cat "$T/old_running")" = 0
+expect "adopt: timer off, then the wait, then the driver" bash -c '
+  o=$(grep -nE "disable --now fortnite|systemctl show|look at the driver" <<<"$1" | sed -E "s/^[0-9]+://" | uniq | head -n3 | cut -c1-16 | paste -sd,)
+  [[ $o == "systemctl disabl,systemctl show -,look at the driv" ]]' _ "$(calls)"
+expect "adopt: never stops the running update" bash -c '! grep -q "stop fortnite" <<<"$1"' _ "$(calls)"
+printf 'OLD_TOOL_WAIT=10\nOLD_TOOL_POLL=5\nsource "$SN_T/adopt.sh"\nsleep() { :; }\n' > "$T/adopt-wait.sh"
+adopt_reset disabled; touch "$T/old_timer"; echo 99 > "$T/old_running"
+sn "$T/adopt-wait.sh" adopt
+expect "adopt: that update takes too long: exit 50, nothing adopted, its timer back on" test "$RC" = 50 -a ! -e "$T/state/state" -a -n "$(calls | grep 'enable --now fortnite')"
+rm -f "$T/old_running"
+# Setup's first step as root turns the timer off, long before adopt.
+adopt_reset disabled; touch "$T/old_timer"
+printf 'source "$SN_T/adopt.sh"\nis_root() { return 0; }\nread_cmdline() { echo ro; }\ngrubby_entries() { printf "/boot/vmlinuz-1\\tro\\n"; }\ngrubby() { echo "grubby" >> "$SN_T/systemctl_calls"; }\nfix_state_modes() { :; }\n' > "$T/kargs-old.sh"
+sn "$T/kargs-old.sh" kargs --apply
+expect "kargs --apply: fortnite timer off before the first change" bash -c 'grep -m1 -E "disable --now fortnite|^grubby" <<<"$1" | grep -q fortnite' _ "$(calls)"
+sn "$T/kargs-old.sh" kargs; rm -f "$T/systemctl_calls"; sn "$T/kargs-old.sh" kargs
+expect "kargs without --apply: touches nothing" bash -c '! grep -q "disable" <<<"$1"' _ "$(calls)"
 
 adopt_reset enabled
 sn "$T/adopt.sh" adopt --no-timer
@@ -783,7 +833,7 @@ expect "dry run: dnf.conf unchanged" cmp -s "$T/dnf.conf" "$T/dnf.orig"
 echo "# adopt is all-or-nothing"
 # fortnite-on-linux present (timer enabled, override file), user exclude line,
 # and a step after the timer was disabled fails: everything goes back.
-adopt_reset enabled; echo "[x]" > "$T/override.repo"; touch "$T/old_timer"
+adopt_reset enabled; echo "[x]" > "$T/overrides/80-fortnite-on-linux.repo"; touch "$T/old_timer"
 printf '[main]\nexclude=cockpit*\n' > "$T/dnf.conf"; cp "$T/dnf.conf" "$T/dnf.orig"
 printf 'source "$SN_T/adopt.sh"\nsave_state() { echo "simulated failure" >&2; return 1; }\n' > "$T/adopt-fail.sh"
 sn "$T/adopt-fail.sh" adopt
@@ -791,21 +841,21 @@ expect "rollback: adopt fails" test "$RC" = 1
 expect "rollback: fortnite timer was disabled first" grep -q 'disable --now fortnite-on-linux-update.timer' <<<"$(calls)"
 expect "rollback: fortnite timer re-enabled" bash -c 'grep -A99 "disable --now fortnite" <<<"$1" | grep -q "enable --now fortnite-on-linux-update.timer"' _ "$(calls)"
 expect "rollback: dnf.conf back byte for byte" cmp -s "$T/dnf.conf" "$T/dnf.orig"
-expect "rollback: override file back in place" test -e "$T/override.repo" -a ! -e "$T/state/80-fortnite-on-linux.repo.bak"
+expect "rollback: override file back in place" test -e "$T/overrides/80-fortnite-on-linux.repo" -a ! -e "$T/state/80-fortnite-on-linux.repo.bak"
 expect "rollback: no merge state left" test ! -e "$T/state/dnf-excludes"
 expect "rollback: says what it undid" grep -q 'undone: turned fortnite-on-linux' <<<"$OUT"
 
 # A check that fails before any change: nothing is touched at all.
-adopt_reset enabled; echo "[x]" > "$T/override.repo"; touch "$T/old_timer"
+adopt_reset enabled; echo "[x]" > "$T/overrides/80-fortnite-on-linux.repo"; touch "$T/old_timer"
 printf '[main]\nexclude=cockpit*\n' > "$T/dnf.conf"; cp "$T/dnf.conf" "$T/dnf.orig"
 printf 'source "$SN_T/adopt.sh"\nexcludes_validate() { die "simulated: dnf rejects it"; }\n' > "$T/adopt-bad.sh"
 sn "$T/adopt-bad.sh" adopt
 expect "check fails first: adopt fails" test "$RC" = 1
-expect "check fails first: fortnite timer never touched" bash -c '! grep -q "disable --now fortnite" <<<"$1"' _ "$(calls)"
+expect "check fails first: fortnite timer back on" bash -c 'grep -A99 "disable --now fortnite" <<<"$1" | grep -q "enable --now fortnite-on-linux-update.timer"' _ "$(calls)"
 expect "check fails first: dnf.conf unchanged" cmp -s "$T/dnf.conf" "$T/dnf.orig"
 
 # CrowOfTheNorth's machine: exclude=cockpit*, fortnite-on-linux override, other override files left alone.
-adopt_reset enabled; echo "[x]" > "$T/override.repo"; touch "$T/old_timer"
+adopt_reset enabled; echo "[x]" > "$T/overrides/80-fortnite-on-linux.repo"; touch "$T/old_timer"
 printf '[main]\nexclude=cockpit*\n' > "$T/dnf.conf"; cp "$T/dnf.conf" "$T/dnf.orig"
 mkdir -p "$T/overrides"; echo "[y]" > "$T/overrides/99-config_manager.repo"
 sn "$T/adopt.sh" adopt
@@ -814,7 +864,7 @@ expect "adopt with exclude=cockpit*: merged" bash -c '[[ $(grep -E "^excludepkgs
 expect "adopt: other override files untouched" test "$(cat "$T/overrides/99-config_manager.repo")" = "[y]"
 
 # The merged excludes are written (and announced) once per adopt.
-adopt_reset enabled; echo "[x]" > "$T/override.repo"; touch "$T/old_timer"
+adopt_reset enabled; echo "[x]" > "$T/overrides/80-fortnite-on-linux.repo"; touch "$T/old_timer"
 printf '[main]\nexclude=cockpit*\n' > "$T/dnf.conf"
 sn "$T/adopt.sh" adopt --dry-run
 expect "adopt --dry-run: exit 0" test "$RC" = 0
@@ -828,7 +878,6 @@ expect "adopt --dry-run without fortnite-on-linux: 'Holding…' printed once" te
 echo "# remove-fortnite-on-linux"
 cat > "$T/rm-old.sh" <<'EOF'
 source "$SN_T/common.sh"
-OLD_TOOL_OVERRIDE="$SN_T/override.repo"
 OLD_TOOL_SCRIPT="$SN_T/old/sbin/fortnite-on-linux"
 OLD_TOOL_UNIT_DIR="$SN_T/old/units"
 systemctl() {
@@ -841,7 +890,7 @@ systemctl() {
 }
 EOF
 old_reset() {
-  rm -rf "${T:?}/old" "${T:?}/state" "${T:?}/override.repo" "${T:?}/old_timer_on" "${T:?}/reload_fails" "${T:?}/systemctl_calls"
+  rm -rf "${T:?}/old" "${T:?}/state" "${T:?}/overrides/80-fortnite-on-linux.repo" "${T:?}/old_timer_on" "${T:?}/reload_fails" "${T:?}/systemctl_calls"
   mkdir -p "$T/old/sbin" "$T/old/units" "$T/state"
   printf '#!/bin/bash\nunit=fortnite-on-linux-update\n' > "$T/old/sbin/fortnite-on-linux"
   chmod 0755 "$T/old/sbin/fortnite-on-linux"
@@ -870,7 +919,7 @@ expect "remove: daemon-reload run" grep -qx 'systemctl daemon-reload' "$T/system
 sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
 expect "remove again: says it's already removed" grep -q 'already removed' <<<"$OUT$ERR"
 
-old_reset; echo "[x]" > "$T/override.repo"
+old_reset; echo "[x]" > "$T/overrides/80-fortnite-on-linux.repo"
 sn "$T/rm-old.sh" remove-fortnite-on-linux --yes
 expect "remove before adopt (override active): refused" test "$RC" = 1
 expect "remove before adopt: nothing removed" old_unchanged
@@ -1119,7 +1168,7 @@ getent() { printf 'alice:x:1000:1000::%s:/bin/bash\nbob:x:1001:1001::%s:/bin/bas
 runuser() { local u=$2; shift 3; if [[ $1 == env ]]; then shift 2; fi; FP_USER=$u "$@"; }
 EOF
 fp_reset() {
-  rm -rf "${T:?}/fp" "${T:?}/fp_calls" "${T:?}/fp_offline" "${T:?}/fp_install_fails" "${T:?}/home" "${T:?}/state"
+  rm -rf "${T:?}/fp" "${T:?}/fpsys" "${T:?}/fp_calls" "${T:?}/fp_offline" "${T:?}/fp_install_fails" "${T:?}/home" "${T:?}/state"
   mkdir -p "$T/fp" "$T/state"
   : > "$T/have_flatpak"
   printf 'org.freedesktop.Platform.GL.nvidia-620-85-02\t1.4\tflathub\norg.freedesktop.Platform.GL32.nvidia-620-85-02\t1.4\tflathub\norg.freedesktop.Platform.VAAPI.nvidia\t25.08\tflathub\norg.freedesktop.Platform.VAAPI.nvidia\t26.08\tflathub\n' > "$T/fp/system"
@@ -1227,6 +1276,53 @@ done
 fp_reset; rm -f "$T/nvidia_version"; echo 625.10.01 > "$T/state/flatpak-pending"
 sn "$T/fp-norun.sh" cmd_flatpak_sync
 expect "driver not loaded, runtimes installed: request kept" test "$RC" = 0 -a -e "$T/state/flatpak-pending"
+# Coming from nouveau: apps, but no NVIDIA runtime yet. What's needed comes from the apps.
+GLX="org.freedesktop.Platform"
+fp_app() {  # DIR ID RUNTIME [GL32]
+  mkdir -p "$1/app/$2/x86_64/stable/active"; ln -sfn x86_64/stable "$1/app/$2/current"
+  { printf '[Application]\nname=%s\nruntime=%s\n\n[Context]\nshared=ipc;\n' "$2" "$3"
+    if [[ -n ${4:-} ]]; then printf '\n[Extension %s.GL32]\ndirectory=lib/i386-linux-gnu/GL\nversion=1.4\n' "$GLX"; fi; } > "$1/app/$2/current/active/metadata"
+}
+fp_rt() {  # DIR ID/ARCH/BRANCH VERSIONS
+  mkdir -p "$1/runtime/$2/active"
+  printf '[Runtime]\nname=x\n\n[Extension %s.GL]\nversions = %s\nversion = 1.4\ndirectory = lib/GL\n\n[Extension %s.Locale]\nversion = 9.9\n' "$GLX" "$3" "$GLX" > "$1/runtime/$2/active/metadata"
+}
+fp_fresh() { fp_reset; NO_RT; rm -f "$T/nvidia_version" "$T/fp_reboot"; fp_rt "$T/fpsys" "$GLX/x86_64/26.08" "26.08;26.08-extra;1.4"; }
+fp_fresh; fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"; fp_app "$T/fpsys" com.heroic "$GLX/x86_64/26.08" gl32
+sn "$T/fp-prep.sh" cmd_flatpak_sync
+expect "apps but no NVIDIA runtimes, driver not loaded: GL and GL32 installed, branch 1.4" eval '[[ $RC == 0 && $(grep "nvidia-625" "$T/fp/system" | cut -f1,2 | LC_ALL=C sort | tr "\t\n" "  ") == "$GLX.GL.nvidia-625-10-01 1.4 $GLX.GL32.nvidia-625-10-01 1.4 " ]]'
+expect "... and only then 'in step'" grep -q "in step with the NVIDIA driver (625.10.01)" <<<"$OUT"
+fp_fresh; fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"
+sn "$T/fp-prep.sh" cmd_flatpak_sync
+expect "no 32-bit app: only GL" eval '[[ $RC == 0 ]] && grep -q "GL.nvidia-625" "$T/fp/system" && ! grep -q GL32 "$T/fp/system"'
+fp_fresh; fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"; echo 625.10.01 > "$T/nvidia_version"
+sn "$T/fp-fin.sh" cmd_flatpak_sync
+expect "after the restart, runtimes still missing: finish installs them" eval '[[ $RC == 0 && $OUT == *"in step"* ]] && grep -q "GL.nvidia-625" "$T/fp/system"'
+for why in fp_offline fp_install_fails; do
+  fp_fresh; fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"; : > "$T/$why"; echo 625.10.01 > "$T/state/flatpak-pending"
+  echo 625.10.01 > "$T/nvidia_version"; sn "$T/fp-fin.sh" cmd_flatpak_sync
+  expect "$why: exit 1, the request stays, never 'in step'" eval '[[ $RC == 1 && -e $T/state/flatpak-pending && $OUT$ERR != *"in step"* && $ERR == *"still missing"* ]]'
+done
+fp_fresh; sn "$T/fp-prep.sh" cmd_flatpak_sync
+expect "no apps: says so, never 'in step'" eval '[[ $RC == 0 && $OUT == *"No Flatpak app here needs"* && $OUT != *"in step"* ]]'
+# "Fix now" while nouveau is loaded: the version of the installed package.
+printf 'source "$SN_T/fp.sh"\ninstalled_kmod_info() { INST_DRIVER=625.10.01; }\n' > "$T/fp-inst.sh"
+fp_fresh; fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"; sn "$T/fp-inst.sh" cmd_flatpak_sync
+expect "driver installed but not loaded: the package's version is used" grep -q "GL.nvidia-625-10-01" "$T/fp/system"
+# A user's own app: from the system's runtimes if they're there, else their own installation.
+fp_fresh; fp_app "$T/home/alice/.local/share/flatpak" com.own "$GLX/x86_64/26.08"; mkdir -p "$T/home/bob"
+fp_userhome='user_home() { echo "$SN_T/home/$1"; }'; printf 'source "$SN_T/fp-root-prep.sh"\n%s\n' "$fp_userhome" > "$T/fp-own.sh"
+sn "$T/fp-own.sh" cmd_flatpak_sync
+expect "only a user's own app: installed for that user" eval '[[ $RC == 0 ]] && grep -q "GL.nvidia-625" "$T/fp/user-alice" && ! grep -q nvidia-625 "$T/fp/system"'
+fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"; rm -f "$T/fp/user-alice"; sn "$T/fp-own.sh" cmd_flatpak_sync
+expect "the system has it too: not downloaded twice" eval '[[ $RC == 0 && ! -e $T/fp/user-alice ]] && grep -q "GL.nvidia-625" "$T/fp/system"'
+printf 'source "$SN_T/fp.sh"\nshow() { fp_check; echo "$FP_CHECK|$FP_CHECK_MSG"; }\n' > "$T/fp-check.sh"
+fp_fresh; fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"; echo 625.10.01 > "$T/nvidia_version"
+sn "$T/fp-check.sh" show
+expect "check: apps without the runtime warn" bash -c '[[ $1 == warn\|*GL.nvidia-625-10-01* ]]' _ "$OUT"
+sn "$T/fp.sh" fp_runtime_available 625.10.01; expect "check-update: looked up for the apps too" test "$OUT" = true
+rm -rf "${T:?}/fpsys" "${T:?}/nvidia_version"
+
 # At startup the daily check may hold the lock: wait for it.
 expect "flatpak-sync and adopt wait for a running check" bash -c '
   grep -A2 "need_root flatpak-sync" "$1" | grep -q "wait_for_lock" && grep -A3 "need_root adopt" "$1" | grep -q "wait_for_lock"' _ "$SCRIPT"
@@ -1556,7 +1652,7 @@ purge_reset() {
   echo "[hook]" > "$T/state/nvidia-flatpak-sync.actions.bak"
   printf '%s\n' lockdown=integrity iommu.passthrough=0 > "$T/state/kargs-added"
   printf 'GRUB_CMDLINE_LINUX="rhgb quiet intel_iommu=on lockdown=integrity iommu.passthrough=0"\n' > "$T/grub"
-  rm -f "$T/override.repo"; rm -rf "$T/old"
+  rm -f "$T/overrides/80-fortnite-on-linux.repo"; rm -rf "$T/old"
 }
 cat > "$T/purge.sh" <<'EOF'
 source "$SN_T/nouveau.sh"
@@ -1580,7 +1676,7 @@ expect "purge: the script itself removed last" test ! -e "$T/self/nv-guardian-cl
 expect "purge: lists what it removed" grep -q "removed: $T/units/nv-guardian-check.timer" <<<"$OUT"
 purge_reset; mkdir -p "$T/old/actions.d"
 sn "$T/purge.sh" purge --yes --put-back-old-tools
-expect "purge --put-back-old-tools: fortnite-on-linux's override back" test "$(cat "$T/override.repo")" = "[x]"
+expect "purge --put-back-old-tools: fortnite-on-linux's override back" test "$(cat "$T/overrides/80-fortnite-on-linux.repo")" = "[x]"
 expect "purge --put-back-old-tools: nvidia-flatpak-sync's hook back" test "$(cat "$T/old/actions.d/nvidia-flatpak-sync.actions")" = "[hook]"
 sn - status --put-back-old-tools
 expect "--put-back-old-tools only for purge" test "$RC" = 2
@@ -1949,6 +2045,7 @@ for src in koji archive repos; do
   expect "kernel only in $src: no recommended packages" test -z "$(grep recommended "$U/log")"
   expect "kernel only in $src: hold and protection are on" eval 'held && [[ -e $U/protected.conf && -e $T/state/state ]]'
 done
+expect "nouveau replaced: recorded as none" test "$(cat "$T/state/replaced-driver")" = none
 expect "no unsigned Koji path or other address was used" test ! -e "$U/bad-urls"
 # Notifications: the right word, and none when a front end shows the result.
 printf 'source "$SN_T/up.sh"\nnotify_desktop() { echo "$1" >> "$SN_T/notified"; }\n' > "$T/up-notify.sh"
@@ -2070,6 +2167,9 @@ expect "next try: cleans up what was left first" eval '[[ $RC = 42 ]] && as_befo
 new_machine; offer koji fedora; echo akmod-nvidia-3:620-1.fc45.x86_64 >> "$U/pkgs"; machine_state > "$U/before"
 touch "$U/install-fails"; update
 expect "failed switch from RPM Fusion: its package is put back" eval '[[ $RC = 43 ]] && as_before'
+expect "... and nothing is recorded as replaced" test ! -e "$T/state/replaced-driver"
+rm "$U/install-fails"; echo akmod-nvidia > "$U/old-driver"; update
+expect "RPM Fusion's driver replaced: recorded" test "$RC:$(cat "$T/state/replaced-driver")" = 20:rpmfusion
 
 # Cut off in the middle.
 cut_off() { new_machine; offer koji fedora; touch "$U/killed"; update 2>/dev/null; rm -rf "${T:?}"/tmp/nv-guardian.* "$U/killed"; touch "$U/resolve-fails"; }

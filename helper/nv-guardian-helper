@@ -213,6 +213,7 @@ def main(argv):
     if wrong:
         err(f"refusing to run as SELinux type {wrong} (expected {EXPECTED_TYPE}); nothing was changed")
         return EX_CONTEXT
+    os.umask(0o022)  # the app must be able to read what's written, whatever the session's umask
     if cmd == ["remove-packages"]:
         return remove_packages()
     os.execve(cmd[0], cmd, CLEAN_ENV)
