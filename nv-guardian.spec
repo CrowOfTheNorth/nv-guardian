@@ -12,7 +12,7 @@
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        11%{?dist}
+Release:        12%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -198,6 +198,15 @@ fi
 %{_presetdir}/80-nv-guardian.preset
 
 %changelog
+* Mon Dec 07 2026 CrowOfTheNorth - 0.2.0~dev0-12
+- One project, one name: the backend is now nv-guardian-cli, and its files,
+  services and settings are called nv-guardian too.
+- A dark look, title bar included. Settings can switch to the system's colors.
+- If a failed update can't put the NVIDIA driver back, Fedora's basic graphics
+  driver may start until the next update. The app says so.
+- A repair has its own titles and steps, and a damaged copy of the previous
+  driver is downloaded again.
+
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-11
 - A driver update that fails puts the previous driver back, from a verified copy.
   After a power cut that happens at the next start (signed-nvidia-recover.service).

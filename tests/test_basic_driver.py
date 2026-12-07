@@ -65,6 +65,18 @@ def test_after_the_restart(qapp, app_env):  # noqa: F811
     assert wait_until(qapp, lambda: ctl.home.recovery_card.isHidden())
 
 
+def test_repair_while_still_offline(qapp, app_env):  # noqa: F811
+    ctl, _, notes, page, _, d = app_env("update-basic-driver")
+    ctl.open_update_window()
+    (d / "update.out").write_text("@@PROGRESS 1 11 Checking the Universal Blue security key\n")
+    (d / "update.exit").write_text("42\n")
+    set_recovery(d)  # the backend tried again, so there's a new time
+    run_update(qapp, ctl)
+    assert "internet connection" in page.result_label.text()
+    assert wait_until(qapp, lambda: ctl.snapshot.status.recovery_at == AT)
+    assert len(notes.actions) == 1  # only the one from the start
+
+
 def test_plain_words():
     for text in (BASIC_DRIVER, BASIC_DRIVER_TEXT, update_failed_text(EXIT_LEFTOVERS, [LEFT, BASIC_DRIVER_MARK])):
         assert not [w for w in (*FORBIDDEN, "nouveau", "@@") if w in text.lower()]

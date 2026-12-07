@@ -141,6 +141,9 @@ ps -eZ | grep nv-guardian         # expect: unconfined_t
 The app menu should now have **NV Guardian** and **Uninstall NV Guardian**,
 both with the NV Guardian icon.
 
+The window is dark, and so are its title bar and frame. Settings → **Use my system colors**
+changes all of it to Plasma's colors and back, without a restart.
+
 ## 6. Setup and the driver install
 
 1. Open **NV Guardian** from the app menu. The sidebar shows a red
@@ -475,7 +478,23 @@ f=$(sudo sh -c 'ls /var/lib/nv-guardian/safety-copy/rpms/kmod-nvidia*.rpm'); ech
 - **Online:** restart. The driver must come back, and the journal must show the download and
   "image signature verified". Startup waits up to 30 seconds for the network.
 - **Offline** (from the snapshot again, the VM's network unplugged before the restart): startup
-  goes on, and Home offers the repair.
+  goes on. The NVIDIA driver can't be put back, so Fedora's basic driver (nouveau) must not be kept
+  off any more:
+
+  ```bash
+  grep -rE '^[^#]*nouveau' /etc/modprobe.d /usr/lib/modprobe.d    # expect: nothing
+  sudo grubby --info=ALL | grep nouveau                           # expect: nothing
+  sudo lsinitrd | grep -E '/nvidia[^/]*\.ko'                      # expect: nothing
+  ```
+
+  Restart once more, still offline: Fedora must reach the desktop. Home, the tray and a notification
+  say that the computer uses Fedora's basic graphics driver and that the next driver update fixes it.
+  Then plug the network in and click the repair button on Home. It must finish, and after a restart
+  the first command shows `blacklist nouveau` again. The VM has no NVIDIA card, so this shows that
+  Fedora starts and that the settings go and come back, not nouveau running a real card.
+
+In 9b to 9d the old driver comes back, so this must not happen there: the first command must still
+show `blacklist nouveau`.
 
 ### 9f. No way back, and a good update
 

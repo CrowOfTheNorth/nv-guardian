@@ -210,7 +210,7 @@ class AppController(QObject):
         self._tray_hint = False  # setup just finished; not said yet
         self._last_update = "update"  # or "update-without-copy"
         self._recovery_told: str | None = None  # the recovery a notification was sent for
-        self._basic_told = False  # an update that just ended with nouveau said so itself
+        self._basic_told = False  # an update that just ended with nouveau said so itself, or a repair just failed
         self._preview_loader = RemovalPreviewLoader(backend, self)
         self._preview_loader.loaded.connect(self._on_removal_preview)
         self._preview_for: dict = {}  # page waiting for a preview -> the driver it asked about
@@ -1059,7 +1059,8 @@ class AppController(QObject):
         cancelled = code in PKEXEC_CANCELLED_EXITS
         updating = action in ("update", "update-without-copy")
         if updating:
-            self._basic_told = BASIC_DRIVER_MARK in self.runner.left
+            self._basic_told = (BASIC_DRIVER_MARK in self.runner.left
+                                or on_basic_driver(self.snapshot.status if self.snapshot else None))
         if updating and code == EXIT_UNAVAILABLE:
             self._wait_for_driver(True)
         elif updating and code in SUCCESS_EXITS:
