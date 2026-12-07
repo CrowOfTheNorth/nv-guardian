@@ -233,6 +233,7 @@ def open_restore(qapp, ctl):
     assert page.restore_card.isVisibleTo(ctl.main)
     page.restore_open_button.click()
     assert page.restore_panel.isVisibleTo(ctl.main)
+    assert wait_until(qapp, page.restore_preview.ready)
     return page
 
 
@@ -282,7 +283,7 @@ def test_restore_runs_and_offers_restart(qapp, app_env, tmp_path):
 
 
 def test_restore_without_rpmfusion_says_so(qapp, app_env):
-    from nvidia_guardian.ui.pages import RESTORE_NO_RPMFUSION
+    from nvidia_guardian.uninstall import NO_RPMFUSION_TEXT
 
     ctl, _, _, _, _, d = app_env("up-to-date")
     (d / "restore.out").write_text("error: enable RPM Fusion nonfree first: "
@@ -294,7 +295,7 @@ def test_restore_without_rpmfusion_says_so(qapp, app_env):
         f.setText(PW)
     page.restore_button.click()
     settle(qapp, ctl)
-    assert page.restore_status.text() == RESTORE_NO_RPMFUSION
+    assert page.restore_status.text() == NO_RPMFUSION_TEXT
     assert page.restore_button.isVisibleTo(ctl.main)
 
 

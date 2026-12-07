@@ -39,7 +39,7 @@ def load_helper():
 @pytest.mark.parametrize("action,argv", [
     ("flatpak-sync", ["flatpak-sync"]),
     ("remove-old-flatpak-sync", ["remove-nvidia-flatpak-sync", "--yes"]),
-    ("restore-nouveau", ["restore", "--to", "nouveau", "--yes"]),
+    ("restore-nouveau", ["restore", "--to", "nouveau", "--yes", "--progress"]),
     ("remove-key", ["remove-key", "--password-stdin", "--yes"]),
     ("purge", ["purge", "--yes"]),
     ("purge-put-back", ["purge", "--yes", "--put-back-old-tools"]),
@@ -425,7 +425,7 @@ def test_uninstall_nouveau_needs_no_password(qapp, started):
 
 
 def test_uninstall_stops_when_the_driver_cant_be_restored(qapp, started):
-    from nvidia_guardian.ui.uninstall_page import NO_RPMFUSION_TEXT
+    from nvidia_guardian.uninstall import NO_RPMFUSION_TEXT
 
     ctl, d = started("uninstall-no-rpmfusion")
     page = open_uninstall(qapp, ctl)

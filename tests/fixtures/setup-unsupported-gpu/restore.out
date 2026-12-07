@@ -1,9 +1,19 @@
 ==> This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again.
+@@PROGRESS 1 5 Checking that RPM Fusion's driver can be installed
+==> Checking the switch to RPM Fusion's driver 620.73.04
+    kernel-devel-7.3.6-300.fc45.x86_64: from koji, Fedora's signature is good
+@@PROGRESS 2 5 Building the driver for this computer (this can take several minutes)
+==> Installing what's needed to build the driver
+==> Building RPM Fusion's driver 620.73.04 for kernel 7.3.6-300.fc45.x86_64 (this can take several minutes)
+    built: NVIDIA 620.73.04 for 7.3.6-300.fc45.x86_64, signed by this computer's own key (fedora_1796608751_1ed8d271)
+@@PROGRESS 3 5 Preparing the approval for the next start
+==> Queuing the akmods key; enroll it on the blue screen at next boot
+@@PROGRESS 4 5 Switching to RPM Fusion's driver
+==> Switching the driver
+@@PROGRESS 5 5 Checking the new driver
+==> Rebuilding the startup image for 7.3.6-300.fc45.x86_64
+    checked: RPM Fusion's driver 620.73.04 is ready for kernel 7.3.6-300.fc45.x86_64
 ==> Releasing kernel and NVIDIA packages back to normal updates
     changed: /etc/dnf/dnf.conf (the hold on kernel and NVIDIA packages is removed)
-dnf remove -y --noautoremove kmod-nvidia-7.3.6-300.fc45.x86_64
-dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda kernel-devel-7.3.6-300.fc45.x86_64
-==> Queuing the akmods key; enroll it on the blue screen at next boot
-akmods --force
     removed: /etc/dnf/protected.d/nv-guardian.conf
 ==> Restored. Reboot. Normal kernel and driver updates are back on.

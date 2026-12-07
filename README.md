@@ -74,7 +74,8 @@ What works now:
   **Check for driver updates every day** (turns the check timer on or off
   through the password prompt; the box always shows what the system reports),
   **Copy diagnostics**, and **Go back to the RPM Fusion driver** (warning,
-  "I understand" box, one-time password for the blue screen, then Restart
+  the same list of other programs that may go as in the uninstall, "I understand"
+  box, one-time password for the blue screen, then Restart
   now and the blue-screen steps if a key was queued). After NV Guardian took
   over from fortnite-on-linux it also offers **Remove fortnite-on-linux**.
   Stored in `~/.config/nv-guardian/settings.json` (honours `XDG_CONFIG_HOME`).
@@ -510,14 +511,15 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   The checkbox is never set by us; it follows `status --json`
   (`check_timer`). If the daily check isn't installed, the box is disabled
   and says so.
-- **Restore** runs `signed-nvidia restore --password-stdin --yes` (new in
+- **Restore** runs `signed-nvidia restore --password-stdin --yes --progress` (new in
   signed-nvidia 0.3.0: the akmods key used to be queued with an interactive
   `mokutil` prompt, which can't work under pkexec). The page asks for the
   one-time password every time, because whether the key must be queued is
   only known inside the run; the blue-screen steps are shown only when the
   output says the key was queued. Shown only while the Universal Blue driver
-  is installed or managed. "RPM Fusion's non-free software source isn't
-  turned on" is recognised from the output; any other failure opens the log.
+  is installed or managed. Settings and the uninstall use the same helper action,
+  the same preview (`ui/preview_card.py`) and the same words for a failure
+  (`restore_failed_text` in `uninstall.py`).
 - **fortnite-on-linux cleanup** = `signed-nvidia remove-fortnite-on-linux
   --yes` (helper action `remove-old-tool`). It refuses unless signed-nvidia
   manages the driver, the old override is gone and the old timer is off;

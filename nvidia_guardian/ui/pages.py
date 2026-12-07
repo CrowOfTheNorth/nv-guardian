@@ -33,13 +33,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from nvidia_guardian.backend import Progress
 from nvidia_guardian.constants import APP_NAME, SNOOZE_CHOICES_DAYS
 from nvidia_guardian.models import CheckResult, StatusInfo
 from nvidia_guardian.settings import Settings
 from nvidia_guardian.snapshot import CHECK_NAMES, CHECK_PROBLEMS, CHECK_TECHNICAL, NO_CHECK
 from nvidia_guardian.ui.main_window import bold_font, card, page_title
 from nvidia_guardian.ui.notifications import snooze_label
+from nvidia_guardian.ui.preview_card import PreviewCard
 from nvidia_guardian.ui.resources import status_colour
+from nvidia_guardian.uninstall import DRIVER_RPMFUSION, NO_RPMFUSION_TEXT, Preview
 
 _MARK = {"pass": "✔", "warn": "⚠", "fail": "✘"}
 
@@ -235,9 +238,6 @@ RESTORE_DONE = "The RPM Fusion driver is back. Restart your computer to start us
 RESTORE_DONE_KEY = ("When your computer restarts, a blue screen appears before Fedora. "
                     "Follow these steps there:")
 RESTORE_FAILED = "The RPM Fusion driver couldn't be restored. The details below show what happened."
-RESTORE_NO_RPMFUSION = ("RPM Fusion's non-free software source isn't turned on, so its driver "
-                        "can't be installed. Turn it on (see rpmfusion.org/Configuration), "
-                        "then try again. Nothing was changed.")
 
 
 class SettingsPage(QWidget):
@@ -245,6 +245,7 @@ class SettingsPage(QWidget):
 
     changed = Signal()                       # notifications / snooze / autostart / skip
     timer_requested = Signal(bool)           # turn the daily check on (True) or off
+    preview_requested = Signal(str)          # what else goes with the driver? (restore)
     restore_requested = Signal(bytes)        # the one-time password line, for stdin
     remove_old_tool_requested = Signal()
     remove_old_flatpak_requested = Signal()
@@ -385,6 +386,8 @@ class SettingsPage(QWidget):
         self.restore_warning = _note(f"⚠ {RESTORE_WARNING}")
         self.restore_warning.setFont(bold_font(self.restore_warning))
         pl.addWidget(self.restore_warning)
+        self.restore_preview = PreviewCard("Cancel")
+        pl.addWidget(self.restore_preview)
         self.restore_confirm = QCheckBox(RESTORE_CONFIRM)
         self.restore_confirm.toggled.connect(self._update_restore_button)
         pl.addWidget(self.restore_confirm)
@@ -523,13 +526,23 @@ class SettingsPage(QWidget):
             self.restore_cancel.setText("Cancel")
             self.restore_output.clear()
             self.restore_details_button.setChecked(False)
+            # As on the Uninstall page: not before the user has seen what else would go.
+            self.restore_preview.start()
         for f in self.restore_fields:
             f.clear()
         self._update_restore_button()
+        if visible:
+            self.preview_requested.emit(DRIVER_RPMFUSION)
+
+    def set_preview(self, preview: Preview) -> None:
+        if not self.restore_preview.ready():
+            self.restore_preview.set_preview(preview)
+            self._update_restore_button()
 
     def _update_restore_button(self, *_args) -> None:
         busy = getattr(self, "_busy", False)
-        self.restore_button.setEnabled(self.restore_confirm.isChecked() and not busy)
+        self.restore_button.setEnabled(self.restore_confirm.isChecked() and not busy
+                                       and self.restore_preview.ready())
         for w in (self.restore_confirm, self.restore_cancel, *self.restore_fields):
             w.setEnabled(not busy)
 
@@ -558,8 +571,13 @@ class SettingsPage(QWidget):
         if self.restore_status.text() == WAITING:
             self._set_restore_status(RESTORE_WORKING)
 
-    def restore_finished(self, result: str, key_queued: bool = False) -> None:
-        """``result``: ok, cancelled, not-started, no-rpmfusion or failed."""
+    def restore_progress(self, p: Progress) -> None:
+        if not p.skipped:
+            self._set_restore_status(f"{RESTORE_WORKING}\n{p.message}…")
+
+    def restore_finished(self, result: str, key_queued: bool = False,
+                         text: str | None = None) -> None:
+        """``result``: ok, cancelled or failed (``text``: why, if that's known)."""
         from nvidia_guardian.ui.setup_assistant import GUIDE_STEPS
 
         if result == "ok":
@@ -575,9 +593,7 @@ class SettingsPage(QWidget):
         self.restore_cancel.setText("Cancel")
         if result == "cancelled":
             self._set_restore_status(CANCELLED)
-        elif result == "no-rpmfusion":
-            self._set_restore_status(RESTORE_NO_RPMFUSION)
         else:
-            self._set_restore_status(RESTORE_FAILED)
-            self.restore_details_button.setChecked(True)
+            self._set_restore_status(text or RESTORE_FAILED)
+            self.restore_details_button.setChecked(text != NO_RPMFUSION_TEXT)
             self.restore_button.setText("Try again")

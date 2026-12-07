@@ -332,43 +332,63 @@ GONE = {"installed_kmod": {}, "managed_kernel": None, "managed_driver": None,
         "protected": False}
 
 
+# As signed-nvidia 0.4.9 printed it in a container (dnf's own lines left out).
+RESTORE_LINES = [
+    "==> This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again.",
+    "@@PROGRESS 1 5 Checking that RPM Fusion's driver can be installed",
+    "==> Checking the switch to RPM Fusion's driver 620.73.04",
+    f"    kernel-devel-{KERNEL}: from koji, Fedora's signature is good",
+    "@@PROGRESS 2 5 Building the driver for this computer (this can take several minutes)",
+    "==> Installing what's needed to build the driver",
+    f"==> Building RPM Fusion's driver 620.73.04 for kernel {KERNEL} (this can take several minutes)",
+    f"    built: NVIDIA 620.73.04 for {KERNEL}, signed by this computer's own key (fedora_1796608751_1ed8d271)",
+    "@@PROGRESS 3 5 Preparing the approval for the next start",
+    "==> Queuing the akmods key; enroll it on the blue screen at next boot",
+    "@@PROGRESS 4 5 Switching to RPM Fusion's driver",
+    "==> Switching the driver",
+    "@@PROGRESS 5 5 Checking the new driver",
+    f"==> Rebuilding the startup image for {KERNEL}",
+    f"    checked: RPM Fusion's driver 620.73.04 is ready for kernel {KERNEL}",
+    "==> Releasing kernel and NVIDIA packages back to normal updates",
+    DNF_CHANGED,
+    "    removed: /etc/dnf/protected.d/nv-guardian.conf",
+    "==> Restored. Reboot. Normal kernel and driver updates are back on."]
+
+
 def uninstall_actions(d: Path) -> None:
     """The uninstall steps (Phase 4B), as signed-nvidia prints them."""
-    write_action(d, "restore", [
-        "==> This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again.",
-        "==> Releasing kernel and NVIDIA packages back to normal updates",
-        DNF_CHANGED,
-        "dnf remove -y --noautoremove kmod-nvidia-" + KERNEL,
-        "dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda kernel-devel-" + KERNEL,
-        "==> Queuing the akmods key; enroll it on the blue screen at next boot",
-        "akmods --force",
-        "    removed: /etc/dnf/protected.d/nv-guardian.conf",
-        "==> Restored. Reboot. Normal kernel and driver updates are back on."])
+    write_action(d, "restore", RESTORE_LINES)
     write_patch(d / "after-restore", "status", {**GONE, "akmod_installed": True})
     cuda = {"name": "cuda-nvcc", "summary": "CUDA NVCC"}
     tools = [{"name": "libnvidia-container-tools", "summary": "NVIDIA container runtime library (command-line tools)"},
              {"name": "nvidia-container-toolkit", "summary": "NVIDIA Container Toolkit"}]
     monitor = {"name": "gpu-monitor", "summary": "A made-up program that reads the card's sensors"}
     for to, removed, maybe in (("nouveau", [cuda, monitor, *tools], []),
-                               ("rpmfusion", [cuda], [monitor])):
+                               ("rpmfusion", [], [cuda, monitor])):
         (d / f"restore-preview-{to}.json").write_text(json.dumps(
             {"to": to, "ok": True, "removed": removed, "may_be_removed": maybe, "error": None},
             indent=2) + "\n", encoding="utf-8")
     write_action(d, "restore-nouveau", [
         "==> This removes every NVIDIA driver package and goes back to Fedora's built-in nouveau driver.",
         "    Anti-cheat games, CUDA and NVIDIA's full gaming performance won't be available with nouveau.",
-        "==> Releasing kernel and NVIDIA packages back to normal updates",
-        DNF_CHANGED,
+        "@@PROGRESS 1 5 Checking that Fedora's driver can take over",
+        "@@PROGRESS 2 5 Removing the NVIDIA driver",
         "==> Removing the NVIDIA driver packages: kmod-nvidia-" + KERNEL + " nvidia-driver nvidia-driver-libs",
+        "@@PROGRESS 3 5 Preparing the system to start with Fedora's driver",
         "==> Letting nouveau load again: removing " + NOUVEAU_ARGS + " from every boot entry",
         "    changed: boot entries (removed " + NOUVEAU_ARGS + " where present)",
         "    changed: /etc/default/grub (removed " + NOUVEAU_ARGS + " where present)",
         "==> Rebuilding the startup images so nouveau can load",
+        "@@PROGRESS 4 5 Removing the graphics runtime for Flatpak apps",
         "==> Removing the Flatpak NVIDIA graphics runtimes",
         "==> Removing the Flatpak graphics runtime org.freedesktop.Platform.GL.nvidia-620-85-02 (system)",
         "    removed: Flatpak runtime org.freedesktop.Platform.GL.nvidia-620-85-02 (system)",
         "==> Removing the Flatpak graphics runtime org.freedesktop.Platform.GL32.nvidia-620-85-02 (system)",
         "    removed: Flatpak runtime org.freedesktop.Platform.GL32.nvidia-620-85-02 (system)",
+        "@@PROGRESS 5 5 Checking the result",
+        "    checked: no module settings or startup images keep nouveau from loading",
+        "==> Releasing kernel and NVIDIA packages back to normal updates",
+        DNF_CHANGED,
         "    removed: /etc/dnf/protected.d/nv-guardian.conf",
         "==> Restored. Reboot. Normal kernel and driver updates are back on."])
     write_patch(d / "after-restore-nouveau", "status", {**GONE, "akmod_installed": False,
@@ -413,14 +433,11 @@ def common_actions() -> None:
         write_action(d, "timer-off", [
             "Removed '/etc/systemd/system/timers.target.wants/signed-nvidia-check.timer'."])
         write_patch(d / "after-timer-off", "status", {"check_timer": "disabled"})
-        write_action(d, "restore", [
-            "==> This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again.",
-            "==> Releasing kernel and NVIDIA packages back to normal updates",
-            "dnf remove -y --noautoremove kmod-nvidia-" + KERNEL,
-            "dnf install -y --allowerasing akmod-nvidia xorg-x11-drv-nvidia-cuda kernel-devel-" + KERNEL,
-            "==> Queuing the akmods key; enroll it on the blue screen at next boot",
-            "akmods --force",
-            "==> Restored. Reboot. Normal kernel and driver updates are back on."])
+        write_action(d, "restore", RESTORE_LINES)
+        if not (d / "restore-preview-rpmfusion.json").exists():
+            (d / "restore-preview-rpmfusion.json").write_text(json.dumps(
+                {"to": "rpmfusion", "ok": True, "removed": [], "may_be_removed": [], "error": None},
+                indent=2) + "\n", encoding="utf-8")
         write_patch(d / "after-restore", "status", {
             "installed_kmod": {}, "managed_kernel": None, "managed_driver": None,
             "image_digest": None, "check_timer": "disabled", "akmod_installed": True,

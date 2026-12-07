@@ -199,6 +199,7 @@ class AppController(QObject):
         self._tray_hint = False  # setup just finished; not said yet
         self._preview_loader = RemovalPreviewLoader(backend, self)
         self._preview_loader.loaded.connect(self._on_removal_preview)
+        self._preview_for: dict = {}  # page waiting for a preview -> the driver it asked about
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(PREVIEW_TIMEOUT_MS)
@@ -241,12 +242,15 @@ class AppController(QObject):
         self.settings_page.changed.connect(self.apply_settings_page)
         self.settings_page.timer_requested.connect(self.set_daily_check)
         self.settings_page.restore_requested.connect(self.restore_driver)
+        self.settings_page.preview_requested.connect(
+            lambda driver: self.preview_removal(driver, self.settings_page))
         self.settings_page.remove_old_tool_requested.connect(self.remove_old_tool)
         self.settings_page.remove_old_flatpak_requested.connect(self.old_flatpak_clicked)
         self.settings_page.uninstall_requested.connect(self.open_uninstall)
         self.settings_page.support_requested.connect(self.open_support)
         self.about.url_requested.connect(self.open_url)
-        self.uninstall_page.preview_requested.connect(self.preview_removal)
+        self.uninstall_page.preview_requested.connect(
+            lambda driver: self.preview_removal(driver, self.uninstall_page))
         self.uninstall_page.start_requested.connect(self.start_uninstall)
         self.uninstall_page.retry_requested.connect(self.retry_uninstall)
         self.uninstall_page.restart_requested.connect(self.restart_after_uninstall)
@@ -716,22 +720,30 @@ class AppController(QObject):
                        facts=un.Facts.from_status(st))
         self.main.show_page(PAGE_UNINSTALL)
 
-    def preview_removal(self, driver: str) -> None:
-        """What else would go with the driver? A dry run: no password, no changes."""
+    def preview_removal(self, driver: str, page) -> None:
+        """What else would go with the driver? A dry run: no password, no changes.
+        ``page`` (Settings or Uninstall) gets the answer."""
+        self._preview_for[page] = driver
         self._preview_timer.start()
         self._preview_loader.load_for(driver)
 
     def _on_removal_preview(self, preview: un.Preview) -> None:
-        if preview.driver != self.uninstall_page.choices().driver:
+        pages = [p for p, driver in self._preview_for.items() if driver == preview.driver]
+        if not pages:
             return  # for an earlier choice; the one for this choice follows
-        self._preview_timer.stop()
         log.info("removal preview (%s): ok=%s, removed: %s, may be removed: %s", preview.driver,
                  preview.ok, [p.name for p in preview.removed], [p.name for p in preview.maybe])
-        self.uninstall_page.set_preview(preview)
+        for page in pages:
+            del self._preview_for[page]
+            page.set_preview(preview)
+        if not self._preview_for:
+            self._preview_timer.stop()
 
     def _preview_timed_out(self) -> None:
         log.warning("removal preview: no answer")
-        self.uninstall_page.set_preview(un.Preview(self.uninstall_page.choices().driver))
+        waiting, self._preview_for = self._preview_for, {}
+        for page, driver in waiting.items():
+            page.set_preview(un.Preview(driver))
 
     def leave_uninstall(self) -> None:
         if not any(s.state != un.PENDING for s in self._un_steps):
@@ -771,7 +783,7 @@ class AppController(QObject):
             return self._uninstall_next()
         stdin = self._un_password if step.password else None
         if not self._run(step.action, stdin):
-            self._uninstall_step_failed(step, "failed")
+            self._uninstall_step_failed(step)
             return False
         return True
 
@@ -792,19 +804,20 @@ class AppController(QObject):
                 self._un_password = None  # no step needs it any more
             self._uninstall_next()
             return
-        why = "cancelled" if cancelled else "failed"
-        if step.action == "restore" and any("enable RPM Fusion nonfree first" in line
-                                            for line in step.output):
-            why = "no-rpmfusion"
-        self._uninstall_step_failed(step, why)
+        text = None
+        if step.key == un.STEP_DRIVER:
+            text = un.restore_failed_text(step.driver, code, step.output, self.runner.left)
+        self._uninstall_step_failed(step, cancelled, text)
 
-    def _uninstall_step_failed(self, step: un.Step, why: str) -> None:
-        log.warning("uninstall step %s stopped (%s)", step.key, why)
+    def _uninstall_step_failed(self, step: un.Step, cancelled: bool = False,
+                               text: str | None = None) -> None:
+        log.warning("uninstall step %s stopped (%s)", step.key,
+                    "cancelled" if cancelled else f"exit {step.code}")
         step.state = un.FAILED
         for later in self._un_steps[self._un_index + 1:]:
             later.state = un.NOT_RUN
         self.uninstall_page.set_steps(self._un_steps)
-        self.uninstall_page.show_failed(why)
+        self.uninstall_page.show_failed(cancelled, text)
 
     def user_file_targets(self) -> tuple[list[Path], list[Path]]:
         """(files to remove, folders to remove if then empty)."""
@@ -942,6 +955,10 @@ class AppController(QObject):
     def _on_progress(self, p) -> None:
         if self.update_window.running:
             self.update_window.on_progress(p)
+        elif self._uninstall_step_running(self._current_action):
+            self.uninstall_page.on_progress(p)
+        elif self._current_action == "restore":
+            self.settings_page.restore_progress(p)
 
     def _on_screen(self, page) -> bool:
         """The window is open on this page, so its result can be seen there."""
@@ -984,7 +1001,7 @@ class AppController(QObject):
             except Exception as exc:  # never leave the page on "Uninstalling…"
                 log.exception("uninstall step %s", step.key)
                 self.uninstall_page.append_output(f"{type(exc).__name__}: {exc}")
-                self._uninstall_step_failed(self._un_steps[self._un_index], "failed")
+                self._uninstall_step_failed(self._un_steps[self._un_index])
             self.update_tray()
             if not self.uninstalled:
                 self.refresh()
@@ -1045,13 +1062,7 @@ class AppController(QObject):
                                         else OLD_FLATPAK_FAILED)
         elif action == "restore":
             out = self.action_output("restore")
-            if ok:
-                result = "ok"
-            elif cancelled:
-                result = "cancelled"
-            elif any("enable RPM Fusion nonfree first" in line for line in out):
-                result = "no-rpmfusion"
-            else:
-                result = "failed"
-            page.restore_finished(result, key_queued=any("Queuing the akmods key" in line
-                                                         for line in out))
+            page.restore_finished(
+                "ok" if ok else "cancelled" if cancelled else "failed",
+                key_queued=any(un.AKMODS_KEY_QUEUED in line for line in out),
+                text=un.restore_failed_text(un.DRIVER_RPMFUSION, code, out, self.runner.left))

@@ -35,13 +35,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from nvidia_guardian.backend import Progress
 from nvidia_guardian.ui.main_window import bold_font, card, page_title
+from nvidia_guardian.ui.preview_card import PreviewCard
 from nvidia_guardian.ui.resources import status_colour
 from nvidia_guardian.uninstall import (
     DONE,
     DRIVER_NOUVEAU,
     DRIVER_RPMFUSION,
     FAILED,
+    NO_RPMFUSION_TEXT,
     NOT_RUN,
     PENDING,
     RUNNING,
@@ -80,24 +83,11 @@ PASSWORD_RPMFUSION_TEXT = ("The RPM Fusion driver needs its own security key. A 
 SUMMARY_TITLE = "Here's what will happen"
 SUMMARY_NOTE = ("Nothing has changed yet. You may be asked for your administrator password "
                 "more than once.")
-PREVIEW_CHECKING = "Checking whether other programs need the NVIDIA driver…"
-PREVIEW_FAILED = ("NV Guardian couldn't check whether other programs need the NVIDIA driver. Any "
-                  "that do will be removed along with it.")
-PREVIEW_NONE = "No other programs will be removed along with the driver."
-PREVIEW_ONE = "This program needs the NVIDIA driver and will be removed too:"
-PREVIEW_MANY = "These {n} programs need the NVIDIA driver and will be removed too:"
-PREVIEW_MAYBE = ("These use the NVIDIA driver too. They'll only be removed if they don't work with "
-                 "RPM Fusion's driver:")
-PREVIEW_DECIDE = "If you still need any of them, choose Back."
-PREVIEW_SHORT = 8  # programs listed before "Show all"
 RUNNING_TEXT = "Uninstalling… Please don't turn off your computer."
 FAILED_TEXT = ("This step didn't finish, so the remaining steps didn't run. The details "
                "below show what happened. You can try again.")
 CANCELLED_TEXT = ("The password prompt was cancelled, so this step and the ones after it "
                   "didn't run. You can try again.")
-NO_RPMFUSION_TEXT = ("RPM Fusion's non-free software source isn't turned on, so its driver "
-                     "can't be installed. Turn it on (see rpmfusion.org/Configuration) and try "
-                     "again, or choose the nouveau driver. Nothing was changed.")
 DONE_TITLE = "NV Guardian is uninstalled"
 DONE_TEXT = "Restart your computer to finish."
 BLUE_ENROLL = ("When your computer restarts, a blue screen appears before Fedora so it can "
@@ -140,7 +130,6 @@ class UninstallPage(QWidget):
         self._password: bytes | None = None
         self._facts = Facts()
         self._driver_picked = False
-        self._preview: Preview | None = None
 
         self.choose = self._build_choose()
         self.summary = self._build_summary()
@@ -229,12 +218,8 @@ class UninstallPage(QWidget):
         box, self._summary_layout = card()
         pl.addWidget(box)
         box, bl = card()
-        self.preview_label = _note()
-        self.preview_label.setTextFormat(Qt.TextFormat.PlainText)  # package summaries
-        self.preview_button = QPushButton()
-        self.preview_button.clicked.connect(lambda: self._show_preview(everything=True))
-        bl.addWidget(self.preview_label)
-        bl.addWidget(self.preview_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.preview_card = PreviewCard("Back")
+        bl.addWidget(self.preview_card)
         pl.addWidget(box)
         pl.addWidget(_note(SUMMARY_NOTE))
         row = QHBoxLayout()
@@ -404,36 +389,16 @@ class UninstallPage(QWidget):
                                               self._facts), 1):
             self._summary_layout.addWidget(_note(f"{n}. {line}"))
         # No uninstall before the user has seen what else would go.
-        self._preview = None
-        self.preview_label.setText(PREVIEW_CHECKING)
-        self.preview_button.setVisible(False)
+        self.preview_card.start()
         self.uninstall_button.setEnabled(False)
         self._show_part(self.summary)
         self.preview_requested.emit(choices.driver)
 
     def set_preview(self, preview: Preview) -> None:
-        if self.current_part() != "summary" or self._preview is not None:
+        if self.current_part() != "summary" or self.preview_card.ready():
             return
-        self._preview = preview
-        self._show_preview()
+        self.preview_card.set_preview(preview)
         self.uninstall_button.setEnabled(True)
-
-    def _show_preview(self, everything: bool = False) -> None:
-        p = self._preview
-        if not p.ok:
-            self.preview_label.setText(PREVIEW_FAILED)
-            return
-        lines, hidden = [], 0
-        for intro, programs in ((PREVIEW_ONE if len(p.removed) == 1
-                                 else PREVIEW_MANY.format(n=len(p.removed)), p.removed),
-                                (PREVIEW_MAYBE, p.maybe)):
-            if programs:
-                shown = programs if everything else programs[:PREVIEW_SHORT]
-                hidden += len(programs) - len(shown)
-                lines += [intro, *(f"• {prog.text()}" for prog in shown)]
-        self.preview_label.setText("\n".join([*lines, PREVIEW_DECIDE] if lines else [PREVIEW_NONE]))
-        self.preview_button.setText(f"Show {hidden} more")
-        self.preview_button.setVisible(hidden > 0)
 
     def summary_texts(self) -> list[str]:
         return [self._summary_layout.itemAt(i).widget().text()
@@ -474,13 +439,16 @@ class UninstallPage(QWidget):
         if self.details_button.isChecked() != visible:
             self.details_button.setChecked(visible)
 
-    def show_failed(self, why: str) -> None:
-        """``why``: cancelled, no-rpmfusion or failed."""
-        self.run_status.setText({"cancelled": CANCELLED_TEXT,
-                                 "no-rpmfusion": NO_RPMFUSION_TEXT}.get(why, FAILED_TEXT))
+    def on_progress(self, p: Progress) -> None:
+        if not p.skipped:
+            self.run_status.setText(f"{RUNNING_TEXT}\n{p.message}…")
+
+    def show_failed(self, cancelled: bool, text: str | None = None) -> None:
+        """``text``: why, in plain words, if that's known."""
+        self.run_status.setText(CANCELLED_TEXT if cancelled else text or FAILED_TEXT)
         self.retry_button.setVisible(True)
         self.run_home_button.setVisible(True)
-        if why == "failed":
+        if not cancelled and text != NO_RPMFUSION_TEXT:
             self.set_details_visible(True)
 
     def show_done(self, steps: list[Step], removed: list[str], *, enroll_queued: bool,

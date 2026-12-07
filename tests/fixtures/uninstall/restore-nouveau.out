@@ -1,16 +1,22 @@
 ==> This removes every NVIDIA driver package and goes back to Fedora's built-in nouveau driver.
     Anti-cheat games, CUDA and NVIDIA's full gaming performance won't be available with nouveau.
-==> Releasing kernel and NVIDIA packages back to normal updates
-    changed: /etc/dnf/dnf.conf (the hold on kernel and NVIDIA packages is removed)
+@@PROGRESS 1 5 Checking that Fedora's driver can take over
+@@PROGRESS 2 5 Removing the NVIDIA driver
 ==> Removing the NVIDIA driver packages: kmod-nvidia-7.3.6-300.fc45.x86_64 nvidia-driver nvidia-driver-libs
+@@PROGRESS 3 5 Preparing the system to start with Fedora's driver
 ==> Letting nouveau load again: removing rd.driver.blacklist=nouveau modprobe.blacklist=nouveau rd.driver.blacklist=nova_core modprobe.blacklist=nova_core nvidia-drm.modeset=1 nvidia-drm.fbdev=1 from every boot entry
     changed: boot entries (removed rd.driver.blacklist=nouveau modprobe.blacklist=nouveau rd.driver.blacklist=nova_core modprobe.blacklist=nova_core nvidia-drm.modeset=1 nvidia-drm.fbdev=1 where present)
     changed: /etc/default/grub (removed rd.driver.blacklist=nouveau modprobe.blacklist=nouveau rd.driver.blacklist=nova_core modprobe.blacklist=nova_core nvidia-drm.modeset=1 nvidia-drm.fbdev=1 where present)
 ==> Rebuilding the startup images so nouveau can load
+@@PROGRESS 4 5 Removing the graphics runtime for Flatpak apps
 ==> Removing the Flatpak NVIDIA graphics runtimes
 ==> Removing the Flatpak graphics runtime org.freedesktop.Platform.GL.nvidia-620-85-02 (system)
     removed: Flatpak runtime org.freedesktop.Platform.GL.nvidia-620-85-02 (system)
 ==> Removing the Flatpak graphics runtime org.freedesktop.Platform.GL32.nvidia-620-85-02 (system)
     removed: Flatpak runtime org.freedesktop.Platform.GL32.nvidia-620-85-02 (system)
+@@PROGRESS 5 5 Checking the result
+    checked: no module settings or startup images keep nouveau from loading
+==> Releasing kernel and NVIDIA packages back to normal updates
+    changed: /etc/dnf/dnf.conf (the hold on kernel and NVIDIA packages is removed)
     removed: /etc/dnf/protected.d/nv-guardian.conf
 ==> Restored. Reboot. Normal kernel and driver updates are back on.

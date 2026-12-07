@@ -110,7 +110,8 @@ def test_helper_maps_actions_to_fixed_argv():
     assert h.build_argv(["reboot"], find) == (None, ["/usr/bin/systemctl", "reboot"])
     assert h.build_argv(["timer-on"], find)[1][1:] == ["timer", "on"]
     assert h.build_argv(["timer-off"], find)[1][1:] == ["timer", "off"]
-    assert h.build_argv(["restore"], find)[1][1:] == ["restore", "--password-stdin", "--yes"]
+    assert h.build_argv(["restore"], find)[1][1:] == ["restore", "--password-stdin", "--yes",
+                                                       "--progress"]
     assert h.build_argv(["remove-old-tool"], find)[1][1:] == ["remove-fortnite-on-linux", "--yes"]
 
 

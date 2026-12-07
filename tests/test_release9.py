@@ -22,7 +22,7 @@ from nvidia_guardian.snapshot import (
     derive_tray_state,
     home_status_line,
 )
-from nvidia_guardian.ui import uninstall_page as up
+from nvidia_guardian.ui import preview_card as pc
 from nvidia_guardian.uninstall import DRIVER_NOUVEAU, DRIVER_RPMFUSION, Preview, Program
 
 TEST = "setup-test-no-gpu-restarted"
@@ -128,19 +128,19 @@ def test_preview_command_is_read_only_and_needs_no_password(tmp_path):
 def test_preview_lists_what_goes_too(qapp, started):  # noqa: F811
     ctl, d = started("uninstall")
     page = to_summary(qapp, ctl)
-    text = page.preview_label.text()
+    text = page.preview_card.label.text()
     assert text.startswith("These 4 programs need the NVIDIA driver and will be removed too:")
     assert "• NVIDIA Container Toolkit (nvidia-container-toolkit)" in text
-    assert text.endswith(up.PREVIEW_DECIDE)
+    assert text.endswith(pc.PREVIEW_DECIDE.format(button="Back"))
     assert page.uninstall_button.isEnabled() and runs(d) == {}
     assert [t for t in visible_page_texts(ctl.main) if any(f in t.lower() for f in FORBIDDEN)] == []
     # Back, and the other driver: its own list.
     page.back_button.click()
     page.rpmfusion.setChecked(True)
     page.continue_button.click()
-    text = page.preview_label.text()
-    assert up.PREVIEW_ONE in text and up.PREVIEW_MAYBE in text
-    assert text.index("cuda-nvcc") < text.index(up.PREVIEW_MAYBE) < text.index("gpu-monitor")
+    text = page.preview_card.label.text()
+    assert text.startswith(pc.PREVIEW_MAYBE) and "will be removed too" not in text
+    assert "cuda-nvcc" in text and "gpu-monitor" in text and "container" not in text
 
 
 @pytest.mark.parametrize("answer", [
@@ -153,7 +153,7 @@ def test_unknown_never_looks_like_nothing(qapp, started, answer):  # noqa: F811
     f = d / "restore-preview-nouveau.json"
     f.unlink() if answer is None else f.write_text(answer)
     page = to_summary(qapp, ctl)
-    assert page.preview_label.text() == up.PREVIEW_FAILED
+    assert page.preview_card.label.text() == pc.PREVIEW_FAILED
     assert page.uninstall_button.isEnabled()  # a broken check must not trap anyone
 
 
@@ -162,21 +162,21 @@ def test_nothing_else_goes(qapp, started):  # noqa: F811
     (d / "restore-preview-nouveau.json").write_text(json.dumps(
         {"to": "nouveau", "ok": True, "removed": [], "may_be_removed": [], "error": None}))
     page = to_summary(qapp, ctl)
-    assert page.preview_label.text() == up.PREVIEW_NONE
-    assert not page.preview_button.isVisibleTo(ctl.main)
+    assert page.preview_card.label.text() == pc.PREVIEW_NONE
+    assert not page.preview_card.more_button.isVisibleTo(ctl.main)
 
 
 def test_uninstall_waits_for_the_preview(qapp, started, monkeypatch):  # noqa: F811
     ctl, _ = started("uninstall")
     monkeypatch.setattr(ctl._preview_loader, "load_for", lambda driver: None)  # no answer yet
     page = to_summary(qapp, ctl)
-    assert page.preview_label.text() == up.PREVIEW_CHECKING
+    assert page.preview_card.label.text() == pc.PREVIEW_CHECKING
     assert not page.uninstall_button.isEnabled()
     ctl._on_removal_preview(Preview(DRIVER_RPMFUSION, True))  # for an earlier choice
     assert not page.uninstall_button.isEnabled()
     assert ctl._preview_timer.isActive()
     ctl._preview_timed_out()
-    assert page.preview_label.text() == up.PREVIEW_FAILED and page.uninstall_button.isEnabled()
+    assert page.preview_card.label.text() == pc.PREVIEW_FAILED and page.uninstall_button.isEnabled()
 
 
 def test_long_list_can_be_opened_in_full(qapp, started, monkeypatch):  # noqa: F811
@@ -185,9 +185,9 @@ def test_long_list_can_be_opened_in_full(qapp, started, monkeypatch):  # noqa: F
     page = to_summary(qapp, ctl)
     ctl._on_removal_preview(Preview(DRIVER_NOUVEAU, True,
                                     [Program(f"cuda-{i:02}", "<b>CUDA</b>") for i in range(30)]))
-    assert "These 30 programs" in page.preview_label.text()
-    assert page.preview_label.text().count("•") == up.PREVIEW_SHORT
-    assert page.preview_button.text() == "Show 22 more"
-    page.preview_button.click()
-    assert page.preview_label.text().count("•") == 30
-    assert not page.preview_button.isVisibleTo(ctl.main)
+    assert "These 30 programs" in page.preview_card.label.text()
+    assert page.preview_card.label.text().count("•") == pc.PREVIEW_SHORT
+    assert page.preview_card.more_button.text() == "Show 22 more"
+    page.preview_card.more_button.click()
+    assert page.preview_card.label.text().count("•") == 30
+    assert not page.preview_card.more_button.isVisibleTo(ctl.main)

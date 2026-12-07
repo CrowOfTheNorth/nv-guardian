@@ -26,7 +26,7 @@ make rpm                          # from the last commit of both repos; shut VMs
 ls dist/*.noarch.rpm
 ```
 
-You should get one file, `nv-guardian-0.2.0~dev0-9.fc45.noarch.rpm`; signed-nvidia
+You should get one file, `nv-guardian-0.2.0~dev0-10.fc45.noarch.rpm`; signed-nvidia
 is inside it. [STATUS.md](STATUS.md) has the current release, its checksum and what's
 new to check. Without mock, `make rpm-local` builds the same file with this
 machine's rpmbuild.
@@ -196,8 +196,7 @@ in odd places.
 ## 7. The guided uninstall
 
 1. App menu → **Uninstall NV Guardian**.
-2. Choose **nouveau** as the driver (RPM Fusion would need its repository and
-   a real card). It should already be selected and marked as recommended,
+2. Choose **nouveau** as the driver (section 8 tests RPM Fusion). It should already be selected and marked as recommended,
    because there's no NVIDIA card. The password fields stay hidden until you
    tick the key box. Tick **Also remove the Universal Blue security key**, so the
    blue-screen Delete step gets tested too.
@@ -233,8 +232,124 @@ ls ~/.config/autostart ~/.config/nv-guardian 2>&1
 `/etc/signed-nvidia.conf` stays, because you created it yourself. Remove it
 with `sudo rm /etc/signed-nvidia.conf`.
 
+## 8. Going back to RPM Fusion's driver
+
+Start from the end of section 6 (driver installed and restarted, setup finished). A
+snapshot there, "signed driver", lets you do sections 7 and 8 and each part below from
+the same state. Give the VM **8 GB of memory** for this: the driver is built in `/tmp`,
+which is memory. It downloads about 800 MB and needs about 4 GB of free disk space.
+
+The VM has no NVIDIA card, so RPM Fusion's driver can't start either. What this tests is
+the switch, the key on the blue screen and that Fedora still starts.
+
+### 8a. RPM Fusion turned off
+
+1. `dnf repolist --enabled | grep rpmfusion` must show no `rpmfusion-nonfree` or
+   `rpmfusion-nonfree-updates`. If `rpmfusion-nonfree-nvidia-driver` is there (Fedora's
+   "third-party repositories"), it has the driver too, so skip to 8b.
+2. NV Guardian → **Settings** → **Restore RPM Fusion driver…**. After a moment it must say
+   "No other programs will be removed along with the driver", and the button stays off
+   until then. Tick the box, choose a one-time password, click the button.
+3. It must say that RPM Fusion's non-free software source isn't turned on and that nothing
+   was changed.
+
+### 8b. Turn RPM Fusion on (root, in the VM)
+
+```bash
+sudo dnf install \
+  https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm \
+  https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm
+dnf repolist --enabled | grep rpmfusion-nonfree      # expect: at least rpmfusion-nonfree
+```
+
+Take a snapshot ("RPM Fusion on"), and save the state to compare with:
+
+```bash
+rpm -qa | grep -v gpg-pubkey | sort > ~/before.txt; cp /etc/dnf/dnf.conf ~/dnf.before
+```
+
+### 8c. A conflict must stop it
+
+This makes a small package that owns one of the driver's files:
+
+```bash
+sudo dnf install rpm-build
+V=$(dnf -q repoquery --setopt=disable_excludes='*' --latest-limit=1 --qf '%{version}' akmod-nvidia); echo $V
+F=/usr/share/nvidia-kmod-$V/nvidia-kmod-$V-x86_64.tar.xz
+printf "Name: planted\nVersion: 1\nRelease: 1\nSummary: x\nLicense: MIT\nBuildArch: noarch\n%%description\nx\n%%install\nmkdir -p %%{buildroot}$(dirname $F); echo x > %%{buildroot}$F\n%%files\n$F\n" > planted.spec
+rpmbuild -bb planted.spec && sudo rpm -i --nosignature ~/rpmbuild/RPMS/noarch/planted-1-1.noarch.rpm
+rpm -qa | grep -v gpg-pubkey | sort > ~/before.txt
+```
+
+Restore from Settings again. Within a few minutes (it downloads the driver first) it must
+say that RPM Fusion's driver can't be installed right now, that nothing was changed, and
+"This is in the way: planted". Check, then remove the package:
+
+```bash
+rpm -qa | grep -v gpg-pubkey | sort | diff ~/before.txt - && echo same   # expect: same
+cmp /etc/dnf/dnf.conf ~/dnf.before && echo same                          # expect: same (the hold)
+sudo rpm -e planted
+```
+
+### 8d. The switch
+
+1. Restore from Settings. The page shows each step: checking, **building the driver** (the
+   long one: 1 to 10 minutes, depending on the CPUs), preparing the approval, switching,
+   checking. Under **Show details** look for "built: NVIDIA … signed by this computer's own
+   key", "Queuing the akmods key", "checked: RPM Fusion's driver … is ready", and only
+   after those "Releasing kernel and NVIDIA packages". There must be no "scriptlet failed".
+2. It ends with **Restart now** and the blue-screen steps. Before restarting:
+
+   ```bash
+   rpm -qa | grep -i nvidia | sort     # expect: akmod-nvidia, kmod-nvidia-<kernel>, xorg-x11-drv-nvidia…; no nvidia-driver…
+   modinfo -k $(uname -r) -F signer nvidia            # expect: this computer's own key, not ublue
+   sudo mokutil --list-new | grep Subject             # expect: that key
+   grep -c 'signed-nvidia managed block' /etc/dnf/dnf.conf      # expect: 0
+   ls /etc/dnf/protected.d/                           # expect: no nv-guardian.conf
+   sudo grubby --info=DEFAULT | grep args             # expect: rd.driver.blacklist=nouveau,nova_core
+   ```
+3. **Restart. Blue screen:** this is RPM Fusion's own key, made on this computer, so it isn't
+   called Universal Blue. Press a key within about 10 seconds → **Enroll MOK** → (**View key
+   0** shows a name made from the computer's name and a number) → **Continue** → **Yes** →
+   the one-time password → **Reboot**.
+4. Fedora must start to the desktop. Startup shouldn't stop to build the driver again (that
+   would be "akmods" in `journalctl -b -u akmods`, building). Then:
+
+   ```bash
+   mokutil --list-enrolled | grep Subject     # expect: Fedora, Universal Blue and the new key
+   sudo modprobe nvidia; echo $?; sudo dmesg | tail -5
+   ```
+
+   Without a card, "No such device" or "No NVIDIA GPU found" is right. "Key was rejected by
+   service" means the key wasn't enrolled.
+
+If the blue screen was missed, RPM Fusion's driver won't be allowed to start. Queue its key
+again with `sudo mokutil --import /etc/pki/akmods/certs/public_key.der` and restart.
+
+### 8e. A build that fails
+
+Go back to "RPM Fusion on". Put a broken compiler in front of the real one, restore from
+Settings, and remove it again:
+
+```bash
+printf '#!/bin/bash\nexit 1\n' | sudo tee /usr/local/bin/gcc; sudo chmod 755 /usr/local/bin/gcc
+rpm -qa | grep -v gpg-pubkey | sort > ~/before.txt
+# … restore from Settings …
+sudo rm /usr/local/bin/gcc
+```
+
+It must say "The switch didn't work… Your driver wasn't changed and works as before". The two
+`same` checks from 8c must pass, and `sudo mokutil --list-new` must show no key.
+
+### 8f. From the uninstall, and back to the signed driver
+
+- From "RPM Fusion on": **Uninstall NV Guardian** → **The RPM Fusion NVIDIA driver**. The
+  first step must behave exactly like 8d; then the rest is removed as in section 7.
+- From the end of 8d: open **Setup** and install the signed driver again. Its kernel is the
+  one RPM Fusion's module was built for, which used to fail. It must work, and
+  `rpm -qa | grep -E 'akmod-nvidia|xorg-x11-drv-nvidia'` must be empty afterwards.
+
 ## Not covered here
 
-- Uninstalling to RPM Fusion, and switching from its driver.
 - Updates, Flatpak runtime sync and anything needing a working NVIDIA driver.
 - Signed packages, the repository and self-update (part 2b).

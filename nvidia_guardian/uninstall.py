@@ -25,11 +25,19 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from nvidia_guardian.constants import APP_ID
+from nvidia_guardian.constants import (
+    APP_ID,
+    EXIT_CONFLICT,
+    EXIT_KEPT,
+    EXIT_LEFTOVERS,
+    EXIT_UNAVAILABLE,
+    NOTHING_CHANGED_TEXT,
+)
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +58,49 @@ CHANGED_PREFIX = "changed: "
 PUT_BACK_PREFIX = "put back: "
 # restore printed this when it queued RPM Fusion's key (blue screen at next boot).
 AKMODS_KEY_QUEUED = "Queuing the akmods key"
+# restore printed this when RPM Fusion isn't turned on.
+NO_RPMFUSION = "enable RPM Fusion nonfree first"
+_IN_THE_WAY = re.compile(r"error: .*(?:can't be installed next to|doesn't go together with): (.+?)\. ")
+
+# Why going back to another driver (``restore``) didn't work, in plain words.
+NO_RPMFUSION_TEXT = ("RPM Fusion's non-free software source isn't turned on, so its driver "
+                     "can't be installed. Turn it on (see rpmfusion.org/Configuration), then "
+                     "try again. Nothing was changed.")
+CONFLICT_TEXT = {
+    DRIVER_RPMFUSION: "RPM Fusion's driver can't be installed on this computer right now. Nothing "
+                      "was changed, and your driver works as before.",
+    DRIVER_NOUVEAU: "Your computer can't switch to the nouveau driver right now. Nothing was "
+                    "changed, and your driver works as before."}
+IN_THE_WAY_TEXT = "This is in the way: {names}. If you don't need it, remove it and try again."
+KEPT_TEXT = ("The switch didn't work, so NV Guardian stopped. Your driver wasn't changed and works "
+             "as before. The details below show what happened.")
+PART_WAY_TEXT = ("The switch stopped part way. Please don't restart your computer yet. This is how "
+                 "it is now:\n{left}\nChoose “Try again” to finish the switch. If that doesn't help, "
+                 "open Setup to put the signed driver back.")
+NO_SOURCES_TEXT = ("Fedora doesn't offer the files that RPM Fusion's driver needs for your version "
+                   "of Fedora's kernel right now. Nothing was changed. Please try again later.")
+
+
+def restore_failed_text(driver: str, code: int, output: list[str], left: list[str]) -> str | None:
+    """For Settings and Uninstall alike. None: nothing is known but the output."""
+    if any(NO_RPMFUSION in line for line in output):
+        return NO_RPMFUSION_TEXT
+    if code == EXIT_LEFTOVERS and left:
+        return PART_WAY_TEXT.format(left="\n".join(f"• {item}" for item in left))
+    if code == EXIT_CONFLICT:
+        found = next((m for m in map(_IN_THE_WAY.search, output) if m), None)
+        text = CONFLICT_TEXT[driver]
+        if not found:
+            return text
+        # "name-version-release.arch": the name is enough here.
+        names = ", ".join(re.sub(r"-[^-]+-[^-]+\.(x86_64|i686|noarch)$", "", n)
+                          for n in found[1].split())
+        return f"{text} {IN_THE_WAY_TEXT.format(names=names)}"
+    if code == EXIT_KEPT:
+        return KEPT_TEXT
+    if code == EXIT_UNAVAILABLE:
+        return NO_SOURCES_TEXT
+    return NOTHING_CHANGED_TEXT.get(code)
 
 
 @dataclass
@@ -123,6 +174,10 @@ class Step:
     state: str = PENDING
     code: int | None = None
     output: list[str] = field(default_factory=list)
+
+    @property
+    def driver(self) -> str:
+        return DRIVER_NOUVEAU if self.action == "restore-nouveau" else DRIVER_RPMFUSION
 
 
 def plan_steps(choices: Choices, packages: list[str]) -> list[Step]:

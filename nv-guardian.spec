@@ -7,14 +7,14 @@
 # nvidia_guardian.__version__ is 0.2.0.dev0; RPM spells a pre-release ~dev0.
 %global pyversion 0.2.0.dev0
 # signed-nvidia is its own source repo, built into this package.
-%global sn_version 0.4.8
+%global sn_version 0.4.9
 # Never a name starting with "nvidia" in /usr/bin: SELinux would run it as the X server.
 %global app_id nv-guardian
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        9%{?dist}
+Release:        10%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -204,6 +204,14 @@ fi
 %{_presetdir}/80-signed-nvidia.preset
 
 %changelog
+* Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-10
+- Going back to RPM Fusion's driver works: checked first, built first, then
+  switched in one transaction. The signed driver and the hold stay until then.
+- Settings shows what else would be removed, like the uninstall.
+- Going back to nouveau releases the hold last, after checking the result.
+- Installing over RPM Fusion's driver no longer fails when both have a module
+  for the same kernel.
+
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-9
 - Uninstall: before anything changes, the summary lists the other programs that
   would be removed because they need the NVIDIA driver.

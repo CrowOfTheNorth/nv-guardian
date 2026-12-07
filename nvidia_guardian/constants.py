@@ -41,6 +41,10 @@ EXIT_WRONG_CONTEXT = 4  # the helper refused: started with the wrong permissions
 # "update" failed part way:
 EXIT_UNDONE = 43        # a first install, and everything is back as it was
 EXIT_LEFTOVERS = 44     # something couldn't be put back; its LEFT_MARK lines say what
+                        # ("restore": it stopped part way, and they say how it is now)
+# "restore":
+EXIT_CONFLICT = 47      # the other driver can't be installed here; nothing was changed
+EXIT_KEPT = 48          # it failed, and the driver is still as it was
 LEFT_MARK = "@@LEFT "
 EXIT_BUSY = 50          # another check or update was still running after waiting for it
 # Plain words for every result where the user has nothing to repair.
