@@ -512,7 +512,7 @@ def visible_page_texts(main):
         for w in page.findChildren(cls):
             if not w.isVisibleTo(main) or any(log.isAncestorOf(w) for log in logs):
                 continue
-            if w is main.update_page.builds_label:     # exact builds belong here (CrowOfTheNorth)
+            if w is main.update_page.builds_label:     # exact builds belong here
                 continue
             texts.append(QUOTED.sub("", w.text()))
     return texts

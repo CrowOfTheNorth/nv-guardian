@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""What CrowOfTheNorth's VM test of release 12 found in the app."""
+"""What the VM test of release 12 found in the app."""
 
 import json
 

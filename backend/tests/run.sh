@@ -755,7 +755,7 @@ expect "restore says dnf.conf changed" grep -q "changed: .*dnf.conf (the hold on
 expect "no exclude line: restore leaves no exclude line" bash -c '! grep -Eq "exclude" "$1"' _ "$T/dnf.conf"
 expect "no exclude line: state cleaned up" test ! -e "$T/state/dnf-excludes"
 
-# 2. exclude=cockpit* (CrowOfTheNorth's case).
+# 2. exclude=cockpit* (a user's own exclude).
 excl_case cockpit '# see `man dnf.conf`\n\n[main]\nexclude=cockpit*\n'
 sn "$T/excl.sh" write_excludes
 expect "exclude=cockpit*: merge succeeds" test "$RC" = 0
@@ -855,7 +855,7 @@ expect "check fails first: adopt fails" test "$RC" = 1
 expect "check fails first: fortnite timer back on" bash -c 'grep -A99 "disable --now fortnite" <<<"$1" | grep -q "enable --now fortnite-on-linux-update.timer"' _ "$(calls)"
 expect "check fails first: dnf.conf unchanged" cmp -s "$T/dnf.conf" "$T/dnf.orig"
 
-# CrowOfTheNorth's machine: exclude=cockpit*, fortnite-on-linux override, other override files left alone.
+# As on a real PC: exclude=cockpit*, fortnite-on-linux override, other override files left alone.
 adopt_reset enabled; echo "[x]" > "$T/overrides/80-fortnite-on-linux.repo"; touch "$T/old_timer"
 printf '[main]\nexclude=cockpit*\n' > "$T/dnf.conf"; cp "$T/dnf.conf" "$T/dnf.orig"
 mkdir -p "$T/overrides"; echo "[y]" > "$T/overrides/99-config_manager.repo"
@@ -1365,7 +1365,7 @@ expect "... and only then 'in step'" grep -q "in step with the NVIDIA driver (62
 fp_fresh; fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"
 sn "$T/fp-prep.sh" cmd_flatpak_sync
 expect "no 32-bit app: only GL" eval '[[ $RC == 0 ]] && grep -q "GL.nvidia-625" "$T/fp/system" && ! grep -q GL32 "$T/fp/system"'
-# Apps on two runtimes lead to the same NVIDIA one (on CrowOfTheNorth's PC: "already installed" right after installing it).
+# Apps on two runtimes lead to the same NVIDIA one (on a real PC: "already installed" right after installing it).
 fp_fresh; fp_rt "$T/fpsys" "$GLX/x86_64/25.08" "25.08;25.08-extra;1.4"
 fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"; fp_app "$T/fpsys" com.old "$GLX/x86_64/25.08"
 sn "$T/fp-prep.sh" cmd_flatpak_sync

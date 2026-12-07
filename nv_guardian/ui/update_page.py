@@ -5,7 +5,7 @@
 archived ``dev/visual_test.py``).
 
 A "620.85.02 → 625.12.04" header with the exact driver and kernel builds
-right under it (always visible; CrowOfTheNorth wants them here, unlike the popup and
+right under it (always visible here, unlike the popup and
 tray, which use plain words), a short "What happens" paragraph, a
 release-notes link and the choices: Skip this version · Remind me in … ·
 Update now (the popup's "Details" lands here). The helper's log is under

@@ -592,7 +592,7 @@ def test_compatibility_page_opens_assistant(qapp, setup_env):
 FORBIDDEN = ("check-update", "nv-guardian-cli", "mok", "kargs", "polkit", "pkexec", "exit code",
              "initramfs", "skopeo", "akmod", "adopt", ".json", "@@progress",
              "fc45", "x86_64", "nvidia guardian")
-ASKED_FOR = ("MOK Manager timeout:",)  # CrowOfTheNorth's own wording
+ASKED_FOR = ("MOK Manager timeout:",)  # the name is wanted here
 QUOTED = re.compile(r"“[^”]*”")  # exact words on the blue screen, e.g. “Enroll MOK”
 
 

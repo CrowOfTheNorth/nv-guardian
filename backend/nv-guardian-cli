@@ -3648,7 +3648,7 @@ cmd_kargs() {
 # Flatpak NVIDIA runtimes
 #
 # Flatpak apps (Steam, Heroic, …) need org.freedesktop.Platform.GL.nvidia-<v>
-# and GL32.nvidia-<v> matching the host driver exactly. Ported from CrowOfTheNorth's
+# and GL32.nvidia-<v> matching the host driver exactly. Ported from
 # nvidia-flatpak-sync (MIT), with these differences:
 #   - old runtimes are removed only after the new one is installed AND the
 #     new driver is loaded (prepare during update, finish after the reboot);

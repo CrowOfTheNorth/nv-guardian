@@ -35,7 +35,7 @@ What works now:
   window at the right page; there is only ever one, brought to the front if
   it's open. Nothing else opens a window except the system password prompt.
   The sidebar is disabled while a password-protected action runs.
-- **Tray icon** (CrowOfTheNorth's shield icon, all sizes in one QIcon) that shows the real
+- **Tray icon** (the shield icon, all sizes in one QIcon) that shows the real
   state with a small dot in the bottom-right corner: none = up to date, amber =
   update available, purple = reboot required, red = needs attention, blue =
   working. The tooltip says why.
@@ -426,7 +426,7 @@ suite runs in the RPM's `%check` under mock.
 | `data/io.github.CrowOfTheNorth.NVGuardian.metainfo.xml` | AppStream metadata for Discover | new |
 | `nv-guardian.spec`, `Makefile` (`rpm`, `rpm-local`) | RPM packaging | replaces the old packaging skeleton |
 | `docs/VM_TEST.md` | Testing the RPMs in a virt-manager VM | new |
-| `nv_guardian/icons.py`, `assets/nv-guardian-<size>.png` | CrowOfTheNorth's icon in 16–512 px, used for tray, windows, notifications and the autostart entry. `nv-guardian-source.png` is the 1254 px master: kept in the repo, never loaded, not packaged | new (the archive's NVIDIA-logo `tray-icon.png` was removed) |
+| `nv_guardian/icons.py`, `assets/nv-guardian-<size>.png` | The app's icon in 16–512 px, used for tray, windows, notifications and the autostart entry. `nv-guardian-source.png` is the 1254 px master: kept in the repo, never loaded, not packaged | new (the archive's NVIDIA-logo `tray-icon.png` was removed) |
 | `helper/` | Root helper, password-free check helper, polkit policy (`make install-helper`) | rewrite of the skeleton policy |
 | `tests/` | pytest suite | new |
 
@@ -556,7 +556,7 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 
 ## Decisions made in Phase 4B part 1
 
-- **Flatpak sync lives in nv-guardian-cli** (`flatpak-sync`, ported from CrowOfTheNorth's
+- **Flatpak sync lives in nv-guardian-cli** (`flatpak-sync`, ported from the
   MIT-licensed nvidia-flatpak-sync). `update` prepares it; a oneshot
   `nv-guardian-flatpak.service` finishes it after the reboot, for the
   driver that actually loaded. Only `GL`/`GL32` runtimes whose id matches

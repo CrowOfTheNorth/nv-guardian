@@ -47,7 +47,7 @@ def update_window(main_window):
 
 def test_update_window_header_and_builds(update_window):
     assert update_window.header_label.text() == "620.85.02 → 625.12.04"
-    # Exact builds right under the header, always visible (CrowOfTheNorth's correction).
+    # Exact builds right under the header, always visible.
     builds = update_window.builds_label
     assert builds.isVisibleTo(update_window.widget)
     assert builds.text() == ("Current:  NVIDIA 620.85.02  ·  Linux 7.3.6\n"

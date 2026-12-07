@@ -3,7 +3,7 @@
 
 """App icon and the per-state tray icons.
 
-One ``QIcon`` holds every shipped size of CrowOfTheNorth's icon, so Qt (and Plasma's
+One ``QIcon`` holds every shipped size of the icon, so Qt (and Plasma's
 tray) picks the sharpest one. State badges are a small coloured dot in the
 bottom-right corner, drawn on each size; "up to date" is the plain icon.
 Colours follow the design doc: amber = update available, purple = reboot

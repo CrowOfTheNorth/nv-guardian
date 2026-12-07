@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""CrowOfTheNorth's NV Guardian icon, in every size that ships (no Qt here).
+"""NV Guardian's icon, in every size that ships (no Qt here).
 
 ``assets/nv-guardian-<size>.png`` are the shipped sizes. The master
 ``assets/nv-guardian-source.png`` (1254 px) is kept in the repo only as
