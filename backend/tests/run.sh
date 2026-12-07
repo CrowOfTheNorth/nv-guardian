@@ -2374,6 +2374,38 @@ sn - kargs --json
 expect "kargs --json on the fake machine: all present" test "$(jqv '.running_missing|length')" = 0
 
 # ---------------------------------------------------------------------------
+echo "# the checks before an update, with Fedora's own os-release (most tests stub them)"
+# Sourcing it sets NAME, VERSION, ID and more, so none of them may be read-only in the script.
+cat > "$M/os-release" <<'EOF'
+NAME="Fedora Linux"
+VERSION="45 (KDE Plasma Desktop Edition)"
+RELEASE_TYPE=stable
+ID=fedora
+VERSION_ID=45
+VERSION_CODENAME=""
+PRETTY_NAME="Fedora Linux 45 (KDE Plasma Desktop Edition)"
+ANSI_COLOR="0;38;2;60;110;180"
+LOGO=fedora-logo-icon
+CPE_NAME="cpe:/o:fedoraproject:fedora:45"
+DEFAULT_HOSTNAME="fedora"
+HOME_URL="https://fedoraproject.org/"
+SUPPORT_END=2027-12-08
+VARIANT="KDE Plasma Desktop Edition"
+VARIANT_ID=kde
+EOF
+cat > "$T/preflight.sh" <<'EOF'
+need_root() { :; }
+rpm() { :; }; rpmkeys() { :; }; rpm2cpio() { :; }; cpio() { :; }; tar() { :; }; dnf() { :; }
+grubby() { :; }; mokutil() { :; }; modinfo() { :; }; curl() { :; }
+need_nvidia_gpu() { echo "checks passed"; exit 0; }
+EOF
+sn "$T/preflight.sh" update
+expect "Fedora is recognized" test "$RC:$OUT:$ERR" = "0:checks passed:"
+sed -i 's/^ID=.*/ID=debian/' "$M/os-release"; sn "$T/preflight.sh" update
+expect "another system is refused by name" grep -q 'for Fedora (found: debian)' <<<"$ERR"
+rm -f "$M/os-release"
+
+# ---------------------------------------------------------------------------
 echo "# nothing outside the fake machine was used"
 expect "no command ran that the tests didn't stub" test ! -s "$T/unexpected-commands"
 if [[ -s $T/unexpected-commands ]]; then sort "$T/unexpected-commands" | uniq -c | sed 's/^/     /'; fi

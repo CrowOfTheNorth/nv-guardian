@@ -16,7 +16,7 @@ shopt -s nullglob
 
 readonly PROG_VERSION="0.2.0.dev0"   # NV Guardian's; keep in step with nv_guardian/__init__.py
 readonly PROG="nv-guardian-cli"   # the command
-readonly NAME="nv-guardian"       # files, folders and units
+readonly PROJECT="nv-guardian"    # files, folders and units (not NAME: os-release sets that)
 
 # ---------------------------------------------------------------------------
 # Settings (override in /etc/nv-guardian.conf)
@@ -59,16 +59,16 @@ NOTIFY=1
 TEST_NO_GPU=0
 
 # Paths. Not readonly so the offline tests can point them at a temp dir.
-CONF_FILE="/etc/${NAME}.conf"
-STATE_DIR="/var/lib/${NAME}"
-KEY_DIR="/etc/pki/${NAME}"
+CONF_FILE="/etc/${PROJECT}.conf"
+STATE_DIR="/var/lib/${PROJECT}"
+KEY_DIR="/etc/pki/${PROJECT}"
 KEY_PATH="${KEY_DIR}/ublue-akmods.der"
-LOCK_FILE="/run/lock/${NAME}.lock"
+LOCK_FILE="/run/lock/${PROJECT}.lock"
 LOCK_WAIT=60            # seconds check-update waits for another run
 FP_LOCK_WAIT=1200       # flatpak-sync: at startup the daily check may be running too
 UPDATE_LOCK_WAIT=1800   # update: as long as the daily check may take (its TimeoutStartSec)
 DNF_CONF="/etc/dnf/dnf.conf"
-REBOOT_FLAG="/run/${NAME}/reboot-required"
+REBOOT_FLAG="/run/${PROJECT}/reboot-required"
 HASH_DIR="/run"
 OLD_TOOL_OVERRIDE="/etc/dnf/repos.override.d/80-fortnite-on-linux.repo"
 NVIDIA_VERSION_FILE="/sys/module/nvidia/version"
@@ -88,17 +88,17 @@ AKMODS_CERT="/etc/pki/akmods/certs/public_key.der"
 OSTREE_FLAG="/run/ostree-booted"
 FEDORA_KEY_DIRS=(/usr/share/pki/rpm-gpg /etc/pki/rpm-gpg)
 WORK_BASE="/var/tmp"
-CACHE_DIR="/var/cache/${NAME}"     # root only: kernel packages, kept until an install succeeds
+CACHE_DIR="/var/cache/${PROJECT}"     # root only: kernel packages, kept until an install succeeds
 BOOT_DIR="/boot"
 MODPROBE_DIRS=(/etc/modprobe.d /usr/lib/modprobe.d)
 AKMODS_CACHE="/var/cache/akmods"   # where akmods keeps the driver packages it built
 
-readonly MARK_BEGIN="# >>> ${NAME} managed block (do not edit) >>>"
-readonly MARK_END="# <<< ${NAME} managed block <<<"
+readonly MARK_BEGIN="# >>> ${PROJECT} managed block (do not edit) >>>"
+readonly MARK_END="# <<< ${PROJECT} managed block <<<"
 readonly OLD_TOOL_TIMER="fortnite-on-linux-update.timer"
-readonly CHECK_TIMER="${NAME}-check.timer"
-readonly UPDATE_TIMER="${NAME}-update.timer"
-readonly RECOVER_SERVICE="${NAME}-recover.service"
+readonly CHECK_TIMER="${PROJECT}-check.timer"
+readonly UPDATE_TIMER="${PROJECT}-update.timer"
+readonly RECOVER_SERVICE="${PROJECT}-recover.service"
 
 # Exit codes. 0 ok and 1 error are implicit.
 readonly EX_USAGE=2
@@ -268,7 +268,7 @@ take_lock() {
 # every run that makes one there as root holds.
 clean_work_base() {
   local d
-  for d in "$WORK_BASE/$NAME".????????; do
+  for d in "$WORK_BASE/$PROJECT".????????; do
     if [[ -d $d && ! -L $d && -O $d && $d != "$WORKDIR" && ${d##*.} =~ ^[A-Za-z0-9]{8}$ ]]; then rm -rf --one-file-system "${d:?}"; fi
   done
 }
@@ -482,7 +482,7 @@ make_hash_file() {
   local hash
   hash=$(printf '%s\n%s\n' "$MOK_PW" "$MOK_PW" | mokutil --generate-hash 2>/dev/null | grep '^[$]6[$]' | tail -n1) || hash=""
   [[ -n $hash ]] || die "could not hash the one-time password"
-  HASH_FILE=$(mktemp "$HASH_DIR/${NAME}-hash.XXXXXXXX")
+  HASH_FILE=$(mktemp "$HASH_DIR/${PROJECT}-hash.XXXXXXXX")
   chmod 0600 "$HASH_FILE"
   printf '%s\n' "$hash" > "$HASH_FILE"
 }
@@ -1478,7 +1478,7 @@ cmd_check_update() {
   wait_for_lock "$LOCK_WAIT"
   load_state
   load_available
-  WORKDIR=$(mktemp -d "$WORK_BASE/${NAME}.XXXXXXXX")
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROJECT}.XXXXXXXX")
   CU_CHECKED_AT=$(date -Is) CU_ERROR="" CU_NOTE="" CU_UNVERIFIED=0
 
   # Facts first: what is installed and is it Universal Blue-signed?
@@ -1574,7 +1574,7 @@ mark_available_installed() {
 # ---------------------------------------------------------------------------
 cmd_can_install() {
   local kver="" ok="" err="" errf
-  WORKDIR=$(mktemp -d "$WORK_BASE/${NAME}.XXXXXXXX")
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROJECT}.XXXXXXXX")
   errf="$WORKDIR/err"
   if kver=$(image_kernel_label 2>"$errf"); then
     find_kernel "$kver" 2>"$errf"
@@ -2455,7 +2455,7 @@ cmd_recover() {
   SKOPEO_LIMIT=(--command-timeout 5m) ONLINE_WAIT=30   # the service has 10 minutes
   sync
   old=$(cat "$d/update")
-  WORKDIR=$(mktemp -d "$WORK_BASE/${NAME}.XXXXXXXX")
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROJECT}.XXXXXXXX")
   clean_work_base
   undo_install late || rc=$EX_LEFTOVERS
   rm -f "$d/tried-now"
@@ -2488,7 +2488,7 @@ cmd_update() {
   [[ -r $KEY_PATH ]] || fetch_key
   key_enrolled || die "the Universal Blue key is not enrolled yet. Run: sudo $PROG setup"
 
-  WORKDIR=$(mktemp -d "$WORK_BASE/${NAME}.XXXXXXXX")
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROJECT}.XXXXXXXX")
   if (( ! DRY_RUN )); then
     clean_work_base
     if [[ -d $STATE_DIR/undo ]]; then
@@ -3138,7 +3138,7 @@ cmd_mok_cleanup() {
   have_efi || die "mokutil or EFI firmware not available"
   command -v openssl >/dev/null || die "missing command: openssl"
 
-  WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/${NAME}.XXXXXXXX")
+  WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT}.XXXXXXXX")
   export_moks "$WORKDIR" || die "could not export the enrolled MOKs"
 
   local f subj fp sha
@@ -3356,7 +3356,7 @@ readonly FP_ID_RE='^org[.]freedesktop[.]Platform[.](GL|GL32)[.]nvidia-[0-9]+(-[0
 readonly FP_KINDS=(GL GL32)
 readonly OLD_FLATPAK_SERVICE="nvidia-flatpak-sync.service"
 OLD_FLATPAK_ACTIONS="/etc/dnf/libdnf5-plugins/actions.d/nvidia-flatpak-sync.actions"
-FP_FINISH_SERVICE="${NAME}-flatpak.service"
+FP_FINISH_SERVICE="${PROJECT}-flatpak.service"
 
 have_flatpak() { command -v flatpak >/dev/null; }
 fp_pending_file() { printf '%s\n' "$STATE_DIR/flatpak-pending"; }
@@ -4016,7 +4016,7 @@ rf_build() {
   if [[ -z $f ]] || ! rpmkeys --define '_pkgverify_level all' --checksig "$f" >/dev/null; then
     die "akmod-nvidia isn't signed by a key this system trusts"
   fi
-  BUILD_DIR=$(mktemp -d "$WORK_BASE/${NAME}-build.XXXXXXXX")
+  BUILD_DIR=$(mktemp -d "$WORK_BASE/${PROJECT}-build.XXXXXXXX")
   ( cd "$BUILD_DIR" && rpm2cpio "$f" | cpio -idm --quiet './usr/src/akmods/*.src.rpm' ) || die "akmod-nvidia can't be unpacked"
   src=$(find "$BUILD_DIR/usr/src/akmods" -name '*.src.rpm' -type f -print -quit)
   [[ -n $src ]] || die "akmod-nvidia has no driver source in it"
@@ -4164,7 +4164,7 @@ cmd_restore() {
   esac
   preflight
   take_lock
-  WORKDIR=$(mktemp -d "$WORK_BASE/${NAME}.XXXXXXXX")
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROJECT}.XXXXXXXX")
   if (( ! DRY_RUN )) && [[ -d $STATE_DIR/undo ]]; then undo_install late || true; fi
   if [[ $RESTORE_TO == nouveau ]]; then restore_to_nouveau; else restore_to_rpmfusion; fi
   # Only now, with the other driver in place, do the hold and the protection go.
@@ -4212,7 +4212,7 @@ preview_json_list() {  # NAME...
 cmd_restore_preview() {
   local to=${RESTORE_TO:-rpmfusion} all own first plan err="" n sure=() maybe=()
   case $to in rpmfusion|nouveau) ;; *) usage_die "--to must be rpmfusion or nouveau" ;; esac
-  WORKDIR=$(mktemp -d "$WORK_BASE/${NAME}.XXXXXXXX")
+  WORKDIR=$(mktemp -d "$WORK_BASE/${PROJECT}.XXXXXXXX")
   if all=$(nvidia_packages); then
     # libnvidia-* also matches NVIDIA's container tools. They aren't part of the
     # driver, so they're listed like any other program.
@@ -4315,7 +4315,7 @@ cmd_purge() {
   if (( ! DRY_RUN )); then negativo_cleanup; fi   # the key only if an update was cut off
 
   local u f files=() dirs=() d
-  for u in "$CHECK_TIMER" "${NAME}-check.service" "$UPDATE_TIMER" "${NAME}-update.service" "$FP_FINISH_SERVICE" "$RECOVER_SERVICE"; do
+  for u in "$CHECK_TIMER" "${PROJECT}-check.service" "$UPDATE_TIMER" "${PROJECT}-update.service" "$FP_FINISH_SERVICE" "$RECOVER_SERVICE"; do
     if [[ $(unit_state "$u") == enabled ]]; then run systemctl disable --now "$u" || true; fi
     f="$UNIT_DIR/$u"
     if [[ -f $f ]] && ! owned_by_rpm "$f"; then files+=("$f"); fi
@@ -4328,7 +4328,7 @@ cmd_purge() {
   # /run/nv-guardian only (never a shared parent folder).
   local rdir
   rdir=$(dirname "$REBOOT_FLAG")
-  if [[ -d $rdir && $(basename "$rdir") == "$NAME" ]]; then dirs+=("$rdir"); elif [[ -e $REBOOT_FLAG ]]; then files+=("$REBOOT_FLAG"); fi
+  if [[ -d $rdir && $(basename "$rdir") == "$PROJECT" ]]; then dirs+=("$rdir"); elif [[ -e $REBOOT_FLAG ]]; then files+=("$REBOOT_FLAG"); fi
 
   # EAC kernel arguments that kargs --apply added (recorded; nothing else).
   if [[ -s $STATE_DIR/kargs-added ]]; then
