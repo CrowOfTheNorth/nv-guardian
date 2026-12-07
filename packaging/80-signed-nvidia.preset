@@ -7,3 +7,5 @@
 # turns it on.
 enable signed-nvidia-flatpak.service
 disable signed-nvidia-check.timer
+# Turned on by an update before its first change, and off when it is done.
+disable signed-nvidia-recover.service

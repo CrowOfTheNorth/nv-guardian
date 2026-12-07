@@ -66,6 +66,7 @@ Then keep it current. The daily timer only *checks*; it never installs:
 sudo signed-nvidia timer on         # daily check-update, results in /var/lib/signed-nvidia/available.json
 sudo signed-nvidia check-update     # check now
 sudo signed-nvidia update           # install when you're ready
+sudo signed-nvidia update --without-copy   # only if it says there's no way back (exit 51)
 signed-nvidia status
 ```
 
@@ -74,7 +75,9 @@ optional `signed-nvidia-update.timer` that runs `update --auto`. It's not
 installed by default.
 
 `make install` also installs and enables `signed-nvidia-flatpak.service`, a
-oneshot that only runs after an update queued Flatpak work (see "Flatpak games").
+oneshot that only runs after an update queued Flatpak work (see "Flatpak games"),
+and `signed-nvidia-recover.service`, which stays off except during an update (see
+"When an update fails").
 
 ### Coming from deandark's `fortnite-on-linux`
 
@@ -230,7 +233,7 @@ are never touched; only `80-fortnite-on-linux.repo` is moved aside.
 | **Checks before it trusts** | Pins the Universal Blue key by SHA-256, only accepts a driver image with Universal Blue's cosign signature (the public key is built in; `skopeo` checks it, since Fedora doesn't package cosign; there's no way to turn this off), only installs kernel packages signed by Fedora, and refuses any `nvidia.ko` not signed by Universal Blue, both before and after install. |
 | **Only touches the kernel and driver** | Doesn't run a full-system `dnf upgrade` unattended. Everything else keeps updating through Discover / `dnf` as normal. |
 | **Discover-safe hold** | Writes the hold into `/etc/dnf/dnf.conf`, which both dnf5 and PackageKit read, rather than a dnf5-only override file. Your own `exclude=`/`excludepkgs=` entries are merged in, never dropped (see "Your own dnf excludes"). `sudo signed-nvidia doctor` checks that dnf and Discover both see the full list. |
-| **Never leaves you without a driver** | The new driver and the removal of RPM Fusion's are one transaction, after a test run; if anything fails, the GRUB default goes back to your previous kernel. |
+| **Keeps a way back** | Before an update it makes sure there's a verified copy of the driver you have. If any step fails, or the power goes, that driver is put back and checked (see "When an update fails"). |
 | **Keeps EAC kernel args** | If `lockdown=integrity` etc. didn't carry over to the new kernel's boot entry, it adds them. |
 | **Checks, never surprises** | The daily timer only checks for updates; installing is always your call. |
 | **Tells you when to reboot** | Desktop notification after an update, plus `status` shows a pending reboot or a driver/library mismatch. |
@@ -263,7 +266,7 @@ one JSON object; human messages go to stderr.
 
 | Command | Root? | Output |
 |---|---|---|
-| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `protected`, `nvidia_gpu`, `nvidia_packages`, `flatpak_nvidia_runtimes`, `flatpak_sync_pending`, `test_no_gpu`. Fields that can't be read are `null`. |
+| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `protected`, `nvidia_gpu`, `nvidia_packages`, `flatpak_nvidia_runtimes`, `flatpak_sync_pending`, `recovery{result,at,left[]}` or `null`, `test_no_gpu`. Fields that can't be read are `null`. |
 | `check --json` | no | `overall` (`pass`/`warn`/`fail`), `fails`, `warns`, `checks[]` of `{id, status, message, fix_hint}`. Stable ids: `secure_boot`, `tpm`, `iommu`, `lockdown`, `kexec`, `bpf_lsm`, `unsigned_modules`, `module_signer`, `foreign_mok`, `akmod_installed`, `gpu_blacklist`, `kargs`, `flatpak_runtime`. |
 | `check-update --json` | yes | Same object it writes to `/var/lib/signed-nvidia/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `kernel_available` (can the exact kernel be had? `null` = couldn't find out), `kernel_source` (`installed`, `repos`, `archive`, `koji`), `flatpak_runtime_available`, `note`, `unverified` (true: the image isn't signed with the Universal Blue key this version knows; `update_available` is then `null`), `error`. An update whose kernel can't be had is not reported as available. |
 | `can-install --json` | no | `can_install` (true/false/null), `kernel`, `kernel_source`, `image`, `error`. A quick look at whether `update` could get the driver and its kernel now; downloads no packages. |
@@ -300,10 +303,15 @@ the blue MOK screen was missed), so offer to try again. Stored in
 The message is shown to end users as is, so it uses plain words (no package or tool names).
 `@@PROGRESS-SKIP <step> <total> <message>` names a step that isn't needed (no old driver
 to remove). With `--progress`, `update` sends no desktop notification; that's up to the
-front end. If a first install fails part way, `@@PROGRESS-UNDO <step> <total> <message>` means that
+front end. If an install or update fails part way, `@@PROGRESS-UNDO <step> <total> <message>` means that
 the running step failed and is being undone. With exit code 44, each `@@LEFT <text>`
 line names one thing that couldn't be put back or, for `restore`, says how the PC is now.
+With exit code 52, each names a disk without enough free space.
 `mok-cleanup --progress` only adds `@@LEFT <name>` lines, with exit code 49: what still needs the key.
+
+`recovery` in `status --json` is there after an update was cut off: `restored` (the previous
+driver is back), `incomplete` (`left[]` says what isn't) or `unfinished` (the recovery was cut
+off too). After the last two, `update` repairs it. The next successful update clears it.
 
 `setup --password-stdin`, `mok-cleanup --password-stdin --yes`, `restore --password-stdin --yes` and `remove-key --password-stdin --yes` read the one-time
 MOK password (8–256 characters) from stdin, hash it with `mokutil --generate-hash` (also
@@ -363,9 +371,38 @@ doesn't. If the run was cut off (power, kill), the next `update` does this
 first. Files that something else changed since then keep that change and
 only lose the driver's kernel arguments.
 
-A failed **update** of a working driver can't be undone this way, because the
-old packages aren't available any more. The hold stays, and the kernel that
-has an NVIDIA module starts by default.
+### When an update fails
+
+An update of a working driver is undone the same way, and the old driver is put back.
+
+**The safety copy.** `/var/lib/signed-nvidia/safety-copy` holds the packages of the
+installed driver (about 500 MB) and their checksums. It's saved from the verified image
+after each install. Before an update it has to be complete, with every package intact and
+identical to the installed one in rpm's database, down to each file's checksum. If it isn't,
+the image that driver came from is downloaded again (Universal Blue keeps older ones) and has
+to pass the same signature check. If there's no copy at all, `update` stops (exit 51);
+`--without-copy` goes on anyway and says so in the system log. It's refused with `--auto`.
+
+**The order.** Nothing changes before the downloads, the checks, a test run of the update and
+a test run of the way back have passed, and there's enough disk space (exit 52 otherwise,
+before the first download). Then:
+
+1. The new kernel is added next to the old one, which stays the default.
+2. The driver packages are swapped in one transaction.
+3. The startup image is built to one side, checked, and only then put in place.
+4. The new module is checked: signer, version and kernel.
+5. The new kernel becomes the default, and the hold and record are written.
+
+If any of it fails, the copy's checksums are checked again and the old driver goes back in one
+rpm transaction, without the internet. The result is compared with the state before.
+
+**Power cuts.** `signed-nvidia-recover.service` is turned on before the first change and off at
+the end. After a cut it runs `signed-nvidia recover` at the next start, before the login screen.
+It tries once. If it fails or takes longer than 10 minutes, startup goes on, and `status`
+says so. Without a cut-off update it does nothing.
+
+Not covered: if the safety copy is damaged between the check and the moment it's needed, it
+isn't used, and the PC is left without the NVIDIA driver until the next `update` (exit 44).
 
 ### Exit codes
 
@@ -380,7 +417,7 @@ has an NVIDIA module starts by default.
 | 40 | not available right now: no driver image for this Fedora version, or Fedora doesn't offer its exact kernel (`update`, `can-install`) or that kernel's `kernel-devel` (`restore`). Nothing was changed |
 | 41 | a signature is missing, wrong or can't be checked (`update`, `check-update`). Nothing was changed |
 | 42 | a download or the test run of the install failed (`update`, `restore`). Nothing was changed |
-| 43 | a first install failed part way and was undone; everything is as it was before (`update`) |
+| 43 | it failed part way and was undone; everything is as it was before (`update`) |
 | 44 | it failed part way and something couldn't be put back; the output lists it (`update`), or says how it is now (`restore`) |
 | 45 | Fedora's updates have to be installed first (`update`, `restore`). Nothing was changed |
 | 46 | Fedora's download server had a problem, but the network works (`update`, `restore`). Nothing was changed |
@@ -388,6 +425,8 @@ has an NVIDIA module starts by default.
 | 48 | `restore` failed, but the driver and the hold are still as they were |
 | 49 | a key that would be removed is still needed by something installed, e.g. RPM Fusion's driver; the output lists it (`mok-cleanup`). Nothing was changed |
 | 50 | another run is still in progress after waiting a minute (`check-update`) or 30 minutes (`update`). Nothing was changed |
+| 51 | there's no copy of the current driver to go back to (`update`; see `--without-copy`). Nothing was changed |
+| 52 | not enough free disk space (`update`). Nothing was changed |
 
 ## Development
 
