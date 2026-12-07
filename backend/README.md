@@ -264,7 +264,7 @@ one JSON object; human messages go to stderr.
 
 | Command | Root? | Output |
 |---|---|---|
-| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `protected`, `nvidia_gpu`, `nvidia_packages`, `flatpak_nvidia_runtimes`, `flatpak_sync_pending`, `recovery{result,at,left[]}` or `null`, `test_no_gpu`. Fields that can't be read are `null`. |
+| `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `protected`, `nvidia_gpu`, `nvidia_packages`, `flatpak_nvidia_runtimes`, `flatpak_sync_pending`, `recovery{result,at,left[]}` or `null`, `test_no_gpu`. Fields that can't be read are `null`. `kernel_mismatch`: the driver in charge, or the installed module, is for another kernel than the running or managed one. |
 | `check --json` | no | `overall` (`pass`/`warn`/`fail`), `fails`, `warns`, `checks[]` of `{id, status, message, fix_hint}`. Stable ids: `secure_boot`, `tpm`, `iommu`, `lockdown`, `kexec`, `bpf_lsm`, `unsigned_modules`, `module_signer`, `foreign_mok`, `akmod_installed`, `gpu_blacklist`, `kargs`, `flatpak_runtime`. |
 | `check-update --json` | yes | Same object it writes to `/var/lib/nv-guardian/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `kernel_available` (can the exact kernel be had? `null` = couldn't find out), `kernel_source` (`installed`, `repos`, `archive`, `koji`), `flatpak_runtime_available`, `note`, `unverified` (true: the image isn't signed with the Universal Blue key this version knows; `update_available` is then `null`), `error`. An update whose kernel can't be had is not reported as available. |
 | `can-install --json` | no | `can_install` (true/false/null), `kernel`, `kernel_source`, `image`, `error`. A quick look at whether `update` could get the driver and its kernel now; downloads no packages. |
@@ -309,10 +309,11 @@ line names one thing that couldn't be put back or, for `restore`, says how the P
 With exit code 52, each names a disk without enough free space.
 `mok-cleanup --progress` only adds `@@LEFT <name>` lines, with exit code 49: what still needs the key.
 
-`recovery` in `status --json` is there after an update was cut off: `restored` (the previous
-driver is back), `incomplete` (`left[]` says what isn't) or `unfinished` (the recovery was cut
-off too). `nouveau`, also after an update that failed without a cut: the NVIDIA driver couldn't be
-put back, and nouveau starts instead. After the last three, `update` repairs it. The next successful update clears it.
+`recovery` in `status --json` is there after an update was cut off or couldn't be undone:
+`restored` (the previous driver is back), `incomplete` (`left[]` says what isn't), `unfinished`
+(there's still an undo record, but no update or recovery is running: the recovery failed, never
+ran or was cut off too) or `nouveau` (the NVIDIA driver couldn't be put back, and nouveau starts
+instead). After the last three, `update` repairs it. The next successful update clears it.
 
 `setup --password-stdin`, `mok-cleanup --password-stdin --yes`, `restore --password-stdin --yes` and `remove-key --password-stdin --yes` read the one-time
 MOK password (8–256 characters) from stdin, hash it with `mokutil --generate-hash` (also
@@ -409,8 +410,10 @@ PC is offline (or that version can't be had any more), the copy isn't used, and 
 driver until the next `update` (exit 44). So that Fedora still starts to a desktop, the settings that
 keep nouveau off are then turned off: the lines in modprobe.d become comments with a mark, the
 kernel arguments go, and the startup image is built again. The next `update` brings them back with the
-driver. This never happens while a kernel in the boot menu has an NVIDIA module or an `akmod-nvidia`
-package is installed. At startup the recovery waits up to 30 seconds for the network, and the
+driver. This never happens while a kernel in the boot menu has a complete driver: the modules, their
+firmware and the libraries, all of one version. If only another kernel has one, that kernel becomes
+the default. A module left without its libraries is removed first, so that it doesn't compete with
+nouveau. At startup the recovery waits up to 30 seconds for the network, and the
 download may take 5 minutes.
 
 ### Exit codes

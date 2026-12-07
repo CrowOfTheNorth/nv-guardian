@@ -69,6 +69,8 @@ FP_LOCK_WAIT=1200       # flatpak-sync: at startup the daily check may be runnin
 UPDATE_LOCK_WAIT=1800   # update: as long as the daily check may take (its TimeoutStartSec)
 DNF_CONF="/etc/dnf/dnf.conf"
 REBOOT_FLAG="/run/${PROJECT}/reboot-required"
+RUNNING_FILE="/run/${PROJECT}/running"   # the process that is changing the driver right now
+PROC_DIR="/proc"
 HASH_DIR="/run"
 OLD_TOOL_OVERRIDE="/etc/dnf/repos.override.d/80-fortnite-on-linux.repo"
 NVIDIA_VERSION_FILE="/sys/module/nvidia/version"
@@ -84,6 +86,8 @@ TAINT_FILE="/proc/sys/kernel/tainted"
 SYS_MODULE_DIR="/sys/module"
 EFI_DIR="/sys/firmware/efi"
 MODULES_DIR="/lib/modules"
+LIB_DIR="/usr/lib64"
+FIRMWARE_DIR="/usr/lib/firmware"
 AKMODS_CERT="/etc/pki/akmods/certs/public_key.der"
 OSTREE_FLAG="/run/ostree-booted"
 FEDORA_KEY_DIRS=(/usr/share/pki/rpm-gpg /etc/pki/rpm-gpg)
@@ -251,6 +255,7 @@ cleanup() {
   fi
   if [[ -n $UNDO_ALIVE_PID ]]; then kill "$UNDO_ALIVE_PID" 2>/dev/null || true; fi
   splash_off
+  if [[ $(cat "$RUNNING_FILE" 2>/dev/null) == "$$" ]]; then rm -f "$RUNNING_FILE"; fi
   if (( NEGATIVO_USED )); then negativo_cleanup || true; fi
   [[ -n $EXCL_STAGE && -d $EXCL_STAGE ]] && rm -rf "$EXCL_STAGE"
   [[ -n $BUILD_DIR && -d $BUILD_DIR ]] && rm -rf "$BUILD_DIR"
@@ -1193,6 +1198,13 @@ fetch_kernel() {  # KVER
 # Reads kernel version and driver version from the kmod RPM, and checks
 # the module inside really is signed by Universal Blue. Sets KMOD_RPM,
 # KVER, DRIVER_VER.
+# Into the current folder. cpio stops reading at the end of the archive; if rpm2cpio is still
+# writing then, SIGPIPE kills it and pipefail makes that an error. So read the rest too.
+unpack_rpm() {  # RPM [PATTERN...]
+  local f=$1; shift
+  rpm2cpio "$f" | { cpio -idm --quiet "$@" && cat >/dev/null; }
+}
+
 inspect_kmod() {
   local kmods=("$RPMDIR"/kmods/kmod-nvidia-*.rpm)
   (( ${#kmods[@]} == 1 )) || die "expected one kmod-nvidia RPM in the image, found ${#kmods[@]}"
@@ -1205,7 +1217,7 @@ inspect_kmod() {
   DRIVER_VER=$(rpm -qp --qf '%{VERSION}' "$KMOD_RPM" 2>/dev/null)
 
   mkdir -p "$WORKDIR/ko"
-  ( cd "$WORKDIR/ko" && rpm2cpio "$KMOD_RPM" | cpio -idm --quiet ".$ko" )
+  ( cd "$WORKDIR/ko" && unpack_rpm "$KMOD_RPM" ".$ko" ) || die "the driver that was downloaded can't be unpacked"
   local signer
   signer=$(modinfo -F signer "$WORKDIR/ko$ko" 2>/dev/null || true)
   [[ ${signer,,} == *"${UBLUE_SIGNER_MATCH,,}"* ]] \
@@ -1277,7 +1289,7 @@ grubby_entries() {
     /^args=/   { a = substr($0, 6); gsub(/"/, "", a); if (k != "") print k "\t" a; k = "" }'
 }
 
-kernel_args_have() { grubby --info="/boot/vmlinuz-$1" 2>/dev/null | grep -q -- "$2"; }
+kernel_args_have() { grep -q -- "$2" <<<"$(grubby --info="/boot/vmlinuz-$1" 2>/dev/null)"; }
 
 # Copy EAC args to the new kernel if they are on the running kernel but
 # didn't carry over.
@@ -2078,6 +2090,16 @@ kernel_has_nvidia() { [[ -n $1 && -n $(find "$MODULES_DIR/$1" -name 'nvidia.ko*'
 # Firmware's files: only compared, never written (boot entries there are ours to undo).
 on_esp() { [[ $1 == "$BOOT_DIR"/efi/* && $1 != */loader/entries/*.conf ]]; }
 
+# Does the undo record belong to a run that's still going, or was that one cut off? Not by
+# the lock: the daily check holds it too. The file is in /run, so a restart clears it.
+mark_running() { mkdir -p "$(dirname "$RUNNING_FILE")" && printf '%s\n' "$$" > "$RUNNING_FILE"; }
+cut_off() {
+  local pid
+  [[ -d $STATE_DIR/undo ]] || return 1
+  pid=$(cat "$RUNNING_FILE" 2>/dev/null) || return 0
+  [[ ! $pid =~ ^[0-9]+$ ]] || ! tr '\0' ' ' 2>/dev/null < "$PROC_DIR/$pid/cmdline" | grep -qF "$PROG"
+}
+
 # Keeps the time in $STATE_DIR/undo/alive current for as long as this run, or a
 # dnf it started, holds the lock.
 undo_keep_alive() {
@@ -2121,8 +2143,11 @@ undo_prepare() {  # PLAN
     save_old_rpm "$nevra" "$d/old-rpms" \
       || warn "$nevra can't be downloaded any more, so it can't be put back if the install fails"
   done
+  # What's said about an earlier update would be wrong if this one is cut off.
+  if [[ -e $STATE_DIR/recovery ]]; then cp -a "$STATE_DIR/recovery" "$d/recovery" || return 1; fi
+  mark_running || return 1
   sync
-  rm -rf "${STATE_DIR:?}/undo" && mv "$d" "$STATE_DIR/undo"
+  rm -rf "${STATE_DIR:?}/undo" "${STATE_DIR:?}/recovery" && mv "$d" "$STATE_DIR/undo"
 }
 
 # A copy of the same build as the installed one, from the repos or akmods' folder.
@@ -2248,6 +2273,7 @@ undo_grubenv() {  # FILE COPY KVER
 undo_install() {  # now|late
   local mode=$1 d="${STATE_DIR:?}/undo" t kver skip='^$' mine=() f v def until what=install
   UNDO_ACTIVE=0 GRUB_RESTORE="" UNDO_LEFT=()
+  mark_running || true
   if [[ ! -s $d/kver ]] || ! t=$(mktemp -d); then
     UNDO_LEFT=("The record of how it was before can't be read, so nothing was undone.")
     undo_report "$mode"; return 1
@@ -2373,7 +2399,13 @@ undo_install() {  # now|late
     UNDO_LEFT+=("Fedora's built-in graphics driver (nouveau) is still turned off.")
   fi
   rm -rf "${t:?}"
-  if (( ${#UNDO_LEFT[@]} )); then nouveau_fallback; else nouveau_fallback_end; fi
+  if (( ${#UNDO_LEFT[@]} )); then
+    nouveau_fallback
+    if (( ! NOUVEAU_ON )); then save_recovery incomplete; fi
+  else
+    if [[ -n $(complete_driver) ]]; then nouveau_fallback_end; fi
+    if [[ -e $d/recovery ]]; then cp -a "$d/recovery" "$STATE_DIR/recovery"; else rm -f "$STATE_DIR/recovery"; fi
+  fi
   # The record is only kept if there's more to undo, for one more try by the next update.
   # (At startup that try is still to come: somebody has to start it.)
   if (( ${#UNDO_LEFT[@]} == 0 )) || [[ $mode == late && ! -e $d/tried-now ]]; then rm -rf "${d:?}"; fi
@@ -2382,9 +2414,11 @@ undo_install() {  # now|late
 }
 
 # ---------------------------------------------------------------------------
-# The last resort after a failed undo: no NVIDIA driver is left, and the settings that
-# were put back keep nouveau off. Then nouveau may start, until the next update.
-# Never while any kernel in the boot menu has an NVIDIA module, or akmods could build one.
+# The last resort after a failed undo: no complete NVIDIA driver is left, and the settings
+# that were put back keep nouveau off. Then nouveau may start, until the next update.
+# Never while a kernel in the boot menu has a complete driver. A module alone isn't one:
+# an update cut off half way can leave it without its libraries. It's removed then, or
+# it would compete with nouveau for the card.
 # In the module settings, only the lines about nouveau are turned into comments, so
 # they can come back exactly. nova_core stays off: it has no display support yet.
 # ---------------------------------------------------------------------------
@@ -2394,23 +2428,67 @@ readonly BLOCK_ARGS_RE='(^|[[:space:]])((rd\.driver|modprobe)\.blacklist=[^ ]*no
 
 nouveau_blocked() { grep -rqsE --include='*.conf' "$BLOCK_RE" "${MODPROBE_DIRS[@]}" || grep -qE "$BLOCK_ARGS_RE" <<<"$(grubby_entries)"; }
 
-no_nvidia_anywhere() {
-  local f akmods
-  akmods=$(rpm -qa --qf '%{NEVRA}\n' 'akmod-nvidia*') && [[ -z $akmods ]] || return 1
-  for f in "$BOOT_DIR"/vmlinuz-*; do
-    if kernel_has_nvidia "${f##*/vmlinuz-}"; then return 1; fi
+# The modules, and the libraries and firmware of exactly the same version. By files, so it
+# holds for every packaging; and the main package, if there was one before the update.
+driver_complete() {  # KVER
+  local ko v f p
+  ko=$(find "$MODULES_DIR/$1" -name 'nvidia.ko*' -print -quit 2>/dev/null) || ko=""
+  if [[ -n $ko ]]; then
+    v=$(modinfo -F version "$ko" 2>/dev/null) || return 1
+    for f in nvidia-modeset nvidia-drm; do compgen -G "${ko%/*}/$f.ko*" >/dev/null || return 1; done
+    while IFS= read -r f; do
+      [[ -z $f ]] || compgen -G "$FIRMWARE_DIR/$f*" >/dev/null || return 1
+    done < <(modinfo -F firmware "$ko" 2>/dev/null)
+  else   # akmods builds the module at the next start
+    v=$(rpm -qa --qf '%{VERSION}\n' 'akmod-nvidia*' | head -n1) || return 1
+  fi
+  [[ -n $v ]] || return 1
+  # Either name can be the link. With the same name in both versions, only the content tells.
+  for f in libGLX_nvidia.so libEGL_nvidia.so; do
+    [[ $LIB_DIR/$f.0 -ef $LIB_DIR/$f.$v ]] && grep -qaF -- "$v" "$LIB_DIR/$f.0" || return 1
+  done
+  for f in libnvidia-glcore libnvidia-eglcore libnvidia-tls; do [[ -s $LIB_DIR/$f.so.$v ]] || return 1; done
+  for p in nvidia-driver xorg-x11-drv-nvidia; do
+    if grep -qsE "^$p-[0-9]" "$STATE_DIR/undo/packages" && ! installed_packages | grep -E "^$p-([0-9]+:)?[0-9]" | grep -qF -- "$v-"; then return 1; fi
+  done
+}
+
+# A kernel in the boot menu with a complete driver: the default one if it has it. "": none.
+complete_driver() {
+  local f k
+  k=$(grubby --default-kernel 2>/dev/null) || k=""
+  for f in "$k" "$BOOT_DIR"/vmlinuz-*; do
+    if [[ -n $f && -e $BOOT_DIR/${f##*/} ]] && driver_complete "${f##*/vmlinuz-}"; then printf '%s\n' "${f##*/vmlinuz-}"; return 0; fi
   done
 }
 
 nouveau_fallback() {
-  local k f t img a drop=(nouveau.modeset=0)
+  local k f t img a other drop=(nouveau.modeset=0) parts=()
   NOUVEAU_ON=0
   k=$(grubby --default-kernel 2>/dev/null) && k=${k##*/vmlinuz-} || return 0
-  if [[ -z $k ]] || ! no_nvidia_anywhere || ! nouveau_blocked; then return 0; fi
+  if [[ -z $k ]] || ! nouveau_blocked; then return 0; fi
+  other=$(complete_driver)
+  if [[ $other == "$k" ]]; then return 0; fi
+  if [[ -n $other ]] && startup_image_ok "$BOOT_DIR/initramfs-$other.img" "$other"; then
+    grubby --set-default "$BOOT_DIR/vmlinuz-$other" >/dev/null 2>&1 || true
+    UNDO_LEFT+=("The computer starts kernel $other by default now, because that's the one with a complete NVIDIA driver.")
+    return 0
+  fi
   [[ -n $(find "$MODULES_DIR/$k" -name 'nouveau.ko*' -print -quit 2>/dev/null) ]] || return 0
+  mapfile -t parts < <(rpm -qa --qf '%{NEVRA}\n' 'kmod-nvidia*' 'akmod-nvidia*')
+  if (( ${#parts[@]} )); then
+    log "The rest of the NVIDIA driver is missing, so its module is removed too"
+    rpm -e --nodeps "${parts[@]}" || rpm -e --nodeps --noscripts --notriggers "${parts[@]}" || true
+    depmod -a "$k" || true
+  fi
+  if kernel_has_nvidia "$k"; then
+    UNDO_LEFT+=("The NVIDIA driver isn't complete, and its module for kernel $k couldn't be removed.")
+    return 0
+  fi
+  for f in "${parts[@]}"; do UNDO_LEFT+=("The package $f was removed, because the rest of the driver is missing."); done
   t=$(mktemp -d) || return 0
   img="$BOOT_DIR/initramfs-$k.img"
-  log "There's no NVIDIA driver left, so Fedora's built-in driver (nouveau) may start until the next update"
+  log "There's no complete NVIDIA driver left, so Fedora's built-in driver (nouveau) may start until the next update"
   watched_files > "$t/before"
   while IFS= read -r f; do
     if sed -E "s%$BLOCK_RE%$BLOCK_MARK&%" "$f" > "$t/new" && install_over "$t/new" "$f"; then info "changed: $f (nouveau isn't kept off any more)"; fi
@@ -2435,11 +2513,9 @@ nouveau_fallback() {
   if (( NOUVEAU_ON )); then save_recovery nouveau; fi
 }
 
-# The NVIDIA driver is back: keep nouveau off again. Nothing to do without our mark, or
-# while there's still no driver (an install after the fallback failed and was undone).
+# The NVIDIA driver is back: keep nouveau off again. Nothing to do without our mark.
 nouveau_fallback_end() {
   local f t any=0
-  if no_nvidia_anywhere; then return 0; fi
   t=$(mktemp) || return 1
   while IFS= read -r f; do
     if sed "s%^$BLOCK_MARK%%" "$f" > "$t" && install_over "$t" "$f"; then any=1; info "changed: $f (nouveau is kept off again)"; fi
@@ -2470,15 +2546,15 @@ undo_report() {  # late: for the log only, the install goes on
 # module. 1: none has, and nouveau is off (reported like a failed undo).
 failed_update_default() {
   local was=${GRUB_RESTORE##*/vmlinuz-}
-  if ! kernel_has_nvidia "$was" && kernel_has_nvidia "$KVER" && [[ -e $BOOT_DIR/vmlinuz-$KVER && -e $BOOT_DIR/initramfs-$KVER.img ]]; then
+  if ! driver_complete "$was" && driver_complete "$KVER" && [[ -e $BOOT_DIR/vmlinuz-$KVER && -e $BOOT_DIR/initramfs-$KVER.img ]]; then
     warn "update failed; kernel $KVER starts by default, because it's the one with the NVIDIA module"
     grubby --set-default "$BOOT_DIR/vmlinuz-$KVER" >/dev/null 2>&1 || true
     return 0
   fi
   warn "update failed; putting the boot default back to $GRUB_RESTORE"
   grubby --set-default "$GRUB_RESTORE" >/dev/null 2>&1 || true
-  if kernel_has_nvidia "$was" || ! nouveau_off; then return 0; fi
-  UNDO_LEFT=("Kernel $was has no NVIDIA driver.")
+  if driver_complete "$was" || ! nouveau_off; then return 0; fi
+  UNDO_LEFT=("Kernel $was has no complete NVIDIA driver.")
   nouveau_fallback
   if (( ! NOUVEAU_ON )); then UNDO_LEFT+=("Fedora's built-in graphics driver (nouveau) is turned off."); fi
   undo_report
@@ -2525,31 +2601,37 @@ cmd_recover() {
     warn "putting the previous driver back was already tried once. To try again: sudo $PROG update"
     recover_off; return 0
   fi
+  mark_running || true
+  save_recovery unfinished   # if this is cut off too. On the disk before anything else.
+  sync
   touch "$d/tried" "$d/tried-now"
-  save_recovery unfinished   # if this is cut off too
+  sync
   splash_on
   SKOPEO_LIMIT=(--command-timeout 5m) ONLINE_WAIT=30   # the service has 10 minutes
-  sync
   old=$(cat "$d/update")
   WORKDIR=$(mktemp -d "$WORK_BASE/${PROJECT}.XXXXXXXX")
   clean_work_base
   undo_install late || rc=$EX_LEFTOVERS
   rm -f "$d/tried-now"
-  # Can this start already use the driver, or does it take another one?
+  recover_off
+  if (( rc )); then
+    (( NOUVEAU_ON )) || warn "the previous driver couldn't be put back completely. To repair it: sudo $PROG update"
+    return "$rc"
+  fi
+  save_recovery restored
+  # Can this start already use the driver, or does it take another one? (Without a card
+  # nothing is ever loaded, and a restart wouldn't change that.)
   loaded=$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null) || loaded=""
   installed_kmod_info
-  if [[ $(uname -r) == "$old" && -z $loaded ]] && (( ! rc )); then
+  if [[ $(uname -r) == "$old" && -z $loaded ]]; then
     modprobe -a nvidia nvidia_drm 2>/dev/null || true
     loaded=$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null) || loaded=""
   fi
-  if [[ $(uname -r) != "$old" || $loaded != "$INST_DRIVER" ]]; then
+  if [[ $(uname -r) != "$old" ]] || { [[ $loaded != "$INST_DRIVER" ]] && { [[ -n $loaded ]] || nvidia_gpu_present; }; }; then
     mkdir -p "$(dirname "$REBOOT_FLAG")"
     echo "$old $INST_DRIVER" > "$REBOOT_FLAG"
     info "Restart once more to use it."
   fi
-  if (( NOUVEAU_ON )); then save_recovery nouveau; elif (( rc )); then save_recovery incomplete; else save_recovery restored; fi
-  recover_off
-  return "$rc"
 }
 
 cmd_update() {
@@ -4094,7 +4176,7 @@ rf_build() {
     die "akmod-nvidia isn't signed by a key this system trusts"
   fi
   BUILD_DIR=$(mktemp -d "$WORK_BASE/${PROJECT}-build.XXXXXXXX")
-  ( cd "$BUILD_DIR" && rpm2cpio "$f" | cpio -idm --quiet './usr/src/akmods/*.src.rpm' ) || die "akmod-nvidia can't be unpacked"
+  ( cd "$BUILD_DIR" && unpack_rpm "$f" './usr/src/akmods/*.src.rpm' ) || die "akmod-nvidia can't be unpacked"
   src=$(find "$BUILD_DIR/usr/src/akmods" -name '*.src.rpm' -type f -print -quit)
   [[ -n $src ]] || die "akmod-nvidia has no driver source in it"
   mkdir "$BUILD_DIR/out"
@@ -4111,7 +4193,7 @@ rf_build() {
   find "$BUILD_DIR/out" -type f -name "kmod-nvidia-$KVER-*.x86_64.rpm" -exec cp {} "$WORKDIR/kmod/" \;
   RF_KMOD=("$WORKDIR"/kmod/*.rpm)
   [[ ${#RF_KMOD[@]} == 1 && -f ${RF_KMOD[0]} ]] || die "building the driver didn't give the expected package"
-  ( cd "$WORKDIR/kmod/x" && rpm2cpio "${RF_KMOD[0]}" | cpio -idm --quiet ) || die "the driver that was built can't be unpacked"
+  ( cd "$WORKDIR/kmod/x" && unpack_rpm "${RF_KMOD[0]}" ) || die "the driver that was built can't be unpacked"
   ko=$(find "$WORKDIR/kmod/x" -path "*/lib/modules/$KVER/*" -name 'nvidia.ko*' -print -quit)
   rf_module_ok "$ko" || die "the driver that was built isn't right for kernel $KVER"
   signer=$(modinfo -F signer "$ko")
@@ -4669,6 +4751,17 @@ cmd_status() {
   if excludes_installed; then hold=1; fi
   if [[ -e $REBOOT_FLAG ]]; then reboot=1; fi
   if [[ -n $KVER_OLD && $running != "$KVER_OLD" ]]; then kmismatch=1; fi
+  if [[ -n $INST_KERNEL && $INST_KERNEL != "$running" ]] || [[ -n $INST_KERNEL && -n $KVER_OLD && $INST_KERNEL != "$KVER_OLD" ]]; then kmismatch=1; fi
+  # How the last recovery went: restored, incomplete or unfinished. nouveau: also after a failed
+  # update, there's no NVIDIA driver and Fedora's built-in one starts. And whatever the service
+  # did or didn't do: with an undo record that nobody is working on, the update isn't finished.
+  local rresult rat rleft=()
+  rresult=$(sed -n 's/^RESULT=//p' "$STATE_DIR/recovery" 2>/dev/null) || rresult=""
+  rat=$(sed -n 's/^AT=//p' "$STATE_DIR/recovery" 2>/dev/null) || rat=""
+  mapfile -t rleft < <(sed -n 's/^LEFT=//p' "$STATE_DIR/recovery" 2>/dev/null)
+  if cut_off && [[ -z $rresult || $rresult == restored ]]; then
+    rresult=unfinished rat=$(date -Is -r "$STATE_DIR/undo") rleft=()
+  fi
   # Without a loaded module nvidia-smi always fails; that isn't a mismatch.
   if [[ -n $drv ]] && command -v nvidia-smi >/dev/null && ! nvidia-smi >/dev/null 2>&1; then libmismatch=1; fi
   sb=$(secure_boot_state)
@@ -4724,14 +4817,8 @@ cmd_status() {
     printf '"flatpak_nvidia_runtimes":%s,' "$(json_bool "$fpruntimes")"
     printf '"test_no_gpu":%s,' "$(json_bool "$(( ${TEST_NO_GPU:-0} == 1 ))")"
     printf '"flatpak_sync_pending":%s,' "$(json_opt "$(cat "$(fp_pending_file)" 2>/dev/null || true)")"
-    # How the last recovery at startup went: restored, incomplete or unfinished. nouveau: also
-    # after a failed update, there's no NVIDIA driver and Fedora's built-in one starts.
-    local rleft=()
-    mapfile -t rleft < <(sed -n 's/^LEFT=//p' "$STATE_DIR/recovery" 2>/dev/null)
-    if [[ -s $STATE_DIR/recovery ]]; then
-      printf '"recovery":{"result":%s,"at":%s,"left":%s},' \
-        "$(json_opt "$(sed -n 's/^RESULT=//p' "$STATE_DIR/recovery")")" \
-        "$(json_opt "$(sed -n 's/^AT=//p' "$STATE_DIR/recovery")")" "$(json_str_array "${rleft[@]}")"
+    if [[ -n $rresult ]]; then
+      printf '"recovery":{"result":%s,"at":%s,"left":%s},' "$(json_str "$rresult")" "$(json_opt "$rat")" "$(json_str_array "${rleft[@]}")"
     else
       printf '"recovery":null,'
     fi
@@ -4758,10 +4845,13 @@ cmd_status() {
     printf '%-24s %s\n' "Secure Boot" "$(yesno "$sb")"
     printf '%-24s %s\n' "Universal Blue key" "$(if [[ $UB_ENROLLED == 1 ]]; then echo enrolled; elif [[ $UB_PENDING == 1 ]]; then echo "queued (restart to enroll)"; else yesno "$UB_ENROLLED" | sed 's/^no$/not enrolled/'; fi)"
     printf '%-24s %s\n' "Other MOKs (EAC rejects)" "${#FOREIGN_MOKS[@]}"
-    if (( reboot )); then
+    if [[ -n $rresult && $rresult != restored ]]; then
+      printf '%s\n' "${C_R}The last update was interrupted or failed$C_0, and isn't put right yet. To repair it: sudo $PROG update"
+      if (( ${#rleft[@]} )); then printf '    %s\n' "${rleft[@]}"; fi
+    elif (( reboot )); then
       printf '%s\n' "${C_Y}Restart needed$C_0 to finish the last update."
     elif (( kmismatch )); then
-      printf '%s\n' "${C_Y}Running kernel differs from the managed kernel$C_0; restart or check GRUB default."
+      printf '%s\n' "${C_Y}The running kernel, the managed kernel and the driver's kernel aren't the same$C_0; restart or check GRUB default."
     fi
     if (( libmismatch )); then
       printf '%s\n' "${C_Y}nvidia-smi fails$C_0 (driver/library mismatch until the restart is normal after an update)."

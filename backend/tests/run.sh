@@ -74,6 +74,10 @@ TAINT_FILE="$M/tainted"
 SYS_MODULE_DIR="$M/module"
 EFI_DIR="$M/efi"
 MODULES_DIR="$M/lib-modules"
+LIB_DIR="$M/lib64"
+FIRMWARE_DIR="$M/firmware"
+PROC_DIR="$M/proc"
+RUNNING_FILE="$SN_T/running"
 AKMODS_CERT="$M/akmods-key.der"
 OSTREE_FLAG="$M/ostree-booted"
 BOOT_ID_FILE="$M/boot_id"
@@ -1578,6 +1582,7 @@ dracut() {  # --force FILE KVER, or --force --kver KVER
 }
 lsinitrd() { local a b; read -r a b _ < "$1"; [[ $a == image ]] && echo "usr/lib/modules/$b/kernel/x.ko"; }
 logger() { echo "$*" >> "$U/syslog"; }
+lspci() { if [[ -e $U/gpu ]]; then echo "01:00.0 VGA compatible controller: NVIDIA"; fi; }
 timeout() { shift 3; "$@"; }
 plymouth() { [[ ! -e $U/no-splash ]] || return 1; echo "$*" >> "$U/splash"; [[ ! -e $U/splash-fails || $1 == --ping ]]; }
 # Every place on its own disk. $U/df: "PLACE MB"; anything else has plenty.
@@ -1643,7 +1648,28 @@ store_plan() {  # DIR, then "ACTION REPO NEVRA" lines on stdin: the file dnf5 --
   jq -Rn '{rpms: [inputs | split(" ") | {nevra: .[2], action: .[0], reason: "User", repo_id: (if .[1] == "@System" then .[1] else "@stored_transaction(\(.[1]))" end), package_path: "./packages/x.rpm"}], version: "1.0"}' \
     | sed 's#/#\\/#g' > "$1/transaction.json"
 }
-modinfo() { case $2 in version) echo 620.85.02 ;; vermagic) echo "$NK SMP preempt" ;; *) echo "ublue kernel" ;; esac; }
+driver_version() { if [[ -s $1 ]]; then echo 610.1; else echo 620.85.02; fi; }
+modinfo() {
+  case $2 in
+    version) driver_version "$3" ;;
+    vermagic) echo "$NK SMP preempt" ;;
+    firmware) echo "nvidia/$(driver_version "$3")/gsp_ga10x.bin" ;;
+    *) echo "ublue kernel" ;;
+  esac
+}
+# What's in the packages. 610.1's module isn't empty, the new one's is.
+module_files() {  # VERSION KVER
+  local f; mkdir -p "$MODULES_DIR/$2"
+  for f in nvidia nvidia-modeset nvidia-drm; do if [[ $1 == 610.1 ]]; then echo old; fi > "$MODULES_DIR/$2/$f.ko.xz"; done
+}
+no_module() { rm -f "${MODULES_DIR:?}/${1:?}"/nvidia*.ko.xz; }
+libraries() {  # VERSION
+  local f; mkdir -p "$LIB_DIR" "$FIRMWARE_DIR/nvidia/$1"; echo x > "$FIRMWARE_DIR/nvidia/$1/gsp_ga10x.bin.xz"
+  for f in EGL_nvidia nvidia-glcore nvidia-eglcore nvidia-tls; do echo "v $1" > "$LIB_DIR/lib$f.so.$1"; done
+  ln -sfn "libEGL_nvidia.so.$1" "$LIB_DIR/libEGL_nvidia.so.0"
+  echo "v $1" > "$LIB_DIR/libGLX_nvidia.so.0"; ln -sfn libGLX_nvidia.so.0 "$LIB_DIR/libGLX_nvidia.so.$1"   # as negativo17 does it
+}
+no_libraries() { rm -rf "$LIB_DIR"/lib*".so.${1:?}" "${FIRMWARE_DIR:?}/nvidia/$1"; }
 rpm2cpio() { :; }
 cpio() { :; }
 installed_kmod_info() {
@@ -1734,6 +1760,8 @@ rpmkeys() {
 rpm() {
   local f
   case " $* " in
+    " -e --nodeps "*) echo "erase leftovers" >> "$U/log"; [[ ! -e $U/leftovers-stay ]] || return 1
+             shift 2; for f in "$@"; do [[ $f == *kmod-nvidia* ]] || echo "unexpected: $f" >> "$U/log"; sed -i "/^$f\$/d" "$U/pkgs"; no_module 7.2.11-300.fc45.x86_64; done ;;
     " -e "*) echo "erase without scripts" >> "$U/log"; [[ ! -e $U/erase-fails ]] || return 1
              shift 3; for f in "$@"; do sed -i "/^$f\$/d" "$U/pkgs"; done; rm -f "$M/usr-modprobe.d/nvidia.conf" ;;
     " -qf "*) return 1 ;;
@@ -1743,11 +1771,12 @@ rpm() {
              if [[ -e $U/cut-the-recovery ]]; then kill -KILL $$; kill -KILL "$BASHPID"; fi
              [[ ! -e $U/back-fails ]] || return 1
              sed -i '/nvidia.*620/d' "$U/pkgs"; printf '%s\n' "${OLD_PKGS[@]}" >> "$U/pkgs"; sort -u -o "$U/pkgs" "$U/pkgs"
-             rm -f "${MODULES_DIR:?}/${NK:?}/nvidia.ko.xz"; echo old > "$MODULES_DIR/7.2.11-300.fc45.x86_64/nvidia.ko.xz" ;;
+             no_module "$NK"; no_libraries 620.85.02; module_files 610.1 7.2.11-300.fc45.x86_64; libraries 610.1 ;;
     " -V "*) : ;;
     *FILEDIGESTS*) if [[ " $* " == *" -q "* && -e $U/files-differ ]]; then echo other; else echo same; fi ;;
     " -qa --qf %{NAME}\\t%{NEVRA}"*) grep nvidia "$U/pkgs" | sed -E 's/^(.*)-[^-]+-[^-]+$/\1\t&/' ;;
     " -qa --qf %{NAME}\\t%{VERSION}"*) sed -nE 's/^(kernel[a-z-]*)-([0-9].*)$/\1\t\2/p' "$U/pkgs" ;;
+    " -qa --qf %{NEVRA}"'\n kmod-nvidia* '*) grep -E '^a?kmod-nvidia' "$U/pkgs" || true ;;
     " -qa --qf %{NEVRA}"'\n '*akmod*) grep '^akmod' "$U/pkgs" || true ;;
     " -qa --qf %{NEVRA}"'\n ') cat "$U/pkgs" ;;
     " -qa --qf %{NAME}"*" xorg-x11-drv-nvidia* kmod-nvidia-"*) cat "$U/old-driver" 2>/dev/null || true ;;
@@ -1785,6 +1814,7 @@ dnf() {
       echo "remove $#" >> "$U/log"
       if [[ -e $U/scripts-broken ]]; then echo ">>> [RPM] %preun(kernel-core-$NK) scriptlet failed, exit status 127"; return 1; fi
       for a in "$@"; do sed -i "/^$a\$/d" "$U/pkgs"; done
+      if [[ " $* " == *" nvidia-driver-620"* ]]; then no_libraries 620.85.02; no_module "$NK"; fi
       driver_unscripts; rm -f "$M/usr-modprobe.d/nvidia.conf"; return ;;
     *" libglvnd-glx.i686 "*)
       [[ ! -e $U/needs-updates ]] || printf 'Install updates libglvnd-1.7.0-10.fc45.i686\nUpgrade updates glibc-2.44-2.fc45.x86_64\nReplaced @System glibc-2.44-1.fc45.x86_64\n' | store_plan "$store"
@@ -1830,10 +1860,10 @@ dnf() {
   echo "install $(printf '%s\n' "$@" | grep -oE 'kernel[^/]*\.rpm$' | paste -sd' ')" >> "$U/log"
   cmp -s "$DNF_CONF" "$U/dnf.conf.before" || echo "dnf.conf changed before the install" >> "$U/log"
   echo "default-was $(grubby --default-kernel | sed 's/.*vmlinuz-//')" >> "$U/log"
-  sed -i '/^akmod/d; /nvidia.*-610\.1-1/d' "$U/pkgs"; rm -f "${MODULES_DIR:?}/7.2.11-300.fc45.x86_64/nvidia.ko.xz"
+  sed -i '/^akmod/d; /nvidia.*-610\.1-1/d' "$U/pkgs"; no_module 7.2.11-300.fc45.x86_64; no_libraries 610.1
   for a in "${files[@]}"; do a=${a##*/}; echo "${a%.rpm}" >> "$U/pkgs"; done; echo "libX11-1.8.13-3.fc45.i686" >> "$U/pkgs"
   echo "blacklist nouveau" > "$M/usr-modprobe.d/nvidia.conf"
-  mkdir -p "$MODULES_DIR/$NK"; : > "$MODULES_DIR/$NK/nvidia.ko.xz"
+  module_files 620.85.02 "$NK"; libraries 620.85.02
   if [[ -e $U/scripts-broken || -e $U/one-script-fails ]]; then
     echo ">>> Non-critical error in %posttrans scriptlet: kernel-core-0:$NK"
     echo ">>> [RPM] %posttrans(kernel-core-$NK) scriptlet failed, exit status 127"
@@ -1850,7 +1880,7 @@ offer() {  # SOURCE SIGNER
   for k in "${KP[@]}"; do printf '%s\n%s-%s\n' "$2" "$k" "$UK" > "$U/$1/$k-$UK.rpm"; done
 }
 new_machine() {  # a fresh machine: no NVIDIA driver, an older kernel, odd dnf.conf
-  rm -rf "$U" "$T/state" "$M/lib-modules" "${M:?}/boot" "$M"/*-modprobe.d "$T/cache"; rm -f "$T/reboot-required"
+  rm -rf "$U" "$T/state" "$T/running" "$M/lib-modules" "${M:?}/lib64" "$M/firmware" "$M/proc" "$T/nvidia_version" "${M:?}/boot" "$M"/*-modprobe.d "$T/cache"; rm -f "$T/reboot-required"
   mkdir -p "$U/keys" "$U/repos" "$T/pki" "$T/state"
   rm -rf "${T:?}/dnf-cache"; mkdir -p "$T/dnf-cache/fedora-0123456789abcdef"; : > "$U/keystore"
   : > "$T/pki/key.der"; : > "$U/keys/RPM-GPG-KEY-fedora-45-x86_64"; : > "$U/installed"; : > "$U/log"; : > "$U/fetched"
@@ -2075,10 +2105,13 @@ make_copy() {
   redo_sums
 }
 redo_sums() { ( cd "$COPY/rpms" && sha256sum -- *.rpm > ../SHA256SUMS ); }
+# shellcheck disable=SC2034  # used by the functions from up.sh
+driver_files() { ( MODULES_DIR="$M/lib-modules" LIB_DIR="$M/lib64" FIRMWARE_DIR="$M/firmware"
+  eval "$(sed -n '/^module_files() {/,/^}/p; /^libraries() {/,/^}/p' "$T/up.sh")"; module_files "$1" "$2"; libraries "$1" ); }
 working_machine() {  # driver 610.1 on kernel 7.2.11, held, with its copy
   new_machine; offer koji fedora
   printf '%s\n' "kmod-nvidia-$OK_-610.1-1.fc45.x86_64" nvidia-driver-610.1-1.fc45.x86_64 >> "$U/pkgs"; sort -o "$U/pkgs" "$U/pkgs"
-  echo "$OK_" > "$U/working"; echo old > "$M/lib-modules/$OK_/nvidia.ko.xz"; echo "image $OK_" > "$M/boot/initramfs-$OK_.img"
+  echo "$OK_" > "$U/working"; driver_files 610.1 "$OK_"; echo "image $OK_" > "$M/boot/initramfs-$OK_.img"
   echo "blacklist nouveau" > "$M/usr-modprobe.d/nvidia.conf"
   printf '[main]\n# mine\nexclude = foo\n# >>> nv-guardian managed block (do not edit) >>>\nexcludepkgs=foo,kernel*\n# <<< nv-guardian managed block <<<\n' > "$T/dnf.conf"; cp "$T/dnf.conf" "$U/dnf.conf.before"
   printf 'KVER=%s\nDRIVER_VER=610.1\nIMG_DIGEST=sha256:%s\n' "$OK_" "$(printf 'd%.0s' {1..64})" > "$T/state/state"; cp "$T/state/state" "$U/state.before"
@@ -2163,7 +2196,7 @@ rm "${U:?}/dracut-fails"; update
 expect "the next good install ends it: every block is back, the message is gone" eval '[[ $RC = 20 && ! -e $T/state/recovery ]] && grep -q "^blacklist nouveau" "$M/usr-modprobe.d/nvidia.conf" && grep -qx "options nouveau modeset=0" "$M/etc-modprobe.d/guide.conf" && ! grep -rq "until the NVIDIA driver is back" "$M"'
 blocked_machine; touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-image"; touch "$U/no-net"; echo x >> "$COPY/rpms/nvidia-driver-610.1-1.fc45.x86_64.rpm"; recover
 expect "the same at startup after a power cut" eval '[[ $RC = 44 ]] && fallback_on && service_is disable'
-blocked_machine; rm -rf "${COPY:?}"; touch "$U/dracut-fails"; printf 'depmod() { rm -f "$MODULES_DIR/$NK/nvidia.ko.xz"; }\n' | cat "$T/up.sh" - > "$T/up-nomodule.sh"; sn "$T/up-nomodule.sh" update --yes --progress --without-copy
+blocked_machine; rm -rf "${COPY:?}"; touch "$U/dracut-fails"; printf 'depmod() { no_module "$NK"; }\n' | cat "$T/up.sh" - > "$T/up-nomodule.sh"; sn "$T/up-nomodule.sh" update --yes --progress --without-copy
 expect "updated without a way back, and no module is left: nouveau may start" eval '[[ $RC = 44 ]] && fallback_on && grep -qx "@@BASIC-DRIVER" <<<"$OUT"'
 for why in none kernel-fails install-fails dracut-fails one-script-fails; do
   blocked_machine; touch "$U/$why"; update
@@ -2173,14 +2206,71 @@ blocked_machine; touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-
 expect "the driver is fine (recovered at startup): nouveau stays off" eval '[[ $RC = 0 ]] && no_fallback && all_back'
 blocked_machine; rm -rf "${COPY:?}"; touch "$U/dracut-fails"; sn "$T/up.sh" update --yes --progress --without-copy
 expect "a kernel with the new module can start: nouveau stays off" no_fallback
-for why in module no-nouveau; do
-  blocked_machine; touch "$U/dracut-fails" "$U/no-net"
-  case $why in
-    module) mkdir -p "$M/lib-modules/7.1.1"; touch "$M/lib-modules/7.1.1/nvidia.ko" "$M/boot/vmlinuz-7.1.1" ;;
-    no-nouveau) rm "$M/lib-modules/$OK_/nouveau.ko.xz" ;;
+blocked_machine; rm "$M/lib-modules/$OK_/nouveau.ko.xz"; touch "$U/dracut-fails" "$U/no-net"; sn "$T/up-damage.sh" update --yes --progress
+expect "undo fails, but this kernel has no nouveau: the settings aren't touched" eval '[[ $RC = 44 ]] && no_fallback'
+# Cut off during the swap, and the copy is no good: what's left decides.
+left_over() {  # WHAT: a power cut left the old driver like this
+  blocked_machine
+  if [[ ${2:-} ]]; then echo k > "$M/boot/vmlinuz-$2"; echo "image $2" > "$M/boot/initramfs-$2.img"; fi
+  touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-image"; touch "$U/no-net"
+  echo x >> "$COPY/rpms/nvidia-driver-610.1-1.fc45.x86_64.rpm"
+  driver_files 610.1 "$OK_"; printf '%s\n' "kmod-nvidia-$OK_-610.1-1.fc45.x86_64" nvidia-driver-610.1-1.fc45.x86_64 >> "$U/pkgs"; sort -o "$U/pkgs" "$U/pkgs"
+  case $1 in
+    "no libraries") rm -r "${M:?}/lib64"; sed -i '/^nvidia-driver-610/d' "$U/pkgs" ;;
+    "no main package") sed -i '/^nvidia-driver-610/d' "$U/pkgs" ;;
+    "libraries of another version") rm -r "${M:?}/lib64"; driver_files 620.85.02 "$UK" ;;
+    "a library is missing") rm "$M/lib64/libnvidia-glcore.so.610.1" ;;
+    "a link is missing") rm "$M/lib64/libGLX_nvidia.so.0" ;;
+    "a library of the new version") echo "v 620.85.02" > "$M/lib64/libGLX_nvidia.so.0" ;;
+    "no firmware") rm -r "$M/firmware/nvidia/610.1" ;;
+    "half the module") rm "$M/lib-modules/$OK_/nvidia-drm.ko.xz" ;;
   esac
-  sn "$T/up-damage.sh" update --yes --progress
-  expect "undo fails, but ($why): the settings aren't touched" eval '[[ $RC = 44 ]] && no_fallback'
+}
+for what in "no libraries" "no main package" "libraries of another version" "a library is missing" "a link is missing" "a library of the new version" "no firmware" "half the module"; do
+  left_over "$what"; recover
+  expect "a module is left, but ($what): nouveau may start, and the module goes" eval '[[ $RC = 44 ]] && fallback_on && grep -qx "erase leftovers" "$U/log" && [[ ! -e $M/lib-modules/$OK_/nvidia.ko.xz ]] && ! grep -q kmod-nvidia "$U/pkgs"'
+  expect "... ($what): no word about using the driver after a restart" eval '[[ $OUT$ERR != *"Restart once more"* && ! -e $T/reboot-required ]] && grep -q "The next update puts the NVIDIA driver back" <<<"$ERR"'
+done
+rm "${U:?}/no-net"; touch "$U/old-image"; update
+expect "... and the next update brings the driver and the blocks back" eval '[[ $RC = 20 && ! -e $T/state/recovery ]] && grep -q "^blacklist nouveau" "$M/usr-modprobe.d/nvidia.conf" && ! grep -rq "until the NVIDIA driver is back" "$M"'
+left_over nothing; recover
+expect "undo fails, but the driver is complete: nouveau stays off, nothing is removed" eval '[[ $RC = 44 ]] && no_fallback && ! grep -q "erase leftovers" "$U/log" && [[ -e $M/lib-modules/$OK_/nvidia.ko.xz ]] && grep -qx RESULT=incomplete "$T/state/recovery"'
+expect "... and it says what's wrong, not 'restart'" eval '[[ $OUT$ERR != *"Restart once more"* && ! -e $T/reboot-required ]] && grep -q "couldn.t be put back completely. To repair it" <<<"$ERR"'
+left_over "no libraries"; touch "$U/leftovers-stay"; recover
+expect "the module can't be removed: the settings aren't touched, and it says so" eval '[[ $RC = 44 ]] && no_fallback && grep -q "^LEFT=The NVIDIA driver isn.t complete, and its module" "$T/state/recovery"'
+left_over "no libraries" 7.1.1; driver_files 610.1 7.1.1; rm "$M/lib-modules/$OK_"/nvidia*; echo nvidia-driver-610.1-1.fc45.x86_64 >> "$U/pkgs"; recover
+expect "another kernel has the complete driver: that one starts, nouveau stays off" eval '[[ $RC = 44 ]] && no_fallback && grep -q "saved_entry=id-7.1.1" "$M/boot/grub2/grubenv"'
+
+# An update that was cut off is reported, whatever the service did.
+cut_status() { sn "$T/up.sh" status --json; jqv '"\(.recovery.result) \(.kernel_mismatch)"'; }
+working_machine; touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-image"
+expect "cut off, the service never ran: status says unfinished" test "$(cut_status)" = "unfinished false"
+sn "$T/up.sh" status --json; expect "... with a time" eval '[[ $(jqv .recovery.at) == 20*T* ]]'
+sn "$T/up.sh" status; expect "... and in words" grep -q "interrupted or failed.*To repair it" <<<"$OUT"
+echo "$UK" > "$U/working"; expect "the module is for another kernel than the one in charge: reported" test "$(cut_status)" = "unfinished true"
+echo "$OK_" > "$U/working"; touch "$T/state/undo/tried"
+expect "cut off during the recovery, its note lost: unfinished" test "$(cut_status)" = "unfinished false"
+printf 'RESULT=restored\nAT=2026-01-01T00:00:00+00:00\n' > "$T/state/recovery"
+expect "an old 'restored' doesn't hide it" test "$(cut_status)" = "unfinished false"
+rm "$T/state/recovery"; mkdir -p "$M/proc/4242"; echo 4242 > "$T/running"; printf 'bash\0/usr/bin/nv-guardian-cli\0update\0' > "$M/proc/4242/cmdline"
+expect "an update that's still running isn't 'interrupted'" test "$(cut_status)" = "null false"
+printf 'firefox\0' > "$M/proc/4242/cmdline"
+expect "its number belongs to another program by now: interrupted" test "$(cut_status)" = "unfinished false"
+working_machine; printf 'RESULT=restored\nAT=2026-01-01T00:00:00+00:00\n' > "$T/state/recovery"; touch "$U/dracut-fails"; update
+expect "a failed update that was undone leaves the earlier result alone" eval '[[ $RC = 43 && ! -e $T/running ]] && grep -q 2026-01-01 "$T/state/recovery"'
+working_machine; touch "$U/dracut-fails" "$U/back-fails"; update
+expect "an undo that fails right away is reported too" test "$(cut_status)" = "incomplete false"
+
+# Another restart only if this start can't use the driver.
+for how in "no card:" "loaded:610.1" "other version:620.85.02" "card, not loaded:" "other kernel:610.1"; do
+  working_machine; touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-image"
+  if [[ ${how#*:} ]]; then echo "${how#*:}" > "$T/nvidia_version"; fi
+  case $how in card*) touch "$U/gpu" ;; "other kernel"*) echo "$UK" > "$U/running" ;; esac
+  recover
+  case $how in
+    "no card"*|loaded*) expect "recovered (${how%:*}): no restart asked for" eval '[[ $RC = 0 && ! -e $T/reboot-required && $OUT$ERR != *"Restart once more"* ]]' ;;
+    *) expect "recovered (${how%:*}): asks for a restart" eval '[[ $RC = 0 && -e $T/reboot-required ]] && grep -q "Restart once more" <<<"$OUT$ERR"' ;;
+  esac
 done
 
 # Power cuts, and what the service does at the next start.
@@ -2466,6 +2556,24 @@ expect "Fedora is recognized" test "$RC:$OUT:$ERR" = "0:checks passed:"
 sed -i 's/^ID=.*/ID=debian/' "$M/os-release"; sn "$T/preflight.sh" update
 expect "another system is refused by name" grep -q 'for Fedora (found: debian)' <<<"$ERR"
 rm -f "$M/os-release"
+
+# ---------------------------------------------------------------------------
+echo "# a reader that stops early isn't an error"
+cat > "$T/pipes.sh" <<'EOF'
+rpm2cpio() { echo archive; sleep 0.3; seq 100000; }                # still writing after the archive's end
+cpio() { local l; IFS= read -r l; echo "$l" > "$SN_T/unpacked"; [[ ! -e $SN_T/bad-archive ]]; }
+grubby() { echo 'args="a nvidia-drm.modeset=1"'; sleep 0.3; seq 100000; }
+main() {
+  if unpack_rpm x.rpm ./y; then echo unpacked; else echo "can't unpack"; fi
+  if kernel_args_have 7.3.7 nvidia-drm.modeset=1; then echo there; fi
+  if kernel_args_have 7.3.7 nvidia-drm.fbdev=1; then echo wrong; fi
+}
+EOF
+sn "$T/pipes.sh"
+expect "a package is unpacked though cpio stops reading first" test "$RC:$(cat "$T/unpacked"):$(head -n1 <<<"$OUT")" = "0:archive:unpacked"
+expect "a startup setting is found though there's more to read" test "$(sed -n '2,$p' <<<"$OUT")" = there
+: > "$T/bad-archive"; sn "$T/pipes.sh"; rm -f "$T/bad-archive"
+expect "a package that can't be unpacked is still an error" test "$(head -n1 <<<"$OUT")" = "can't unpack"
 
 # ---------------------------------------------------------------------------
 echo "# nothing outside the fake machine was used"
