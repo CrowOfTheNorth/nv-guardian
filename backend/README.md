@@ -476,6 +476,7 @@ it reads a merged `dnf.conf`, with an empty install root).
 - Kernel updates arrive when Universal Blue builds for them, usually within days of Fedora.
 - This is a community workaround, not supported by Fedora, RPM Fusion, Universal Blue or Epic. The long-term fix is NVIDIA's in-kernel Nova driver, which Fedora will sign like any other module.
 - Use it at your own risk. Keep `restore` in mind and read `--dry-run` output before the first switch.
+- A first install may leave one extra kernel until the next driver update, which removes it. Until then, dnf may warn "Exceeded installonly_limit".
 
 ## Credits
 
