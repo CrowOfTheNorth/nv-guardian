@@ -1,0 +1,81 @@
+{
+  "version": "0.2.0",
+  "kernel": "7.3.6-300.fc45.x86_64",
+  "overall": "pass",
+  "fails": 0,
+  "warns": 0,
+  "checks": [
+    {
+      "id": "secure_boot",
+      "status": "pass",
+      "message": "Secure Boot enabled",
+      "fix_hint": null
+    },
+    {
+      "id": "tpm",
+      "status": "pass",
+      "message": "TPM 2.0 present",
+      "fix_hint": null
+    },
+    {
+      "id": "iommu",
+      "status": "pass",
+      "message": "IOMMU active",
+      "fix_hint": null
+    },
+    {
+      "id": "lockdown",
+      "status": "pass",
+      "message": "Kernel lockdown: none [integrity] confidentiality",
+      "fix_hint": null
+    },
+    {
+      "id": "kexec",
+      "status": "pass",
+      "message": "kexec disabled",
+      "fix_hint": null
+    },
+    {
+      "id": "bpf_lsm",
+      "status": "pass",
+      "message": "BPF LSM active",
+      "fix_hint": null
+    },
+    {
+      "id": "unsigned_modules",
+      "status": "pass",
+      "message": "no unsigned modules loaded",
+      "fix_hint": null
+    },
+    {
+      "id": "module_signer",
+      "status": "pass",
+      "message": "out-of-tree modules signed by trusted keys: nvidia (ublue kernel)",
+      "fix_hint": null
+    },
+    {
+      "id": "foreign_mok",
+      "status": "pass",
+      "message": "only Fedora and Universal Blue MOKs are enrolled",
+      "fix_hint": null
+    },
+    {
+      "id": "akmod_installed",
+      "status": "pass",
+      "message": "akmod-nvidia (RPM Fusion) not installed",
+      "fix_hint": null
+    },
+    {
+      "id": "gpu_blacklist",
+      "status": "pass",
+      "message": "nouveau and nova_core are blacklisted and not loaded",
+      "fix_hint": null
+    },
+    {
+      "id": "kargs",
+      "status": "pass",
+      "message": "EAC kernel arguments present",
+      "fix_hint": null
+    }
+  ]
+}

@@ -39,7 +39,7 @@ EXIT_UPDATES_FIRST = 45 # Fedora's own updates have to be installed first
 EXIT_SERVER = 46        # Fedora's download server failed; the internet connection is fine
 EXIT_WRONG_CONTEXT = 4  # the helper refused: started with the wrong permissions
 # "update" failed part way:
-EXIT_UNDONE = 43        # a first install, and everything is back as it was
+EXIT_UNDONE = 43        # and everything is back as it was
 EXIT_LEFTOVERS = 44     # something couldn't be put back; its LEFT_MARK lines say what
                         # ("restore": it stopped part way, and they say how it is now)
 # "restore":
@@ -47,6 +47,9 @@ EXIT_CONFLICT = 47      # the other driver can't be installed here; nothing was 
 EXIT_KEPT = 48          # it failed, and the driver is still as it was
 LEFT_MARK = "@@LEFT "
 EXIT_KEY_IN_USE = 49    # mok-cleanup: something still needs the key; LEFT_MARK lines say what
+# "update" of a working driver stopped before it changed anything:
+EXIT_NO_COPY = 51       # no copy of the current driver to go back to
+EXIT_NO_SPACE = 52      # not enough free disk space; LEFT_MARK lines say where
 EXIT_BUSY = 50          # another check or update was still running after waiting for it
 # Plain words for every result where the user has nothing to repair.
 NOTHING_CHANGED_TEXT = {
@@ -67,6 +70,9 @@ NOTHING_CHANGED_TEXT = {
                         f"changed. Quit {APP_NAME} and open it again from the app menu.",
     EXIT_UNDONE: "The install didn't work, so everything was put back the way it was before. "
                  "Your computer will start as usual. You can try again.",
+    EXIT_NO_COPY: "There's no copy of your current driver to go back to, so nothing was changed.",
+    EXIT_NO_SPACE: "There isn't enough free disk space, so nothing was changed. Free up some "
+                   "space, then try again.",
     EXIT_BUSY: f"{APP_NAME} is still busy with another check or update in the background, so "
                "nothing was changed. Please try again in a few minutes.",
 }
@@ -75,10 +81,25 @@ LEFTOVERS_TEXT = ("The install didn't work, and {app} couldn't put everything ba
                   "left. If that doesn't help, please copy the details for a bug report.")
 
 
+NO_SPACE_TEXT = ("There isn't enough free disk space, so nothing was changed:\n{left}\n"
+                 "Free up some space, then try again.")
+# The question on the Driver update page (exit 51).
+NO_COPY_QUESTION = (
+    "Update without a way back?\n\n"
+    f"Before an update, {APP_NAME} keeps a copy of your current driver, so it can put it back if "
+    "something goes wrong. This time it can't get that copy.\n\n"
+    "If you update anyway and it fails, you could be left without a working NVIDIA driver until "
+    "it's fixed. Your current driver keeps working if you don't update. Nothing has changed yet.")
+NO_COPY_NOT_NOW = "Not now"
+NO_COPY_ANYWAY = "Update without a way back"
+
+
 def update_failed_text(code: int, left: list[str]) -> str | None:
     """Plain words for a failed ``update``, or None if there are none for it."""
     if code == EXIT_LEFTOVERS and left:
         return LEFTOVERS_TEXT.format(app=APP_NAME, left="\n".join(f"• {item}" for item in left))
+    if code == EXIT_NO_SPACE and left:
+        return NO_SPACE_TEXT.format(left="\n".join(f"• {item}" for item in left))
     return NOTHING_CHANGED_TEXT.get(code)
 
 

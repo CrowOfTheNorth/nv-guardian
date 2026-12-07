@@ -18,7 +18,7 @@ Current release, test results and next steps: [docs/STATUS.md](docs/STATUS.md).
 | Phase | State |
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
-| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.7) |
+| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.5.0) |
 | 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup assistant | **Done** |
 | 4A. Settings applied at once, daily check, restore, logs, diagnostics, tray-only starts | **Done** |
@@ -217,6 +217,8 @@ tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 | `offline` | Warning; "Check for updates" fails politely |
 | `cant-verify` | New drivers can't be confirmed as genuine: tray warning and Driver update page, no popup |
 | `update-fails` | Update stops at step 4, log opens, Update now can retry |
+| `update-no-copy` | Update now stops and asks "Update without a way back?", with **Not now** as the default |
+| `update-interrupted` | An update was cut off and couldn't be undone completely: Home and the tray say so, **Start the update again** repairs it |
 | `setup-incomplete` | Warning; Game compatibility shows two ✘ items; Setup opens at the startup settings |
 | `setup-fresh` | RPM Fusion driver: walk the whole switch, from "What will happen" to the final screen (see below) |
 | `setup-key-missed` | Restarted but the blue screen was missed: "The security key wasn't added", try again |
@@ -591,6 +593,10 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   After "isn't available right now", NV Guardian turns on its autostart (during
   setup), looks again every 3 hours with `can-install` (no password) and sends
   one notification when the driver can be installed.
+- **A way back:** an update needs a verified copy of the current driver. Without one the
+  Driver update page asks first, and **Not now** is the default. After a power cut the old
+  driver is put back at the next start, and Home says so once; if that didn't work, Home
+  and the tray offer the repair.
 - **Can't verify:** if an update check can't confirm that the driver image is
   genuine (Universal Blue may have changed its key), the tray and the Driver
   update page say so and that NV Guardian may need an update. No popup; the

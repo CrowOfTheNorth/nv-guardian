@@ -41,7 +41,7 @@ log = logging.getLogger(__name__)
 # Run by the check helper, never by the main one.
 CHECK_ACTION = "check-update"
 # Keep in step with ACTIONS in helper/nv-guardian-helper.
-HELPER_ACTIONS = ("update", "setup", "mok-cleanup", "kargs", "adopt",
+HELPER_ACTIONS = ("update", "update-without-copy", "setup", "mok-cleanup", "kargs", "adopt",
                   "adopt-no-timer", "timer-on", "timer-off", "restore", "remove-old-tool",
                   "remove-old-flatpak-sync", "flatpak-sync", "restore-nouveau", "remove-key",
                   "purge", "purge-put-back", "remove-packages", "reboot")

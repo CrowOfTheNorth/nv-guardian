@@ -7,14 +7,14 @@
 # nvidia_guardian.__version__ is 0.2.0.dev0; RPM spells a pre-release ~dev0.
 %global pyversion 0.2.0.dev0
 # signed-nvidia is its own source repo, built into this package.
-%global sn_version 0.4.9
+%global sn_version 0.5.0
 # Never a name starting with "nvidia" in /usr/bin: SELinux would run it as the X server.
 %global app_id nv-guardian
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        10%{?dist}
+Release:        11%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -166,7 +166,7 @@ make -C signed-nvidia-%{sn_version} test
 # the guided uninstall's job. The autostart entry is written per user by the
 # app itself (Settings / setup).
 %post
-%systemd_post signed-nvidia-check.timer signed-nvidia-flatpak.service
+%systemd_post signed-nvidia-check.timer signed-nvidia-flatpak.service signed-nvidia-recover.service
 
 %preun
 # Only reached by a forced removal: dnf refuses while protected.d names us.
@@ -178,10 +178,10 @@ so a kernel update can't arrive without a matching signed driver.
 To finish properly, install NV Guardian again and use "Uninstall NV Guardian".
 MSG
 fi
-%systemd_preun signed-nvidia-check.timer signed-nvidia-check.service signed-nvidia-flatpak.service
+%systemd_preun signed-nvidia-check.timer signed-nvidia-check.service signed-nvidia-flatpak.service signed-nvidia-recover.service
 
 %postun
-%systemd_postun signed-nvidia-check.timer signed-nvidia-flatpak.service
+%systemd_postun signed-nvidia-check.timer signed-nvidia-flatpak.service signed-nvidia-recover.service
 # The protection only names this package; once it's gone, so is its reason.
 if [ "$1" -eq 0 ]; then
   rm -f /etc/dnf/protected.d/nv-guardian.conf || :
@@ -201,9 +201,17 @@ fi
 %{_unitdir}/signed-nvidia-check.service
 %{_unitdir}/signed-nvidia-check.timer
 %{_unitdir}/signed-nvidia-flatpak.service
+%{_unitdir}/signed-nvidia-recover.service
 %{_presetdir}/80-signed-nvidia.preset
 
 %changelog
+* Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-11
+- A driver update that fails puts the previous driver back, from a verified copy.
+  After a power cut that happens at the next start (signed-nvidia-recover.service).
+- Without such a copy, the update stops and asks first.
+- Too little disk space stops an install or update before the first download.
+- Removing the old security key is refused while something still needs it.
+
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-10
 - Going back to RPM Fusion's driver works: checked first, built first, then
   switched in one transaction. The signed driver and the hold stay until then.

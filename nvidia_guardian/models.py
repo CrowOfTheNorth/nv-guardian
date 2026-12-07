@@ -140,6 +140,10 @@ class StatusInfo:
     old_tool_backups: list[str] = field(default_factory=list)
     protected: bool | None = None
     flatpak_sync_pending: str | None = None
+    # After an update was cut off: "restored", "incomplete" or "unfinished" (None: never happened).
+    recovery: str | None = None
+    recovery_at: str | None = None
+    recovery_left: list[str] = field(default_factory=list)
     nvidia_gpu: bool | None = None
     nvidia_packages: bool | None = None           # any NVIDIA driver package installed
     flatpak_nvidia_runtimes: bool | None = None
@@ -156,6 +160,8 @@ class StatusInfo:
         kmod = d.get("installed_kmod") if isinstance(d.get("installed_kmod"), dict) else {}
         req = d.get("requested_in_boot") if isinstance(d.get("requested_in_boot"), dict) else {}
         moks = d.get("foreign_moks") if isinstance(d.get("foreign_moks"), list) else []
+        rec = d.get("recovery") if isinstance(d.get("recovery"), dict) else {}
+        left = rec.get("left") if isinstance(rec.get("left"), list) else []
         backups = d.get("old_tool_backups") if isinstance(d.get("old_tool_backups"), list) else []
         return cls(
             running_kernel=_str(d, "running_kernel"),
@@ -181,6 +187,9 @@ class StatusInfo:
             old_tool_backups=[b for b in backups if isinstance(b, str) and b],
             protected=_bool(d, "protected"),
             flatpak_sync_pending=_str(d, "flatpak_sync_pending"),
+            recovery=_str(rec, "result"),
+            recovery_at=_str(rec, "at"),
+            recovery_left=[x for x in left if isinstance(x, str) and x],
             nvidia_gpu=_bool(d, "nvidia_gpu"),
             nvidia_packages=_bool(d, "nvidia_packages"),
             flatpak_nvidia_runtimes=_bool(d, "flatpak_nvidia_runtimes"),

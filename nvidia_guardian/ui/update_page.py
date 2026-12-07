@@ -47,10 +47,14 @@ from PySide6.QtWidgets import (
 from nvidia_guardian.backend import Progress
 from nvidia_guardian.constants import (
     CHECKING_TEXT,
+    EXIT_NO_COPY,
     EXIT_REBOOT_REQUIRED,
     EXIT_UNDONE,
     EXIT_UPDATES_FIRST,
     HELD_WARNING_DAYS,
+    NO_COPY_ANYWAY,
+    NO_COPY_NOT_NOW,
+    NO_COPY_QUESTION,
     NOTHING_CHANGED_TEXT,
     OPEN_DISCOVER,
     PKEXEC_CANCELLED_EXITS,
@@ -193,6 +197,7 @@ class UpdatePage(QObject):
     the page widget is then shown on its own)."""
 
     update_requested = Signal()
+    update_without_copy_requested = Signal()
     reboot_requested = Signal()
     snooze_requested = Signal(int)   # days
     skip_requested = Signal()
@@ -322,7 +327,7 @@ class UpdatePage(QObject):
         else:
             self.end_state = END_FAILED
             self._progress_box.finish(False, undone=code == EXIT_UNDONE,
-                                      stopped=code == EXIT_UPDATES_FIRST)
+                                      stopped=code in (EXIT_UPDATES_FIRST, EXIT_NO_COPY))
             self.set_details_visible(code not in NOTHING_CHANGED_TEXT)
         self.result_label.setText(update_failed_text(code, list(left)) or END_TEXT[self.end_state])
         self.append_output(f"(finished with exit code {code})")  # details only
@@ -331,6 +336,10 @@ class UpdatePage(QObject):
             self._set_buttons(reboot=True)
         elif self.end_state == END_DONE:
             self._set_buttons()
+        elif code == EXIT_NO_COPY:
+            self.result_label.setText(NO_COPY_QUESTION)
+            self._set_buttons(no_copy=True)
+            self.not_now_button.setFocus()
         else:
             # Retry is allowed after a cancel or failure, never after success.
             self._set_buttons(update=True, choices=True, discover=code == EXIT_UPDATES_FIRST)
@@ -351,7 +360,11 @@ class UpdatePage(QObject):
     # ---- internals ----------------------------------------------------------
 
     def _set_buttons(self, *, update: bool = False, choices: bool = False, reboot: bool = False,
-                     check: bool = False, discover: bool = False) -> None:
+                     check: bool = False, discover: bool = False, no_copy: bool = False) -> None:
+        self.anyway_button.setVisible(no_copy)
+        self.not_now_button.setVisible(no_copy)
+        self.not_now_button.setDefault(no_copy)
+        self.update_button.setDefault(not no_copy)
         self.discover_button.setVisible(discover)
         self.update_button.setVisible(update)
         self.update_button.setEnabled(update)
@@ -512,12 +525,16 @@ class UpdatePage(QObject):
         self.reboot_button = QPushButton("Reboot now")
         self.update_button = QPushButton("Update now")
         self.update_button.setDefault(True)
+        self.anyway_button = QPushButton(NO_COPY_ANYWAY)
+        self.anyway_button.setAutoDefault(False)
+        self.not_now_button = QPushButton(NO_COPY_NOT_NOW)
         for b in (self.skip_button, self.snooze_combo, self.snooze_button, self.check_button,
                   self.discover_button, self.later_button, self.reboot_button,
-                  self.update_button):
+                  self.update_button, self.anyway_button, self.not_now_button):
             buttons.addWidget(b)
         self._check_locked = (self.skip_button, self.snooze_combo, self.snooze_button,
-                              self.check_button, self.reboot_button, self.update_button)
+                              self.check_button, self.reboot_button, self.update_button,
+                              self.anyway_button)
         self.skip_button.clicked.connect(self.skip_requested.emit)
         self.snooze_button.clicked.connect(lambda: self.snooze_requested.emit(self.snooze_days()))
         self.check_button.clicked.connect(self.check_requested.emit)
@@ -525,6 +542,8 @@ class UpdatePage(QObject):
         self.later_button.clicked.connect(self.home_requested.emit)
         self.reboot_button.clicked.connect(self.reboot_requested.emit)
         self.update_button.clicked.connect(self._on_update_clicked)
+        self.anyway_button.clicked.connect(self._on_anyway_clicked)
+        self.not_now_button.clicked.connect(self._on_not_now_clicked)
 
         for w in (kind_label, self.header_label, self._checking_box, self.builds_label, self.subtitle_label,
                   self._update_box, self._progress_box, self.result_label):
@@ -540,6 +559,19 @@ class UpdatePage(QObject):
         self.subtitle_label.setVisible(False)
         self._update_box.setVisible(False)
         self._set_buttons(check=True)
+
+    def _on_anyway_clicked(self) -> None:
+        if self.running:
+            return
+        self.anyway_button.setEnabled(False)
+        log.warning("the user chose to update without a way back")
+        self.update_without_copy_requested.emit()
+        self.anyway_button.setEnabled(True)
+
+    def _on_not_now_clicked(self) -> None:
+        self.result_label.setText(NOTHING_CHANGED_TEXT[EXIT_NO_COPY])
+        self._set_buttons(update=True, choices=True)
+        self.home_requested.emit()
 
     def _on_update_clicked(self) -> None:
         if self.running:

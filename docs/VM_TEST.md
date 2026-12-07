@@ -26,7 +26,7 @@ make rpm                          # from the last commit of both repos; shut VMs
 ls dist/*.noarch.rpm
 ```
 
-You should get one file, `nv-guardian-0.2.0~dev0-10.fc45.noarch.rpm`; signed-nvidia
+You should get one file, `nv-guardian-0.2.0~dev0-11.fc45.noarch.rpm`; signed-nvidia
 is inside it. [STATUS.md](STATUS.md) has the current release, its checksum and what's
 new to check. Without mock, `make rpm-local` builds the same file with this
 machine's rpmbuild.
@@ -349,7 +349,120 @@ It must say "The switch didn't work… Your driver wasn't changed and works as b
   one RPM Fusion's module was built for, which used to fail. It must work, and
   `rpm -qa | grep -E 'akmod-nvidia|xorg-x11-drv-nvidia'` must be empty afterwards.
 
+## 9. Driver updates that fail
+
+The VM has to start with last week's driver. This makes the download tool ask for the image of
+kernel 7.3.4 (NVIDIA 620.73.04) instead of the newest one. It's also signed by Universal Blue,
+and the signature is still checked.
+
+### 9a. Install the older driver
+
+Start from a snapshot where the security key is enrolled but the driver isn't installed yet
+(section 6, after the blue screen).
+
+```bash
+sudo mv /usr/bin/skopeo /usr/bin/skopeo.real
+sudo tee /usr/bin/skopeo >/dev/null <<'EOF'
+#!/bin/bash
+exec /usr/bin/skopeo.real "${@/%:main-45/:main-45-7.3.4-300.fc45}"
+EOF
+sudo chmod 755 /usr/bin/skopeo
+```
+
+Install the driver from Setup, restart, finish setup. Then put the real tool back, and save the state:
+
+```bash
+sudo mv /usr/bin/skopeo.real /usr/bin/skopeo
+rpm -q kmod-nvidia; uname -r                            # expect: 620.73.04 and 7.3.4
+sudo ls /var/lib/signed-nvidia/safety-copy/rpms | wc -l # expect: about 18
+systemctl is-enabled signed-nvidia-recover.service      # expect: disabled
+cat > ~/state.sh <<'EOF'
+rpm -qa | grep -v gpg-pubkey | sort
+sudo find /boot -type f ! -name grubenv ! -path '/boot/efi/*' -exec sha256sum {} + | sort -k2
+sudo sha256sum /etc/dnf/dnf.conf /var/lib/signed-nvidia/state
+rpm -V $(rpm -qa 'kmod-nvidia*' 'nvidia-driver*' 'nvidia-kmod*') | grep -E '^(..5|missing)'
+sudo grubby --default-kernel
+EOF
+bash ~/state.sh > ~/before.txt
+```
+
+Take a snapshot, "older driver". Every part below starts from it. **Check for updates** must
+offer the newer driver.
+
+### 9b. The startup image fails
+
+```bash
+sudo mv /usr/bin/dracut /usr/bin/dracut.real
+sudo tee /usr/bin/dracut >/dev/null <<'EOF'
+#!/bin/bash
+[[ "$*" == *"/var/tmp/signed-nvidia"* ]] && { echo "forced failure" >&2; exit 1; }
+exec /usr/bin/dracut.real "$@"
+EOF
+sudo chmod 755 /usr/bin/dracut
+```
+
+Update from the app. It must fail at "Preparing the system to start with the new driver", then
+say that everything was put back. Then:
+
+```bash
+sudo mv /usr/bin/dracut.real /usr/bin/dracut
+bash ~/state.sh | diff ~/before.txt - && echo same      # expect: same
+```
+
+Restart. Fedora must start with 7.3.4 as before. Universal Blue builds the driver, so no build
+happens on the PC; this is the step where a "build" can fail.
+
+### 9c. Power cut
+
+Update from the app. While it says "Preparing the system to start with the new driver", use
+virt-manager's **Force Off**. Start the VM again:
+
+- Startup takes a little longer (about 20 seconds more in a container), then the login screen appears.
+- Home says that the update was interrupted and the previous driver is back. **OK** hides it.
+
+```bash
+journalctl -b -u signed-nvidia-recover.service          # expect: "Undone. …", no "scriptlet failed"
+systemctl is-enabled signed-nvidia-recover.service      # expect: disabled
+bash ~/state.sh | diff ~/before.txt - && echo same      # expect: same
+sudo ausearch -m avc -ts boot | grep -E 'signed-nvidia|rpm|dracut'    # expect: nothing
+```
+
+If the new kernel was the one that started, it stays installed (only its lines differ), and one
+more restart goes back to 7.3.4. Try it once more with **Force Off** during "Installing the new
+kernel and driver".
+
+### 9d. The recovery service can't block startup
+
+Make the recovery itself fail: cut the power as in 9c, but before that run
+
+```bash
+sudo mkdir -p /etc/systemd/system/signed-nvidia-recover.service.d
+printf '[Service]\nExecStart=\nExecStart=/bin/false\n' | sudo tee /etc/systemd/system/signed-nvidia-recover.service.d/test.conf
+```
+
+The login screen must still appear. Then remove that folder, run `sudo systemctl daemon-reload`
+and restart: now the recovery must work, as in 9c.
+
+### 9e. No way back, and a good update
+
+```bash
+sudo mv /var/lib/signed-nvidia/safety-copy /root/
+sudo mv /usr/bin/skopeo /usr/bin/skopeo.real
+printf '#!/bin/bash\n[[ "$*" == *inspect* && ( "$*" == *main-45-7* || "$*" == *@sha256* ) ]] && { echo "manifest unknown" >&2; exit 1; }\nexec /usr/bin/skopeo.real "$@"\n' | sudo tee /usr/bin/skopeo >/dev/null
+sudo chmod 755 /usr/bin/skopeo
+```
+
+Update from the app: it must ask "Update without a way back?", with **Not now** as the
+default button (press Enter: nothing happens to the driver). Then put both back:
+
+```bash
+sudo mv /usr/bin/skopeo.real /usr/bin/skopeo; sudo mv /root/safety-copy /var/lib/signed-nvidia/
+```
+
+Update once more, without any of the tricks. It must finish, and after a restart `uname -r` and
+`rpm -q kmod-nvidia` show the new versions.
+
 ## Not covered here
 
-- Updates, Flatpak runtime sync and anything needing a working NVIDIA driver.
+- Updates with a real card, Flatpak runtime sync and anything needing a working NVIDIA driver.
 - Signed packages, the repository and self-update (part 2b).

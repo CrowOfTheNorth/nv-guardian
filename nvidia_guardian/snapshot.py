@@ -106,6 +106,27 @@ CANT_VERIFY = ("NV Guardian couldn't confirm that new drivers are genuine. NV Gu
                "need an update.")
 
 
+RECOVERED = ("The last driver update was interrupted, for example by a power cut. NV Guardian put "
+             "your previous driver back. You can start the update again whenever you like.")
+NOT_RECOVERED = ("The last driver update was interrupted, and NV Guardian couldn't put your previous "
+                 "driver back completely. Start the update again to repair it.")
+
+
+NEEDS_REPAIR = "The last driver update needs a repair"
+
+
+def needs_repair(st: StatusInfo | None) -> bool:
+    """An update was cut off, and the previous driver isn't completely back."""
+    return st is not None and bool(st.recovery) and st.recovery != "restored"
+
+
+def recovery_text(st: StatusInfo | None) -> str:
+    """What happened to an update that was cut off, or ""."""
+    if st is None or not st.recovery:
+        return ""
+    return NOT_RECOVERED if needs_repair(st) else RECOVERED
+
+
 def no_card_expected(st: StatusInfo) -> bool:
     """A test machine (TEST_NO_GPU=1) without a card: the driver can't start there."""
     return st.test_no_gpu and st.nvidia_gpu is not True
@@ -154,13 +175,15 @@ def setup_problems(snap: Snapshot) -> list[str]:
 
 def derive_tray_state(snap: Snapshot, *, busy: bool = False, checking: bool = False,
                       skipped: bool = False) -> TrayState:
-    """Priority: checking > busy > reboot > setup problems > update > update-check error > ok."""
+    """Priority: checking > busy > repair > reboot > setup problems > update > update-check error > ok."""
     if checking:
         return TrayState(TRAY_BUSY, CHECKING_TEXT)
     if busy:
         return TrayState(TRAY_BUSY, "Working…")
 
     st, av = snap.status, snap.available
+    if needs_repair(st):  # a restart wouldn't help
+        return TrayState(TRAY_WARNING, f"{NEEDS_REPAIR}.", [NOT_RECOVERED])
     if st is not None and st.reboot_required:
         return TrayState(TRAY_REBOOT, "Restart your computer to finish the driver update.")
 
@@ -250,6 +273,8 @@ def home_status_line(snap: Snapshot, *, skipped: bool = False) -> tuple[str, str
     The mark is the worst of the two halves: ✘ when games won't work, ⚠ when
     something wants attention (warnings, update, restart, failed check)."""
     ck, st, av = snap.check, snap.status, snap.available
+    if needs_repair(st):
+        return MARK_FAIL, f"Not ready for anti-cheat games · {NEEDS_REPAIR}"
     if is_test_computer(st):
         # Never "ready for games" or "up to date" here: no driver is running.
         return MARK_WARN, f"{TEST_COMPUTER} · " + (

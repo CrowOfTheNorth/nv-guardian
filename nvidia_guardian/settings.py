@@ -66,6 +66,7 @@ class Settings:
     switched_here: bool = False    # the user started the driver switch in the assistant
     # The last install stopped because the driver wasn't available: keep looking.
     waiting_for_driver: bool = False
+    recovery_seen: str | None = None  # when the recovery happened that was already read
     window_geometry: str | None = None  # main window size/position (Qt saveGeometry, hex)
 
     # ---- skip / snooze ----------------------------------------------------

@@ -42,6 +42,7 @@ SIGNED_NVIDIA_PATHS = ("/usr/bin/signed-nvidia", "/usr/sbin/signed-nvidia",
 # nvidia_guardian/backend.py in step with this.
 ACTIONS = {
     "update": ("update", "--yes", "--progress"),
+    "update-without-copy": ("update", "--yes", "--progress", "--without-copy"),
     "setup": ("setup", "--password-stdin"),
     "mok-cleanup": ("mok-cleanup", "--password-stdin", "--yes", "--progress"),
     "kargs": ("kargs", "--apply"),

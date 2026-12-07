@@ -71,6 +71,7 @@ from nvidia_guardian.snapshot import (
     friendly_time,
     is_test_computer,
     popup_text,
+    recovery_text,
     update_headline,
 )
 from nvidia_guardian.state import StateStore
@@ -197,6 +198,8 @@ class AppController(QObject):
         self.uninstalled = False
         self._flatpak_takeover = False
         self._tray_hint = False  # setup just finished; not said yet
+        self._last_update = "update"  # or "update-without-copy"
+        self._recovery_told: str | None = None  # the recovery a notification was sent for
         self._preview_loader = RemovalPreviewLoader(backend, self)
         self._preview_loader.loaded.connect(self._on_removal_preview)
         self._preview_for: dict = {}  # page waiting for a preview -> the driver it asked about
@@ -226,6 +229,8 @@ class AppController(QObject):
         self.main.closed.connect(self._save_geometry)
         self.main.closed.connect(self._show_tray_hint)
         self.update_window.update_requested.connect(self.start_update)
+        self.update_window.update_without_copy_requested.connect(
+            lambda: self.start_update(without_copy=True))
         self.update_window.reboot_requested.connect(self.reboot)
         self.update_window.snooze_requested.connect(self.snooze_update)
         self.update_window.skip_requested.connect(self.skip_update)
@@ -235,6 +240,8 @@ class AppController(QObject):
         self.home.check_requested.connect(self.check_now)
         self.home.readiness_requested.connect(self.open_readiness)
         self.home.update_requested.connect(self.open_update_window)
+        self.home.recovery_seen.connect(self._recovery_seen)
+        self.home.repair_requested.connect(self._repair)
         self.home.detected.connect(self._on_detected)
         self.compat.setup_requested.connect(self.open_setup)
         self.compat.recheck_requested.connect(self.refresh)
@@ -356,6 +363,7 @@ class AppController(QObject):
         self.snapshot_changed.emit(snap)
         self.compat.show_check(snap.check, is_test_computer(snap.status))
         self._refresh_update_page()
+        self._show_recovery()
         # "Uninstall NV Guardian" can open before the first status is in.
         if snap.status is not None and self.uninstall_page.current_part() == "choose":
             self.uninstall_page.set_facts(un.Facts.from_status(snap.status))
@@ -877,7 +885,7 @@ class AppController(QObject):
         return build_diagnostics(
             backend=self.backend.describe(),
             raw=self.snapshot.raw if self.snapshot else None,
-            update_output=self._outputs.get("update", ()),
+            update_output=self._outputs.get(self._last_update, ()),
             log_path=current_log_path(),
             setup_complete=self.settings.setup_complete)
 
@@ -924,12 +932,38 @@ class AppController(QObject):
         self._manual_check = "running"
         return True
 
-    def start_update(self) -> bool:
+    def start_update(self, without_copy: bool = False) -> bool:
+        """``without_copy``: only after the user confirmed going on without a way back."""
         if self.busy():
             return False
         self.notifications.close()
         self.update_window.begin_update()
-        return self._run("update")
+        self._last_update = "update-without-copy" if without_copy else "update"
+        return self._run(self._last_update)
+
+    def _repair(self) -> None:
+        """Start the update again after a recovery that didn't work out: the
+        backend first undoes what's left of the old one."""
+        if self.start_update():
+            self.update_window.present()
+
+    def _recovery_seen(self) -> None:
+        st = self.snapshot.status
+        self.settings.recovery_seen = st.recovery_at if st is not None else None
+        self._save()
+        self._show_recovery()
+
+    def _show_recovery(self) -> None:
+        st = self.snapshot.status
+        text = recovery_text(st)
+        restored = st is not None and st.recovery == "restored"
+        if not text or (restored and st.recovery_at == self.settings.recovery_seen):
+            self.home.show_recovery("", True)
+            return
+        self.home.show_recovery(text, restored)
+        if st.recovery_at != self._recovery_told:
+            self._recovery_told = st.recovery_at
+            self.message.emit("NVIDIA driver update was interrupted", text)
 
     def reboot(self) -> bool:
         return self._run("reboot")
@@ -978,9 +1012,10 @@ class AppController(QObject):
 
     def _on_action_finished(self, action: str, code: int) -> None:
         cancelled = code in PKEXEC_CANCELLED_EXITS
-        if action == "update" and code == EXIT_UNAVAILABLE:
+        updating = action in ("update", "update-without-copy")
+        if updating and code == EXIT_UNAVAILABLE:
             self._wait_for_driver(True)
-        elif action == "update" and code in SUCCESS_EXITS:
+        elif updating and code in SUCCESS_EXITS:
             self._wait_for_driver(False)
         if self._external_action:
             self._external_action = False
@@ -1015,7 +1050,7 @@ class AppController(QObject):
             self._flatpak_takeover = False
             self.settings_page.set_old_flatpak_status(
                 TAKE_OVER_DONE if code == 0 else CANCELLED if cancelled else TAKE_OVER_FAILED)
-        elif action == "update":
+        elif updating:
             self.update_window.finish(code, self.runner.left)
             if not cancelled and not self._on_screen(self.update_window):
                 self._notify_result("update", code)

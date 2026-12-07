@@ -40,6 +40,7 @@ from nvidia_guardian.snapshot import (
     driver_changes,
     home_status_line,
     is_test_computer,
+    needs_repair,
     signed_driver_installed,
     friendly_time,
     includes_system_update,
@@ -96,6 +97,8 @@ class HomePage(QWidget):
     check_requested = Signal()  # "Check for updates": ask the backend for a new check
     readiness_requested = Signal()
     update_requested = Signal()
+    recovery_seen = Signal()
+    repair_requested = Signal()
 
     def __init__(self, detect_fn: Callable[[], DriverVersionInfo] = detect,
                  parent: QWidget | None = None) -> None:
@@ -116,6 +119,20 @@ class HomePage(QWidget):
         self.summary_label.setTextFormat(Qt.TextFormat.RichText)
         layout.addWidget(self.summary_label)
         self._summary = ("", "Reading status…")
+
+        # An update was cut off and recovered at the next start.
+        self.recovery_card, rl = card()
+        self.recovery_label = QLabel()
+        self.recovery_label.setWordWrap(True)
+        self.recovery_button = QPushButton("OK")
+        self.recovery_button.clicked.connect(self.recovery_seen.emit)
+        self.repair_button = QPushButton("Start the update again")
+        self.repair_button.clicked.connect(self.repair_requested.emit)
+        rl.addWidget(self.recovery_label)
+        rl.addWidget(self.recovery_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        rl.addWidget(self.repair_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.recovery_card.setVisible(False)
+        layout.addWidget(self.recovery_card)
 
         # Driver status.
         status_card, sl = card()
@@ -187,6 +204,13 @@ class HomePage(QWidget):
         mark, text = self._summary
         return f"{mark} {text}".strip()
 
+    def show_recovery(self, text: str, restored: bool) -> None:
+        """``text``: "" hides it. A repair is offered only if there's one to do."""
+        self.recovery_label.setText(text)
+        self.recovery_button.setVisible(restored)
+        self.repair_button.setVisible(not restored)
+        self.recovery_card.setVisible(bool(text))
+
     def set_details_visible(self, visible: bool) -> None:
         self.details_label.setVisible(visible)
         self.details_button.setChecked(visible)
@@ -194,16 +218,17 @@ class HomePage(QWidget):
 
     def set_busy(self, busy: bool) -> None:
         self.check_button.setEnabled(not busy)
+        self.repair_button.setEnabled(not busy)
 
     def show_snapshot(self, snap: Snapshot, state: TrayState, skipped: bool = False) -> None:
         mark, text = home_status_line(snap, skipped=skipped)
         self._summary = (mark, text)
         colour = status_colour(_MARK_STATUS[mark])
         self.summary_label.setText(f'<span style="color:{colour}">{mark}</span>&nbsp;{_html(text)}')
-        # The summary covers "all fine" and the update card covers an update;
+        # The summary covers "all fine", the update card an update, and the recovery card a repair;
         # anything else (problems, restart, failed check) is spelled out here.
         self.state_label.setText("\n".join([state.title, *state.details]))
-        self.state_label.setVisible(state.kind not in (TRAY_OK, TRAY_UPDATE))
+        self.state_label.setVisible(state.kind not in (TRAY_OK, TRAY_UPDATE) and not needs_repair(snap.status))
         st = self._status = snap.status
         self._show_card_and_driver()
         if st is None:
