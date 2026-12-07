@@ -257,7 +257,15 @@ it records `error` and keeps the last good values. It never makes up a version.
 `held_days` counts days since an update first became available without being installed.
 If another run is in progress (the daily check, say), `check-update` waits up to a
 minute for it and then checks; if it's still going, it exits 50 and writes nothing. `update` waits the same way,
-for up to 30 minutes (the longest the daily check may take).
+for up to 30 minutes (the longest the daily check may take), `adopt` for a minute and
+`flatpak-sync` for 20 minutes.
+
+`reboot_required` is true only from an install until the next restart. After a restart,
+`loaded_driver: null` with an `installed_kmod` means that the driver didn't start (or
+that there's no card, with `test_no_gpu`); another restart won't help by itself.
+`driver_library_mismatch` is only ever true while a driver is loaded.
+`flatpak_sync_pending` is cleared after the restart, by `signed-nvidia-flatpak.service`,
+once the runtimes match or if there are none.
 
 `status --json` also reports `boot_id` (this boot) and `requested_in_boot`
 (`enroll`, `delete`, `kargs`): the boot in which `setup`, `mok-cleanup` or

@@ -581,6 +581,13 @@ adopt_reset
 SN_UB_ENROLLED=0 sn "$T/adopt.sh" adopt
 expect "adopt refuses without the Universal Blue key" test "$RC" = 1 -a ! -e "$T/state/state"
 expect "adopt refusal leaves dnf.conf alone" bash -c '! grep -q "managed block" "$1"' _ "$T/dnf.conf"
+# A test machine: the module is on disk for this kernel, but nothing is loaded.
+adopt_reset disabled; rm -f "$T/nvidia_version"
+printf 'TEST_NO_GPU=1\n' > "$T/adopt-nogpu.sh"; cat "$T/adopt.sh" >> "$T/adopt-nogpu.sh"
+printf 'nvidia_gpu_present() { return 1; }\n' >> "$T/adopt-nogpu.sh"
+sn "$T/adopt-nogpu.sh" adopt
+expect "adopt without a card (TEST_NO_GPU): exit 0" test "$RC" = 0
+expect "adopt without a card (TEST_NO_GPU): daily check turned on" grep -q 'enable --now signed-nvidia-check.timer' <<<"$(calls)"
 sn - status --no-timer
 expect "--no-timer is only for adopt" test "$RC" = 2
 
@@ -957,7 +964,30 @@ sn "$T/fp-fin.sh" cmd_flatpak_sync
 expect "older kernel: exit 0" test "$RC" = 0
 expect "older kernel: nothing downloaded" bash -c '! grep -q " install " "$1"' _ "$T/fp_calls"
 expect "older kernel: both 620 and 625 kept" test "$(grep -c -e 620-85-02 -e 625-10-01 "$T/fp/system")" = 4
+NO_RT() { printf 'org.freedesktop.Platform.VAAPI.nvidia\t25.08\tflathub\n' > "$T/fp/system"; }
 expect "older kernel: only the version older than both removed" bash -c '! grep -q 610-1-1 "$1"' _ "$T/fp/system"
+
+# No NVIDIA runtimes: the request is cleared after the restart, driver loaded or not.
+printf 'source "$SN_T/fp-fin.sh"\nREBOOT_FLAG="$SN_T/fp_reboot"\n' > "$T/fp-norun.sh"
+for loaded in "" 625.10.01; do
+  fp_reset; NO_RT; rm -f "$T/nvidia_version" "$T/fp_reboot"
+  [[ -z $loaded ]] || echo "$loaded" > "$T/nvidia_version"
+  printf 'DRIVER_VER=625.10.01\n' > "$T/state/state"
+  sn "$T/fp-prep.sh" cmd_flatpak_sync
+  expect "no runtimes (loaded: ${loaded:-no}): prepare still records the request" test -e "$T/state/flatpak-pending"
+  touch "$T/fp_reboot"; sn "$T/fp-norun.sh" cmd_flatpak_sync
+  expect "no runtimes (loaded: ${loaded:-no}): kept until the restart" test "$RC" = 0 -a -e "$T/state/flatpak-pending"
+  rm -f "$T/fp_reboot"; sn "$T/fp-norun.sh" cmd_flatpak_sync
+  expect "no runtimes (loaded: ${loaded:-no}): cleared after the restart" test "$RC" = 0 -a ! -e "$T/state/flatpak-pending"
+  expect "no runtimes (loaded: ${loaded:-no}): nothing installed or removed" bash -c '! grep -qE " (un)?install " "$1"' _ "$T/fp_calls"
+done
+# With runtimes and no loaded driver the work isn't done: keep the request.
+fp_reset; rm -f "$T/nvidia_version"; echo 625.10.01 > "$T/state/flatpak-pending"
+sn "$T/fp-norun.sh" cmd_flatpak_sync
+expect "driver not loaded, runtimes installed: request kept" test "$RC" = 0 -a -e "$T/state/flatpak-pending"
+# At startup the daily check may hold the lock: wait for it.
+expect "flatpak-sync and adopt wait for a running check" bash -c '
+  grep -A2 "need_root flatpak-sync" "$1" | grep -q "wait_for_lock" && grep -A3 "need_root adopt" "$1" | grep -q "wait_for_lock"' _ "$SCRIPT"
 
 # check and check-update helpers.
 fp_reset; echo 620.85.02 > "$T/nvidia_version"
@@ -1755,6 +1785,11 @@ rm -rf "$M/efi/efivars" "$T/state/requests"
 printf 'TEST_NO_GPU=1\n' > "$M/signed-nvidia.conf"
 sn "$T/healthy.sh" status --json
 expect "settings file comes from the fake machine" test "$(jqv .test_no_gpu)" = true
+printf 'source "$SN_T/healthy.sh"\nNVIDIA_VERSION_FILE="$SN_T/smi_version"\nnvidia-smi() { return 9; }\n' > "$T/smi.sh"
+rm -f "$T/smi_version"; sn "$T/smi.sh" status --json
+expect "no driver loaded: not a driver/library mismatch" test "$(jqv .driver_library_mismatch)" = false
+echo 620.85.02 > "$T/smi_version"; sn "$T/smi.sh" status --json
+expect "driver loaded, nvidia-smi fails: mismatch" test "$(jqv .driver_library_mismatch)" = true
 rm -f "$M/signed-nvidia.conf"
 sn - kargs --json
 expect "kargs --json on the fake machine: all present" test "$(jqv '.running_missing|length')" = 0

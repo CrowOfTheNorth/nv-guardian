@@ -14,7 +14,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.4.6"
+readonly PROG_VERSION="0.4.7"
 readonly PROG="signed-nvidia"
 
 # ---------------------------------------------------------------------------
@@ -64,6 +64,7 @@ KEY_DIR="/etc/pki/${PROG}"
 KEY_PATH="${KEY_DIR}/ublue-akmods.der"
 LOCK_FILE="/run/lock/${PROG}.lock"
 LOCK_WAIT=60            # seconds check-update waits for another run
+FP_LOCK_WAIT=1200       # flatpak-sync: at startup the daily check may be running too
 UPDATE_LOCK_WAIT=1800   # update: as long as the daily check may take (its TimeoutStartSec)
 DNF_CONF="/etc/dnf/dnf.conf"
 REBOOT_FLAG="/run/${PROG}/reboot-required"
@@ -238,7 +239,7 @@ take_lock() {
   flock -n 9 || die "another $PROG run is in progress"
 }
 
-# For check-update and update, which may overlap with the daily check: wait for
+# For commands that may overlap with the daily check or the Flatpak service: wait for
 # the other run, then carry on. A second check is cheap when the image didn't
 # change. Exits with EX_BUSY, having changed nothing, if the other run takes
 # longer than SECONDS.
@@ -2159,7 +2160,8 @@ cmd_update() {
     fp_finish || warn "the Flatpak graphics runtime couldn't be updated yet; the driver update itself is fine"
   fi
   mark_available_installed
-  if [[ $(uname -r) != "$KVER" || $DRIVER_VER != "$DRIVER_VER_OLD" ]]; then
+  if [[ $(uname -r) != "$KVER" || $DRIVER_VER != "$DRIVER_VER_OLD"
+        || $DRIVER_VER != "$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null || true)" ]]; then
     mkdir -p "$(dirname "$REBOOT_FLAG")"
     echo "$KVER $DRIVER_VER" > "$REBOOT_FLAG"
     log "Done. Reboot to use kernel $KVER with NVIDIA $DRIVER_VER."
@@ -2298,7 +2300,7 @@ timer_unit_exists() { [[ $(unit_state "$CHECK_TIMER") != "not installed" ]]; }
 cmd_adopt() {
   need_root adopt
   preflight
-  take_lock
+  wait_for_lock "$LOCK_WAIT"
   mkdir -p "$STATE_DIR"
   chmod 0755 "$STATE_DIR"
 
@@ -2867,7 +2869,15 @@ fp_prepare() {
 # After the reboot (or "Fix now"): match the loaded driver, then prune.
 fp_finish() {
   local loaded managed keep inst ok=0 pending
-  have_flatpak || { info "Flatpak isn't installed; nothing to do"; return 0; }
+  # No NVIDIA runtimes, so nothing to match, whether the driver is loaded or
+  # not. Before the restart the request stays: an app installed until then may
+  # still bring a runtime for the old driver.
+  if ! have_flatpak || ! fp_any_runtime; then
+    if have_flatpak; then info "No Flatpak NVIDIA graphics runtimes are installed; nothing to do"
+    else info "Flatpak isn't installed; nothing to do"; fi
+    if [[ ! -e $REBOOT_FLAG ]] && (( ! DRY_RUN )); then rm -f "$(fp_pending_file)"; fi
+    return 0
+  fi
   loaded=$(cat "$NVIDIA_VERSION_FILE" 2>/dev/null || true)
   if [[ -z $loaded ]]; then
     info "The NVIDIA driver isn't loaded; the Flatpak runtimes are left as they are"
@@ -2963,7 +2973,7 @@ fp_json_list() { json_str_array "$@"; }
 
 cmd_flatpak_sync() {
   need_root flatpak-sync
-  take_lock
+  wait_for_lock "$FP_LOCK_WAIT"
   FP_INSTALLED=() FP_REMOVED=() FP_FAILED=() FP_MISSING=()
   local rc=0 mode=now
   if [[ -n $FP_PREPARE ]]; then
@@ -3520,7 +3530,8 @@ cmd_status() {
   if excludes_installed; then hold=1; fi
   if [[ -e $REBOOT_FLAG ]]; then reboot=1; fi
   if [[ -n $KVER_OLD && $running != "$KVER_OLD" ]]; then kmismatch=1; fi
-  if command -v nvidia-smi >/dev/null && ! nvidia-smi >/dev/null 2>&1; then libmismatch=1; fi
+  # Without a loaded module nvidia-smi always fails; that isn't a mismatch.
+  if [[ -n $drv ]] && command -v nvidia-smi >/dev/null && ! nvidia-smi >/dev/null 2>&1; then libmismatch=1; fi
   sb=$(secure_boot_state)
   if command -v rpm >/dev/null && rpm -q akmod-nvidia >/dev/null 2>&1; then akmod=1; fi
   if fortnite_on_linux_present; then fol=1; fi
