@@ -108,7 +108,9 @@ CANT_VERIFY = ("NV Guardian couldn't confirm that new drivers are genuine. NV Gu
 
 RECOVERED = ("The last driver update was interrupted, for example by a power cut. NV Guardian put "
              "your previous driver back. You can start the update again whenever you like.")
-NOT_RECOVERED = ("The last driver update was interrupted, and NV Guardian couldn't put your previous "
+UNFINISHED = ("The last driver update was interrupted, for example by a power cut, and isn't put right yet. "
+              "Your NVIDIA driver may not work until then. The repair puts this right and finishes the update.")
+NOT_RECOVERED = ("The last driver update was interrupted or failed, and NV Guardian couldn't put your previous "
                  "driver back completely. The repair puts this right and finishes the update.")
 
 BASIC_DRIVER = ("The last driver update didn't work, and NV Guardian couldn't put your previous NVIDIA "
@@ -143,6 +145,8 @@ def recovery_text(st: StatusInfo | None) -> str:
         return ""
     if on_basic_driver(st):
         return BASIC_DRIVER
+    if st.recovery == "unfinished":
+        return UNFINISHED
     return NOT_RECOVERED if needs_repair(st) else RECOVERED
 
 

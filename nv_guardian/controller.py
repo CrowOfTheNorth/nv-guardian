@@ -38,13 +38,13 @@ from nv_guardian.backend import CHECK_ACTION
 from nv_guardian.constants import (
     APP_ID,
     APP_NAME,
-    BASIC_DRIVER_MARK,
     DRIVER_READY_TEXT,
     DRIVER_RECHECK_MS,
     CHECK_BUSY_TEXT,
     DISCOVER_FAILED,
     DISCOVER_UPDATES,
     EXIT_BUSY,
+    EXIT_LEFTOVERS,
     EXIT_NO_COPY,
     EXIT_UNAVAILABLE,
     EXIT_UNVERIFIED,
@@ -75,7 +75,6 @@ from nv_guardian.snapshot import (
     friendly_time,
     is_test_computer,
     needs_repair,
-    on_basic_driver,
     popup_text,
     recovery_text,
     update_headline,
@@ -210,7 +209,7 @@ class AppController(QObject):
         self._tray_hint = False  # setup just finished; not said yet
         self._last_update = "update"  # or "update-without-copy"
         self._recovery_told: str | None = None  # the recovery a notification was sent for
-        self._basic_told = False  # an update that just ended with nouveau said so itself, or a repair just failed
+        self._repair_told = False  # the update or repair that just failed said so itself
         self._preview_loader = RemovalPreviewLoader(backend, self)
         self._preview_loader.loaded.connect(self._on_removal_preview)
         self._preview_for: dict = {}  # page waiting for a preview -> the driver it asked about
@@ -427,8 +426,10 @@ class AppController(QObject):
                 self.message.emit(APP_NAME, f"{update_headline(self.snapshot.available)} "
                                   f"({why}; use “Install driver update…” in the tray menu.)")
                 return False
-        if (key in self._prompted or not self.settings.should_prompt(key)
-                or self.busy() or self.update_window.is_visible()):
+        if key in self._prompted or not self.settings.should_prompt(key) or self.busy():
+            return False
+        if self._update_on_screen():
+            self._prompted.add(key)
             return False
         self._prompted.add(key)
         self._prompt_key = key
@@ -436,6 +437,11 @@ class AppController(QObject):
             popup_text(self.snapshot.available), self.settings.default_snooze_days,
             self.on_prompt_result)
         return True
+
+    def _update_on_screen(self) -> bool:
+        """The window is open and already shows the update; a popup would only repeat it."""
+        home = self.main.is_showing(PAGE_HOME) and not self.main.isMinimized()
+        return self._on_screen(self.update_window) or (home and not self.home.update_card.isHidden())
 
     def _last_check_note(self) -> str:
         av = self.snapshot.available if self.snapshot else None
@@ -488,6 +494,8 @@ class AppController(QObject):
 
     def open_home(self) -> None:
         self.main.show_page(PAGE_HOME)
+        if self._update_on_screen():
+            self.notifications.close()
 
     def open_update_window(self) -> bool:
         """Driver update page. True if it offers an update (or one is running)."""
@@ -994,13 +1002,14 @@ class AppController(QObject):
         self.home.show_recovery(text, restored)
         if st.recovery_at != self._recovery_told:
             self._recovery_told = st.recovery_at
-            if not (on_basic_driver(st) and self._basic_told):  # the update's own result said it
+            if not (needs_repair(st) and self._repair_told):  # the update's own result said it
                 self._notify_recovery(text, restored)
 
     def _notify_recovery(self, text: str, restored: bool) -> None:
         """Its button opens the Driver update page; the repair starts from there."""
         title, key = "NVIDIA driver update was interrupted", self._update_key()
-        if on_basic_driver(self.snapshot.status if self.snapshot else None):
+        st = self.snapshot.status if self.snapshot else None
+        if st is not None and st.recovery not in ("restored", "unfinished"):
             title = "Your NVIDIA driver needs a repair"
         if not restored:
             self.notifications.notify_action(title, text, "Repair now", self.open_update_window, urgent=True)
@@ -1059,8 +1068,8 @@ class AppController(QObject):
         cancelled = code in PKEXEC_CANCELLED_EXITS
         updating = action in ("update", "update-without-copy")
         if updating:
-            self._basic_told = (BASIC_DRIVER_MARK in self.runner.left
-                                or on_basic_driver(self.snapshot.status if self.snapshot else None))
+            self._repair_told = (code == EXIT_LEFTOVERS
+                                 or needs_repair(self.snapshot.status if self.snapshot else None))
         if updating and code == EXIT_UNAVAILABLE:
             self._wait_for_driver(True)
         elif updating and code in SUCCESS_EXITS:

@@ -93,7 +93,7 @@ def test_repair_page_waits_for_the_button(app_env):  # noqa: F811
     """From the notification, the tray or the sidebar: nothing starts by itself."""
     ctl, _, notes, page, _, _ = app_env("update-interrupted")
     title, _, label, callback, urgent = notes.actions[0]
-    assert (title, label, urgent) == ("NVIDIA driver update was interrupted", "Repair now", True)
+    assert (title, label, urgent) == ("Your NVIDIA driver needs a repair", "Repair now", True)
     callback()
     assert page.is_visible() and not ctl.busy()
     assert page.header_label.text() == REPAIR_TITLE and page.update_button.text() == REPAIR_LABEL
@@ -293,7 +293,7 @@ def fake_notify_send(tmp_path, monkeypatch, body):
 
 
 @pytest.mark.parametrize("body, clicked, fell_back", [
-    ("echo default\n", True, False), ("exit 0\n", False, False), ("exit 1\n", False, True), (None, False, True)])
+    ("echo open\n", True, False), ("echo default\n", True, False), ("exit 0\n", False, False), ("exit 1\n", False, True), (None, False, True)])
 def test_action_button(qapp, tmp_path, monkeypatch, body, clicked, fell_back):
     if body is None:
         monkeypatch.setenv("PATH", str(tmp_path))  # gone since the app started
@@ -308,7 +308,9 @@ def test_action_button(qapp, tmp_path, monkeypatch, body, clicked, fell_back):
 
 def test_action_args():
     args = action_args("T", "B", "/i.png", "Repair now", urgent=True)
-    assert "default=Repair now" in args and args[args.index("--urgency") + 1] == "critical"
+    # Plasma draws no button for "default", only for other names.
+    assert [a for a in args if a.endswith("=Repair now")] == ["open=Repair now", "default=Repair now"]
+    assert args[args.index("--urgency") + 1] == "critical"
 
 
 # ---- words ------------------------------------------------------------------------

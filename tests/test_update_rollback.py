@@ -21,7 +21,7 @@ from nv_guardian.constants import (
 )
 from nv_guardian.models import StatusInfo
 from nv_guardian.settings import load_settings
-from nv_guardian.snapshot import NOT_RECOVERED, RECOVERED, TRAY_WARNING, recovery_text
+from nv_guardian.snapshot import NOT_RECOVERED, RECOVERED, TRAY_WARNING, UNFINISHED, recovery_text
 from nv_guardian.ui.update_page import END_REBOOT, END_WAITING
 from test_controller import FORBIDDEN, app_env, run_update  # noqa: F401  (app_env is a fixture)
 
@@ -126,8 +126,10 @@ def test_recovery_did_not_work(qapp, app_env, result):  # noqa: F811
     set_status(d, recovery={"result": result, "at": AT, "left": ["The package x is still installed."]})
     ctl.refresh()
     assert wait_until(qapp, lambda: not ctl.home.recovery_card.isHidden())
-    assert ctl.home.recovery_label.text() == NOT_RECOVERED and messages == []
-    assert [(a[1], a[2], a[4]) for a in notes.actions] == [(NOT_RECOVERED, "Repair now", True)]
+    text = UNFINISHED if result == "unfinished" else NOT_RECOVERED
+    assert ctl.home.recovery_label.text() == text and messages == []
+    assert [(a[1], a[2], a[4]) for a in notes.actions] == [(text, "Repair now", True)]
+    assert ("interrupted" in notes.actions[0][0]) == (result == "unfinished")
     assert tray.state.kind == TRAY_WARNING and tray.state.title == "The last driver update needs a repair."
     assert ctl.home.summary_text() == "✘ Not ready for anti-cheat games · The last driver update needs a repair"
     assert ctl.home.state_label.isHidden()  # said once, in the card
@@ -152,7 +154,7 @@ def test_recovery_in_an_old_or_odd_status():
         assert recovery_text(StatusInfo.from_dict({"recovery": odd})) == ""
 
 
-@pytest.mark.parametrize("text", [NO_COPY_QUESTION, NO_COPY_ANYWAY, RECOVERED, NOT_RECOVERED,
+@pytest.mark.parametrize("text", [NO_COPY_QUESTION, NO_COPY_ANYWAY, RECOVERED, NOT_RECOVERED, UNFINISHED,
                                   NOTHING_CHANGED_TEXT[EXIT_NO_COPY], NOTHING_CHANGED_TEXT[EXIT_NO_SPACE]])
 def test_plain_words(text):
     assert not [w for w in FORBIDDEN if w in text.lower()]

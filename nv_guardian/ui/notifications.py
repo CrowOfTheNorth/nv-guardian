@@ -40,7 +40,11 @@ log = logging.getLogger(__name__)
 ACTION_UPDATE = "update"
 ACTION_LATER = "later"
 ACTION_SKIP = "skip"
-ACTION_DETAILS = "default"   # Details / notification body: open the Driver update page
+ACTION_DETAILS = "details"   # Details button: open the Driver update page
+# A click on the notification itself. Plasma never draws a button for this name
+# (libnotificationmanager/notification.cpp), so every button needs one of its own.
+ACTION_BODY = "default"
+ACTION_OPEN = "open"         # notify_action's button
 ACTION_DISMISSED = ""        # closed without a choice
 
 POPUP_TITLE = "NVIDIA driver update available"
@@ -74,7 +78,7 @@ def message_args(title: str, body: str, icon: str, timeout_ms: int = 8000) -> li
 def action_args(title: str, body: str, icon: str, label: str, urgent: bool = False) -> list[str]:
     """One button; clicking the notification itself does the same."""
     return [*base_args(icon), "--urgency", "critical" if urgent else "normal",
-            "--action", f"{ACTION_DETAILS}={label}", title, body]
+            "--action", f"{ACTION_OPEN}={label}", "--action", f"{ACTION_BODY}={label}", title, body]
 
 
 def notify_send_args(text: str, default_snooze_days: int, icon: str) -> list[str]:
@@ -85,6 +89,7 @@ def notify_send_args(text: str, default_snooze_days: int, icon: str) -> list[str
         "--action", f"{ACTION_LATER}=Remind me in {snooze_label(default_snooze_days)}",
         "--action", f"{ACTION_SKIP}=Skip this version",
         "--action", f"{ACTION_DETAILS}=Details",
+        "--action", f"{ACTION_BODY}=Details",
         POPUP_TITLE,
         text,
     ]
@@ -94,7 +99,9 @@ def parse_notify_send_output(out: str) -> str:
     """notify-send prints the chosen action's name; nothing if dismissed."""
     for line in out.splitlines():
         name = line.strip()
-        if name in (ACTION_UPDATE, ACTION_LATER, ACTION_SKIP, ACTION_DETAILS):
+        if name == ACTION_BODY:
+            return ACTION_DETAILS
+        if name in (ACTION_UPDATE, ACTION_LATER, ACTION_SKIP, ACTION_DETAILS, ACTION_OPEN):
             return name
     return ACTION_DISMISSED
 
@@ -169,7 +176,7 @@ class NotificationManager(QObject):
             log.warning("notify-send exited %s", code)
             if self.fallback is not None:
                 self.fallback(title, body, 8000)
-        elif parse_notify_send_output(out) == ACTION_DETAILS:
+        elif parse_notify_send_output(out) in (ACTION_OPEN, ACTION_DETAILS):
             callback()
 
     def close_action(self) -> None:

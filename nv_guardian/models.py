@@ -140,7 +140,8 @@ class StatusInfo:
     old_tool_backups: list[str] = field(default_factory=list)
     protected: bool | None = None
     flatpak_sync_pending: str | None = None
-    # After an update was cut off: "restored", "incomplete" or "unfinished" (None: never happened).
+    # After an update was cut off or couldn't be undone: "restored", "incomplete", "unfinished"
+    # or "nouveau" (None: never happened).
     recovery: str | None = None
     recovery_at: str | None = None
     recovery_left: list[str] = field(default_factory=list)

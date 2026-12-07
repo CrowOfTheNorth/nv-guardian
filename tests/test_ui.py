@@ -214,9 +214,9 @@ def test_notify_send_args_and_output():
     assert args[-2:] == ["NVIDIA driver update available", "NVIDIA 625 is available (kernel 7.4)."]
     actions = [args[i + 1] for i, a in enumerate(args) if a == "--action"]
     assert actions == ["update=Update now", "later=Remind me in 3 days",
-                       "skip=Skip this version", "default=Details"]
+                       "skip=Skip this version", "details=Details", "default=Details"]
     assert parse_notify_send_output("skip\n") == ACTION_SKIP
-    assert parse_notify_send_output("default\n") == ACTION_DETAILS
+    assert parse_notify_send_output("default\n") == parse_notify_send_output("details\n") == ACTION_DETAILS
     assert parse_notify_send_output("") == ACTION_DISMISSED
     assert parse_notify_send_output("rm -rf\n") == ACTION_DISMISSED
 
