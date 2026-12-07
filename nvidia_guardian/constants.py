@@ -46,6 +46,7 @@ EXIT_LEFTOVERS = 44     # something couldn't be put back; its LEFT_MARK lines sa
 EXIT_CONFLICT = 47      # the other driver can't be installed here; nothing was changed
 EXIT_KEPT = 48          # it failed, and the driver is still as it was
 LEFT_MARK = "@@LEFT "
+EXIT_KEY_IN_USE = 49    # mok-cleanup: something still needs the key; LEFT_MARK lines say what
 EXIT_BUSY = 50          # another check or update was still running after waiting for it
 # Plain words for every result where the user has nothing to repair.
 NOTHING_CHANGED_TEXT = {
@@ -79,6 +80,18 @@ def update_failed_text(code: int, left: list[str]) -> str | None:
     if code == EXIT_LEFTOVERS and left:
         return LEFTOVERS_TEXT.format(app=APP_NAME, left="\n".join(f"• {item}" for item in left))
     return NOTHING_CHANGED_TEXT.get(code)
+
+
+KEY_IN_USE_TEXT = ("The old security key can't be removed yet. These still need it:\n{left}\n"
+                   "Without the key, your computer would refuse to load them after the next "
+                   "restart. Remove them first, then try again. Nothing was changed.")
+
+
+def key_in_use_text(code: int, left: list[str]) -> str | None:
+    """Plain words for a ``mok-cleanup`` that refused, or None."""
+    if code != EXIT_KEY_IN_USE or not left:
+        return None
+    return KEY_IN_USE_TEXT.format(left="\n".join(f"• {item}" for item in left))
 
 
 def retry_label(code: int) -> str:

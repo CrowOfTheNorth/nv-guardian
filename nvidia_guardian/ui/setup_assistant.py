@@ -53,6 +53,7 @@ from nvidia_guardian.constants import (
     OPEN_DISCOVER,
     PKEXEC_CANCELLED_EXITS,
     SUCCESS_EXITS,
+    key_in_use_text,
     retry_label,
     update_failed_text,
 )
@@ -808,6 +809,8 @@ class SetupAssistant(QObject):
             # Stopped before changing anything: plain words, details stay folded.
             calm = NOTHING_CHANGED_TEXT.get(code) if action == "update" else None
             text = update_failed_text(code, self._controller.runner.left) if action == "update" else None
+            if action == "mok-cleanup":
+                calm = text = key_in_use_text(code, self._controller.runner.left)
             self._set_status(text or FAILED_TEXT)
             self.set_details_visible(calm is None)
             if calm and code in (EXIT_UNAVAILABLE, EXIT_UPDATES_FIRST):

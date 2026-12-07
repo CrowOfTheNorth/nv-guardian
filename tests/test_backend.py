@@ -105,7 +105,7 @@ def test_helper_maps_actions_to_fixed_argv():
     find = lambda: "/usr/local/sbin/signed-nvidia"  # noqa: E731
     assert h.build_argv(["update"], find) == (None, ["/usr/local/sbin/signed-nvidia", "update", "--yes", "--progress"])
     assert h.build_argv(["setup"], find)[1][1:] == ["setup", "--password-stdin"]
-    assert h.build_argv(["mok-cleanup"], find)[1][1:] == ["mok-cleanup", "--password-stdin", "--yes"]
+    assert h.build_argv(["mok-cleanup"], find)[1][1:] == ["mok-cleanup", "--password-stdin", "--yes", "--progress"]
     assert h.build_argv(["kargs"], find)[1][1:] == ["kargs", "--apply"]
     assert h.build_argv(["reboot"], find) == (None, ["/usr/bin/systemctl", "reboot"])
     assert h.build_argv(["timer-on"], find)[1][1:] == ["timer", "on"]

@@ -43,7 +43,7 @@ SIGNED_NVIDIA_PATHS = ("/usr/bin/signed-nvidia", "/usr/sbin/signed-nvidia",
 ACTIONS = {
     "update": ("update", "--yes", "--progress"),
     "setup": ("setup", "--password-stdin"),
-    "mok-cleanup": ("mok-cleanup", "--password-stdin", "--yes"),
+    "mok-cleanup": ("mok-cleanup", "--password-stdin", "--yes", "--progress"),
     "kargs": ("kargs", "--apply"),
     "adopt": ("adopt",),
     "adopt-no-timer": ("adopt", "--no-timer"),

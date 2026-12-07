@@ -418,6 +418,19 @@ def test_cancelled_password_prompt_changes_nothing(qapp, setup_env):
     assert a.password_fields[0].text() == ""
 
 
+def test_key_still_in_use_says_what_needs_it(qapp, setup_env):
+    ctl, _, d = setup_env("setup-remove-key")
+    (d / "mok-cleanup.exit").write_text("49\n")
+    (d / "mok-cleanup.out").write_text("@@LEFT RPM Fusion's NVIDIA driver\n@@LEFT v4l2loopback\n")
+    a = open_at(qapp, ctl, STAGE_REMOVE_KEY)
+    enter_password(a, "12345678")
+    click(qapp, a, "continue")
+    assert wait_until(qapp, lambda: not ctl.busy() and "still need it" in a.status_text())
+    assert "• RPM Fusion's NVIDIA driver\n• v4l2loopback\n" in a.status_text()
+    assert "Nothing was changed" in a.status_text()
+    assert a.page_name == STAGE_REMOVE_KEY and a.page.buttons["continue"].isEnabled()
+
+
 def test_failed_install_shows_details_and_try_again(qapp, setup_env):
     ctl, _, d = setup_env("setup-fresh")
     for name in ("status", "check", "kargs"):
