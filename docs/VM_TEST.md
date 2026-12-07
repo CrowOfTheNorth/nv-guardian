@@ -149,8 +149,11 @@ both with the NV Guardian icon.
    showed before the restart.
 6. After the reboot, setup should move on to installing the driver. Click
    **Install**. On a Fedora that isn't up to date, it must stop within a minute
-   and ask you to install Fedora's updates first. Do that in Discover, restart,
-   open NV Guardian and click **Install** again. It downloads about 1 GB. Under **Show details** you should see
+   and ask you to install Fedora's updates first, with an orange dot, **Open
+   Discover** (it should open on Updates) and **Check again**. Install the updates
+   and restart; NV Guardian opens by itself. Click **Install**. "Removing the old
+   driver" must show as skipped, and no notification may appear while the window
+   shows the result. It downloads about 1 GB. Under **Show details** you should see
    "image signature verified with Universal Blue's key" and, for each kernel
    package, "Fedora's signature is good", then "All … package files were
    verified". There must be no "scriptlet failed". It should end with **Restart**.
@@ -199,6 +202,9 @@ in odd places.
 4. Watch the checklist: switch to nouveau → remove key → remove what NV
    Guardian added (including the startup settings) → your files → remove the
    program. Steps get ticked off as they finish. Each step should show real "removed: …" / "changed: …" lines.
+   The details must say "checked: no module settings or startup images keep
+   nouveau from loading", and only nv-guardian and the NVIDIA driver's packages
+   may be removed, never Qt or PySide6 (`rpm -q python3-pyside6` still finds it).
    If a step fails, the page must say so and offer **Try again**. Please send
    the text under Details and `/var/log/dnf5.log` if that happens.
 5. **Restart to finish.** Blue screen: press a key → **Delete MOK** →

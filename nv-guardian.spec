@@ -210,6 +210,11 @@ fi
 - Test mode without an NVIDIA card: setup continues to the last step.
 - The Flatpak request left by a driver install is cleared after the restart when
   there are no NVIDIA runtimes, and waits for a running update check.
+- "Install Fedora's updates first" isn't shown as a failure and can open Discover.
+- Setup says "installed", not "updated", and only notifies if its window isn't
+  open. The "Removing the old driver" step is marked as skipped if there's none.
+- Uninstall: no false warning that nouveau is still blacklisted. A real one names
+  the file and its package, and the rebuilt startup images are checked too.
 
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-7
 - The command is now nv-guardian, and all installed files use that name.

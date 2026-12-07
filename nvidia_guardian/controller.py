@@ -40,6 +40,8 @@ from nvidia_guardian.constants import (
     DRIVER_READY_TEXT,
     DRIVER_RECHECK_MS,
     CHECK_BUSY_TEXT,
+    DISCOVER_FAILED,
+    DISCOVER_UPDATES,
     EXIT_BUSY,
     EXIT_UNAVAILABLE,
     EXIT_UNVERIFIED,
@@ -209,6 +211,7 @@ class AppController(QObject):
         self.update_window.snooze_requested.connect(self.snooze_update)
         self.update_window.skip_requested.connect(self.skip_update)
         self.update_window.check_requested.connect(self.check_now)
+        self.update_window.discover_requested.connect(self.open_discover_updates)
         self.update_window.home_requested.connect(self.open_home)
         self.home.check_requested.connect(self.check_now)
         self.home.readiness_requested.connect(self.open_readiness)
@@ -655,6 +658,17 @@ class AppController(QObject):
         log.info("opening %s", url)
         QDesktopServices.openUrl(QUrl(url))
 
+    def open_discover_updates(self) -> bool:
+        """Discover's Updates page, for "install Fedora's updates first"."""
+        from PySide6.QtCore import QProcess
+
+        started = QProcess.startDetached(DISCOVER_UPDATES[0], list(DISCOVER_UPDATES[1:]))
+        ok = started[0] if isinstance(started, tuple) else bool(started)
+        log.info("opening Discover's updates: %s", "started" if ok else "failed")
+        if not ok:
+            self.message.emit(APP_NAME, DISCOVER_FAILED)
+        return ok
+
     def open_support(self) -> None:
         """Settings' "Support development" link: GitHub Sponsors."""
         self.open_url(links.SPONSORS_URL)
@@ -882,6 +896,22 @@ class AppController(QObject):
         if self.update_window.running:
             self.update_window.on_progress(p)
 
+    def _on_screen(self, page) -> bool:
+        """The window is open on this page, so its result can be seen there."""
+        return page is not None and page.is_visible() and not self.main.isMinimized()
+
+    def _notify_result(self, what: str, code: int) -> None:
+        """``what``: "install" (during setup) or "update". signed-nvidia itself
+        sends no notification when it's run from here."""
+        if code in SUCCESS_EXITS:
+            done = "installed" if what == "install" else "updated"
+            self.message.emit(f"NVIDIA driver {done}",
+                              "Reboot to use the new driver." if code == 20 else "Done.")
+        else:
+            self.message.emit(f"NVIDIA driver {what} didn't finish",
+                              update_failed_text(code, self.runner.left)
+                              or f"Open {APP_NAME} for details.")
+
     def _on_action_finished(self, action: str, code: int) -> None:
         cancelled = code in PKEXEC_CANCELLED_EXITS
         if action == "update" and code == EXIT_UNAVAILABLE:
@@ -891,6 +921,8 @@ class AppController(QObject):
         if self._external_action:
             self._external_action = False
             log.info("setup action %s exited %s", action, code)
+            if action == "update" and not cancelled and not self._on_screen(self.assistant):
+                self._notify_result("install", code)
         elif action == "restart":
             if not cancelled and code != 0:
                 log.warning("restart exited %s", code)
@@ -921,14 +953,8 @@ class AppController(QObject):
                 TAKE_OVER_DONE if code == 0 else CANCELLED if cancelled else TAKE_OVER_FAILED)
         elif action == "update":
             self.update_window.finish(code, self.runner.left)
-            if not self.update_window.is_visible():
-                if code in SUCCESS_EXITS:
-                    self.message.emit("NVIDIA driver updated",
-                                      "Reboot to use the new driver." if code == 20 else "Done.")
-                elif not cancelled:
-                    self.message.emit("NVIDIA driver update didn't finish",
-                                      update_failed_text(code, self.runner.left)
-                                      or "Open the update window for details.")
+            if not cancelled and not self._on_screen(self.update_window):
+                self._notify_result("update", code)
         elif action == CHECK_ACTION:
             self._manual_check = "done"
             if cancelled:

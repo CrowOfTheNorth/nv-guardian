@@ -49,12 +49,15 @@ from nvidia_guardian.constants import (
     CHECKING_TEXT,
     EXIT_REBOOT_REQUIRED,
     EXIT_UNDONE,
+    EXIT_UPDATES_FIRST,
     HELD_WARNING_DAYS,
     NOTHING_CHANGED_TEXT,
+    OPEN_DISCOVER,
     PKEXEC_CANCELLED_EXITS,
     RELEASES_API,
     SNOOZE_CHOICES_DAYS,
     SUCCESS_EXITS,
+    retry_label,
     update_failed_text,
 )
 from nvidia_guardian.models import AvailableInfo, StatusInfo
@@ -194,6 +197,7 @@ class UpdatePage(QObject):
     snooze_requested = Signal(int)   # days
     skip_requested = Signal()
     check_requested = Signal()
+    discover_requested = Signal()
     home_requested = Signal()
 
     def __init__(self, host=None, fetcher: ReleaseNotesFetcher | None = None,
@@ -317,7 +321,8 @@ class UpdatePage(QObject):
             self._progress_box.setVisible(False)
         else:
             self.end_state = END_FAILED
-            self._progress_box.finish(False, undone=code == EXIT_UNDONE)
+            self._progress_box.finish(False, undone=code == EXIT_UNDONE,
+                                      stopped=code == EXIT_UPDATES_FIRST)
             self.set_details_visible(code not in NOTHING_CHANGED_TEXT)
         self.result_label.setText(update_failed_text(code, list(left)) or END_TEXT[self.end_state])
         self.append_output(f"(finished with exit code {code})")  # details only
@@ -328,8 +333,8 @@ class UpdatePage(QObject):
             self._set_buttons()
         else:
             # Retry is allowed after a cancel or failure, never after success.
-            self._set_buttons(update=True, choices=True)
-            self.update_button.setText("Try again" if self.end_state == END_FAILED else "Update now")
+            self._set_buttons(update=True, choices=True, discover=code == EXIT_UPDATES_FIRST)
+            self.update_button.setText(retry_label(code) if self.end_state == END_FAILED else "Update now")
         log.info("update finished: exit %s -> %s", code, self.end_state)
 
     def set_details_visible(self, visible: bool) -> None:
@@ -346,7 +351,8 @@ class UpdatePage(QObject):
     # ---- internals ----------------------------------------------------------
 
     def _set_buttons(self, *, update: bool = False, choices: bool = False, reboot: bool = False,
-                     check: bool = False) -> None:
+                     check: bool = False, discover: bool = False) -> None:
+        self.discover_button.setVisible(discover)
         self.update_button.setVisible(update)
         self.update_button.setEnabled(update)
         for w in (self.skip_button, self.snooze_combo, self.snooze_button):
@@ -501,18 +507,21 @@ class UpdatePage(QObject):
             self.snooze_combo.addItem(snooze_label(days), days)
         self.snooze_button = QPushButton("Remind me later")
         self.check_button = QPushButton("Check for updates")
+        self.discover_button = QPushButton(OPEN_DISCOVER)
         self.later_button = QPushButton("Later")
         self.reboot_button = QPushButton("Reboot now")
         self.update_button = QPushButton("Update now")
         self.update_button.setDefault(True)
         for b in (self.skip_button, self.snooze_combo, self.snooze_button, self.check_button,
-                  self.later_button, self.reboot_button, self.update_button):
+                  self.discover_button, self.later_button, self.reboot_button,
+                  self.update_button):
             buttons.addWidget(b)
         self._check_locked = (self.skip_button, self.snooze_combo, self.snooze_button,
                               self.check_button, self.reboot_button, self.update_button)
         self.skip_button.clicked.connect(self.skip_requested.emit)
         self.snooze_button.clicked.connect(lambda: self.snooze_requested.emit(self.snooze_days()))
         self.check_button.clicked.connect(self.check_requested.emit)
+        self.discover_button.clicked.connect(self.discover_requested.emit)
         self.later_button.clicked.connect(self.home_requested.emit)
         self.reboot_button.clicked.connect(self.reboot_requested.emit)
         self.update_button.clicked.connect(self._on_update_clicked)

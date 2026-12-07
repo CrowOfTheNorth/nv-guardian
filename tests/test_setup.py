@@ -463,7 +463,7 @@ def at_install(qapp, setup_env):
 
 @pytest.mark.parametrize("code,words", [
     (40, "isn't available right now"), (41, "genuine"), (42, "internet connection"),
-    (43, "put back the way it was"), (45, "install all updates"), (46, "download server had a problem")])
+    (43, "put back the way it was"), (45, "Install all updates"), (46, "download server had a problem")])
 def test_install_that_changed_nothing_uses_plain_words(qapp, setup_env, code, words):
     ctl, _, d, a = at_install(qapp, setup_env)
     (d / "update.out").write_text("No match for argument: kernel-7.3.6-300.fc45\n")
@@ -472,7 +472,7 @@ def test_install_that_changed_nothing_uses_plain_words(qapp, setup_env, code, wo
     assert wait_until(qapp, lambda: not ctl.busy() and words in a.status_text())
     assert "No match" not in a.status_text() and "kernel" not in a.status_text()
     assert not a.details_visible() and "No match" in a.output_text()
-    assert a.page.buttons["install"].text() == "Try again"
+    assert a.page.buttons["install"].text() == ("Check again" if code == 45 else "Try again")
     assert ctl.settings.waiting_for_driver is (code == 40)
 
 

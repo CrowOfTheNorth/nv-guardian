@@ -55,7 +55,7 @@ DEV_HELPER = REPO_ROOT / "helper" / "nv-guardian-helper"
 DEV_CHECK_HELPER = REPO_ROOT / "helper" / "nv-guardian-check-helper"
 DEV_SIGNED_NVIDIA = REPO_ROOT.parent / "signed-nvidia" / "signed-nvidia"
 
-_PROGRESS_RE = re.compile(r"^@@PROGRESS(-UNDO)? (\d+) (\d+) (.*)$")
+_PROGRESS_RE = re.compile(r"^@@PROGRESS(-UNDO|-SKIP)? (\d+) (\d+) (.*)$")
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,7 @@ class Progress:
     total: int
     message: str
     undo: bool = False  # the step before this one failed; this puts things back
+    skipped: bool = False  # this step isn't needed here
 
     @property
     def percent_before(self) -> int:
@@ -78,7 +79,8 @@ def parse_progress(line: str) -> Progress | None:
     step, total = int(m.group(2)), int(m.group(3))
     if total <= 0 or not 1 <= step <= total:
         return None
-    return Progress(step, total, m.group(4).strip(), undo=bool(m.group(1)))
+    return Progress(step, total, m.group(4).strip(), undo=m.group(1) == "-UNDO",
+                    skipped=m.group(1) == "-SKIP")
 
 
 @dataclass(frozen=True)

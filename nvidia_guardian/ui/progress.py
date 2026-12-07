@@ -19,12 +19,15 @@ STEP_PENDING = "pending"
 STEP_IN_PROGRESS = "in_progress"
 STEP_COMPLETED = "completed"
 STEP_FAILED = "failed"
-# Dot colour per step (theme-aware, see resources.status_colour); pending steps
-# use the theme's dimmed text colour.
+STEP_SKIPPED = "skipped"
+STEP_STOPPED = "stopped"  # nothing failed, but something else has to be done first
+# Dot colour per step (theme-aware, see resources.status_colour); pending and
+# skipped steps use the theme's dimmed text colour.
 DOT_STATUS = {
     STEP_IN_PROGRESS: "warn",
     STEP_COMPLETED: "pass",
     STEP_FAILED: "fail",
+    STEP_STOPPED: "warn",
 }
 
 
@@ -70,17 +73,21 @@ class ProgressPanel(QWidget):
         for name, status in self._steps.items():
             if status == STEP_IN_PROGRESS:
                 self._steps[name] = STEP_FAILED if p.undo else STEP_COMPLETED
-        self._steps[p.message] = STEP_IN_PROGRESS
+        self._steps[p.message] = STEP_SKIPPED if p.skipped else STEP_IN_PROGRESS
         self._refresh()
+        if p.skipped:
+            return  # the next step follows right away
         self.bar.setValue(p.percent_before)
         self.step_label.setText(p.message if p.undo else f"Step {p.step} of {p.total}: {p.message}")
 
-    def finish(self, success: bool, undone: bool = False) -> None:
+    def finish(self, success: bool, undone: bool = False, stopped: bool = False) -> None:
         """Mark the running step; only call with the helper's real result.
-        ``undone``: the install failed, but putting everything back worked."""
+        ``undone``: the install failed, but putting everything back worked.
+        ``stopped``: nothing failed; the user has to do something else first."""
         for name, s in self._steps.items():
             if s == STEP_IN_PROGRESS:
-                self._steps[name] = STEP_COMPLETED if success or undone else STEP_FAILED
+                self._steps[name] = (STEP_COMPLETED if success or undone
+                                     else STEP_STOPPED if stopped else STEP_FAILED)
         self._refresh()
         if success:
             self.bar.setValue(100)
@@ -94,5 +101,6 @@ class ProgressPanel(QWidget):
             if item.widget() is not None:
                 item.widget().setParent(None)
         for name, status in self._steps.items():
-            row = QLabel(f'<span style="color:{dot_colour(status)}">●</span>&nbsp; {name}')
+            row = QLabel(f'<span style="color:{dot_colour(status)}">●</span>&nbsp; {name}'
+                         + (" (skipped)" if status == STEP_SKIPPED else ""))
             self._steps_box.addWidget(row)

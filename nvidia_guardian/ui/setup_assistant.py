@@ -48,9 +48,12 @@ from nvidia_guardian.constants import (
     APP_NAME,
     EXIT_UNAVAILABLE,
     EXIT_UNDONE,
+    EXIT_UPDATES_FIRST,
     NOTHING_CHANGED_TEXT,
+    OPEN_DISCOVER,
     PKEXEC_CANCELLED_EXITS,
     SUCCESS_EXITS,
+    retry_label,
     update_failed_text,
 )
 from nvidia_guardian.icons import asset_path
@@ -657,6 +660,8 @@ class SetupAssistant(QObject):
         self.progress.setVisible(False)
         p.add_widget(self.progress)
         p.add_button("later", "Later", self._close)
+        p.add_button("discover", OPEN_DISCOVER,
+                     lambda: self._controller.open_discover_updates()).setVisible(False)
         p.add_button("install", "Install", self._start_install, default=True)
         p.finish_layout()
         return p
@@ -748,6 +753,7 @@ class SetupAssistant(QObject):
         self._run(action, stdin)
 
     def _start_install(self) -> None:
+        self.page.buttons["discover"].setVisible(False)
         if self.progress is not None:
             self.progress.reset()
             self.progress.setVisible(True)
@@ -794,7 +800,8 @@ class SetupAssistant(QObject):
         self._log(f"(finished with exit code {code})")
         ok = code in SUCCESS_EXITS
         if self.progress is not None and action == "update" and code not in PKEXEC_CANCELLED_EXITS:
-            self.progress.finish(ok, undone=code == EXIT_UNDONE)
+            self.progress.finish(ok, undone=code == EXIT_UNDONE,
+                                 stopped=code == EXIT_UPDATES_FIRST)
         if code in PKEXEC_CANCELLED_EXITS:
             self._set_status(CANCELLED_TEXT)
         elif not ok:
@@ -803,15 +810,19 @@ class SetupAssistant(QObject):
             text = update_failed_text(code, self._controller.runner.left) if action == "update" else None
             self._set_status(text or FAILED_TEXT)
             self.set_details_visible(calm is None)
-            if calm and code == EXIT_UNAVAILABLE:
-                # "…and let you know" only works if NV Guardian is running.
+            if calm and code in (EXIT_UNAVAILABLE, EXIT_UPDATES_FIRST):
+                # "…and let you know" only works if NV Guardian is running, and
+                # after the updates' restart setup should carry on by itself.
                 self._controller.set_autostart(True)
+            if action == "update":
+                self.page.buttons["discover"].setVisible(code == EXIT_UPDATES_FIRST)
         if not ok:
             if self.page is not None:
                 self.page.set_enabled_buttons(True)
                 for key in ("apply", "install", "continue", "remove"):
                     if key in self.page.buttons and code not in PKEXEC_CANCELLED_EXITS:
-                        self.page.buttons[key].setText("Try again")
+                        self.page.buttons[key].setText(
+                            retry_label(code) if action == "update" else "Try again")
             return
         if action == "reboot":
             # A real restart ends this session. The fake backend only moves

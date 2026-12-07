@@ -114,7 +114,8 @@ class ActionRunner(QObject):
         prog = parse_progress(line)
         if prog is not None:
             self.progress.emit(prog)
-            self.output.emit(f"[{prog.step}/{prog.total}] {prog.message}")
+            self.output.emit(f"[{prog.step}/{prog.total}] {prog.message}"
+                             + (" (skipped)" if prog.skipped else ""))
         elif line and not line.startswith(LEFT_MARK):
             self.output.emit(line)
         elif line:

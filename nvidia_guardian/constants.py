@@ -52,9 +52,9 @@ NOTHING_CHANGED_TEXT = {
                      "install it. Nothing was changed. Please try again later.",
     EXIT_NOT_FETCHED: f"{APP_NAME} couldn't get everything it needs, so nothing was changed. "
                       "Check your internet connection and try again.",
-    EXIT_UPDATES_FIRST: "This computer is missing Fedora updates that the driver needs. Open "
-                        "Discover, install all updates and restart. Then come back here and "
-                        "try again. Nothing was changed.",
+    EXIT_UPDATES_FIRST: "This computer is missing Fedora updates that the driver needs. "
+                        "Install all updates in Discover and restart, then come back here. "
+                        "Nothing was changed.",
     EXIT_SERVER: "Fedora's download server had a problem. This is usually temporary, and your "
                  "internet connection is fine. Please try again in a few minutes. Nothing was "
                  "changed, and what's already downloaded is kept.",
@@ -77,6 +77,15 @@ def update_failed_text(code: int, left: list[str]) -> str | None:
     return NOTHING_CHANGED_TEXT.get(code)
 
 
+def retry_label(code: int) -> str:
+    """The button after an ``update`` that stopped or failed."""
+    return "Check again" if code == EXIT_UPDATES_FIRST else "Try again"
+
+
+# Discover, opened on its Updates page (as its own "Updates" menu entry does).
+DISCOVER_UPDATES = ("plasma-discover", "--mode", "update")
+OPEN_DISCOVER = "Open Discover"
+DISCOVER_FAILED = "Couldn't open Discover. Please open it from your app menu."
 CHECKING_TEXT = "Checking for updates…"
 DRIVER_READY_TEXT = f"The NVIDIA driver is available now. Open {APP_NAME} to install it."
 CHECK_BUSY_TEXT = (f"{APP_NAME} is already checking for updates or working on the driver in the "
