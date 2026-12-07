@@ -2,7 +2,7 @@
 
 This walks through testing the `nv-guardian` RPM in a virt-manager VM: a fresh Fedora 45
 KDE install with Secure Boot and TPM. It covers installing by double-click,
-setup up to the blue key screen, and the guided uninstall. The VM has no
+the whole setup including the driver install, and the guided uninstall. The VM has no
 NVIDIA card, so it uses signed-nvidia's `TEST_NO_GPU=1` override. Nothing here
 touches the host's driver, keys or boot settings.
 
@@ -22,12 +22,13 @@ Then:
 
 ```bash
 cd ~/nvidia-guardian-v2
-make rpm                          # from the last commit of both repos
+make rpm                          # from the last commit of both repos; shut VMs down first if memory is tight
 ls dist/*.noarch.rpm
 ```
 
-You should get one file, `nv-guardian-0.2.0~dev0-7.fc45.noarch.rpm`; signed-nvidia
-is inside it. Without mock, `make rpm-local` builds the same file with this
+You should get one file, `nv-guardian-0.2.0~dev0-8.fc45.noarch.rpm`; signed-nvidia
+is inside it. [STATUS.md](STATUS.md) has the current release, its checksum and what's
+new to check. Without mock, `make rpm-local` builds the same file with this
 machine's rpmbuild.
 
 ## 2. Create the VM (host)
@@ -36,7 +37,7 @@ Needs (root, once): `sudo dnf install virt-manager swtpm swtpm-tools edk2-ovmf`.
 
 1. Download the Fedora 45 KDE Plasma Desktop live ISO.
 2. virt-manager → **Create a new virtual machine** → Local install media →
-   pick the ISO. Give it 4 GB of memory or more, 2+ CPUs and a 30 GB disk.
+   pick the ISO. Give it 4 to 8 GB of memory, 2 to 4 CPUs and a 30 GB disk.
 3. On the last page, tick **Customize configuration before install**, then
    **Finish**.
 4. **Overview:** Chipset **Q35**. Firmware: the Secure Boot one,
@@ -103,7 +104,7 @@ What to note:
   takes both from the file itself, and the package can't change them.
 - After installing, does **Launch** open NV Guardian (not the uninstall page)?
   Search Discover for "NV Guardian" (restart Discover first): it should show
-  "NV Guardian" and "CrowOfTheNorth". The icon is generic there (a Discover bug).
+  "NV Guardian" and "CrowOfTheNorth". The icon is generic there until Plasma 6.9 (a Discover bug).
 - If Discover refuses the file, in Konsole:
   `sudo dnf install ~/Downloads/nv-guardian-*.rpm`
 
@@ -127,7 +128,7 @@ ps -eZ | grep nv-guardian         # expect: unconfined_t
 The app menu should now have **NV Guardian** and **Uninstall NV Guardian**,
 both with the NV Guardian icon.
 
-## 6. Setup, up to the blue screen
+## 6. Setup and the driver install
 
 1. Open **NV Guardian** from the app menu. The sidebar shows a red
    **TEST MODE (no NVIDIA graphics card)** tag. If the window doesn't open on
@@ -137,8 +138,8 @@ both with the NV Guardian icon.
    step 3.
 3. Follow the steps: the overview, then the **startup settings** for
    anti-cheat games (password prompt), then **Restart**.
-4. After the restart, open NV Guardian again (or let autostart open it, if
-   you turned that on). Setup continues at the **security key** step. Choose
+4. After the restart, NV Guardian should open by itself (setup's restart
+   button turns that on). Setup continues at the **security key** step. Choose
    a one-time password (write it down), and it queues the key. Setup must then
    move on to the blue-screen steps, not ask for the password again. The VM needs
    internet here, since it downloads the Universal Blue key. Then
@@ -228,5 +229,6 @@ with `sudo rm /etc/signed-nvidia.conf`.
 
 ## Not covered here
 
+- Uninstalling to RPM Fusion, and switching from its driver.
 - Updates, Flatpak runtime sync and anything needing a working NVIDIA driver.
 - Signed packages, the repository and self-update (part 2b).

@@ -13,15 +13,17 @@ Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
 
 ## Status
 
+Current release, test results and next steps: [docs/STATUS.md](docs/STATUS.md).
+
 | Phase | State |
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
-| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.5) |
+| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.4.7) |
 | 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup assistant | **Done** |
 | 4A. Settings applied at once, daily check, restore, logs, diagnostics, tray-only starts | **Done** |
 | 4B part 1. Flatpak runtime sync, guided uninstall, package protection, About/Support | **Done** |
-| 4B part 2a. Local RPM packaging (one RPM, mock), no-GPU test mode, fixes from the first VM test | **Done** |
+| 4B part 2a. Local RPM packaging (one RPM, mock), no-GPU test mode, fixes from the VM tests | **Done** |
 | 4B part 2b. Signing key, GitHub repos and releases, COPR, self-update | Not started |
 
 What works now:
