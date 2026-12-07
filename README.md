@@ -229,7 +229,7 @@ driver update. Scenarios in `tests/fixtures/`:
 | `setup-remove-key` | Universal Blue driver running, old key still there: opens at "Remove the old security key" |
 | `setup-already-fortnite` | Already set up by fortnite-on-linux: the single "already set up" screen |
 | `setup-already-nv-guardian` | Already set up by nv-guardian-cli: the same screen |
-| `setup-unsupported-gpu` | GeForce GTX 1080: "too old" |
+| `setup-unsupported-gpu` | GeForce GTX 1080: "isn't supported" |
 | `setup-firmware` | Secure Boot and IOMMU off: firmware instructions |
 | `setup-atomic` | Atomic Fedora: not needed there |
 | `setup-test-no-gpu` | A VM with `TEST_NO_GPU=1` in `/etc/nv-guardian.conf`: no NVIDIA card, but setup carries on (opens at the startup settings) and the sidebar shows **TEST MODE** |

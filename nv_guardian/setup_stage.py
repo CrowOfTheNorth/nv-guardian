@@ -181,8 +181,8 @@ def _derive(facts: SetupFacts, *, setup_complete: bool = False,
     if nv and all(g.supported is False for g in nv):
         names = ", ".join(g.name for g in nv)
         return StageResult(STAGE_UNSUPPORTED, problems=[
-            f"Your graphics card ({names}) is too old for the signed open NVIDIA driver. "
-            "It needs a GeForce GTX 16-series, RTX 20-series or newer."])
+            f"Your graphics card ({names}) isn't supported. It's too old for the signed NVIDIA "
+            "driver, which needs a GeForce GTX 16 series, RTX 20 series or newer card."])
 
     st, ck = facts.status, facts.check
     if st is None or ck is None:

@@ -6,8 +6,12 @@
 The open NVIDIA kernel modules that Universal Blue signs need a Turing or
 newer GPU. ``lspci -nn`` names the chip ("NVIDIA Corporation GB203 [GeForce
 RTX 5080]"), and the chip prefix gives the generation: TU (Turing), GA
-(Ampere), AD (Ada), GB (Blackwell), GH (Hopper) are supported; GK, GM, GP,
-GV and older are not. Unknown names count as "unknown", never as unsupported.
+(Ampere), AD (Ada), GB (Blackwell), GH (Hopper), GR (Rubin) are supported; GK,
+GM, GP, GV and older are not, nor is graphics built into old mainboards (C51 to
+C79, MCP, nForce). Compared with the list in NVIDIA's driver 620.85.02
+(supported-gpus.json): the open modules support exactly the cards without a
+"legacybranch". A card that lspci has no name for may be brand new, so it counts
+as "unknown", never as unsupported.
 """
 
 from __future__ import annotations
@@ -16,8 +20,9 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SUPPORTED_CHIPS = ("TU", "GA", "AD", "GB", "GH")
-UNSUPPORTED_CHIPS = ("GK", "GM", "GP", "GV", "GF", "GT", "G9", "G8", "NV")
+SUPPORTED_CHIPS = ("TU", "GA", "AD", "GB", "GH", "GR")
+UNSUPPORTED_CHIPS = ("GK", "GM", "GP", "GV", "GF", "GT", "G9", "G8", "G7", "NV",
+                     "C5", "C6", "C7", "MCP", "NFORCE")
 OSTREE_BOOTED = Path("/run/ostree-booted")
 
 # Display controller classes: VGA [0300], 3D [0302], other display [0380].

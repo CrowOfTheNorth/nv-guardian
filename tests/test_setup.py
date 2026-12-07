@@ -540,7 +540,24 @@ def test_firmware_and_unsupported_pages(qapp, setup_env):
     a2 = open_at(qapp, ctl2, STAGE_UNSUPPORTED)
     assert "recheck" not in a2.page.buttons
     labels = " ".join(w.text() for w in a2.page.findChildren(type(a2.page.title_label)))
-    assert "GeForce GTX 1080" in labels and "too old" in labels
+    assert "(GeForce GTX 1080) isn't supported. It's too old" in labels
+    assert "GeForce GTX 16 series, RTX 20 series or newer" in labels
+
+
+@pytest.mark.parametrize("name, supported", [
+    # The oldest supported generation and the last unsupported one, then the rest.
+    ("TU117 [GeForce GTX 1650]", True), ("TU116 [GeForce GTX 1660]", True), ("TU106 [GeForce RTX 2060]", True),
+    ("GV100 [TITAN V]", False), ("GP102 [GeForce GTX 1080 Ti]", False), ("GP108 [GeForce GT 1030]", False),
+    ("GA102 [GeForce RTX 3090]", True), ("AD102 [GeForce RTX 4090]", True), ("GB203 [GeForce RTX 5080]", True),
+    ("GH100 [H100]", True), ("GR100", True), ("TU117M [GeForce MX450]", True),
+    ("GM107 [GeForce GTX 750 Ti]", False), ("GK104 [GeForce GTX 680]", False), ("GF100 [GeForce GTX 480]", False),
+    ("GT200 [GeForce GTX 280]", False), ("G92 [GeForce 9800 GT]", False), ("G80 [GeForce 8800 GTX]", False),
+    ("G70 [GeForce 7800 GTX]", False), ("C61 [GeForce 7025 / nForce 630a]", False),
+    ("C79 [GeForce 9400M]", False), ("MCP89 [GeForce 320M]", False), ("NV43 [GeForce 6600]", False),
+    ("Device", None)])
+def test_which_cards_are_supported(name, supported):
+    line = f"01:00.0 VGA compatible controller [0300]: NVIDIA Corporation {name} [10de:1234] (rev a1)"
+    assert [g.supported for g in parse_lspci(line)] == [supported]
 
 
 def test_phone_steps_inline_with_large_text_fallback(qapp, setup_env, monkeypatch):
