@@ -12,7 +12,7 @@
 
 Name:           nv-guardian
 Version:        0.2.0~dev0
-Release:        16%{?dist}
+Release:        17%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
 URL:            https://github.com/CrowOfTheNorth/nv-guardian
@@ -67,6 +67,7 @@ Requires:       grep
 Requires:       sed
 Requires:       gawk
 Requires:       findutils
+Requires:       diffutils
 Requires:       rpm
 Requires:       cpio
 Requires:       dnf5
@@ -198,6 +199,14 @@ fi
 %{_presetdir}/80-nv-guardian.preset
 
 %changelog
+* Mon Dec 07 2026 CrowOfTheNorth - 0.2.0~dev0-17
+- The progress bar moves while Fedora's updates are being installed.
+- The page for Fedora's updates no longer has a button for Discover.
+- The system check also recognizes very old NVIDIA cards, and says plainly that
+  they aren't supported.
+- The help for the MOK Manager timeout is easier to read, and says when it applies.
+- Requires diffutils, which nv-guardian-cli uses.
+
 * Mon Dec 07 2026 CrowOfTheNorth - 0.2.0~dev0-16
 - Setup can install the Fedora updates that the driver needs, shows how many there
   are and their size, and then asks for the restart.
