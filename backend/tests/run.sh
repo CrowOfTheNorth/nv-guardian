@@ -1195,6 +1195,8 @@ expect "prepare: nothing removed" bash -c '! grep -q uninstall "$1"' _ "$T/fp_ca
 expect "prepare: pending version recorded" test "$(cat "$T/state/flatpak-pending")" = 625.10.01
 expect "prepare: VAAPI never touched" vaapi_untouched
 
+expect "prepare: says installed, not already installed" eval '[[ $OUT == *"system: org.freedesktop.Platform.GL.nvidia-625-10-01 installed"* && $OUT != *"already installed"* ]]'
+
 # After the reboot into 625: prune 620, keep VAAPI.
 echo 625.10.01 > "$T/nvidia_version"
 printf 'KVER=7.4.2-200.fc45.x86_64\nDRIVER_VER=625.10.01\n' > "$T/state/state"
@@ -1295,6 +1297,13 @@ expect "... and only then 'in step'" grep -q "in step with the NVIDIA driver (62
 fp_fresh; fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"
 sn "$T/fp-prep.sh" cmd_flatpak_sync
 expect "no 32-bit app: only GL" eval '[[ $RC == 0 ]] && grep -q "GL.nvidia-625" "$T/fp/system" && ! grep -q GL32 "$T/fp/system"'
+# Apps on two runtimes lead to the same NVIDIA one (on CrowOfTheNorth's PC: "already installed" right after installing it).
+fp_fresh; fp_rt "$T/fpsys" "$GLX/x86_64/25.08" "25.08;25.08-extra;1.4"
+fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"; fp_app "$T/fpsys" com.old "$GLX/x86_64/25.08"
+sn "$T/fp-prep.sh" cmd_flatpak_sync
+expect "two runtimes need the same one: installed once, never 'already'" eval '[[ $RC == 0 && $(grep -c " install " "$T/fp_calls") == 1 && $(grep -c "nvidia-625-10-01 installed" <<<"$OUT") == 1 && $OUT != *"already installed"* ]]'
+sn "$T/fp-prep.sh" cmd_flatpak_sync
+expect "the next run: already installed, said once" test "$(grep -c "is already installed" <<<"$OUT")" = 1
 fp_fresh; fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"; echo 625.10.01 > "$T/nvidia_version"
 sn "$T/fp-fin.sh" cmd_flatpak_sync
 expect "after the restart, runtimes still missing: finish installs them" eval '[[ $RC == 0 && $OUT == *"in step"* ]] && grep -q "GL.nvidia-625" "$T/fp/system"'
@@ -1531,12 +1540,22 @@ sn "$T/nouveau.sh" restore --to nouveau --yes
 expect "nouveau: exit 0" test "$RC" = 0
 expect "nouveau: every installed NVIDIA package removed" grep -q 'dnf --setopt=disable_excludes=\* remove -y --noautoremove kmod-nvidia-7.3.6-300.fc45.x86_64 nvidia-driver nvidia-driver-libs nvidia-kmod-common' "$T/calls"
 expect "nouveau: blacklist arguments removed from boot entries" grep -q 'grubby --update-kernel=ALL --remove-args=rd.driver.blacklist=nouveau,nova-core rd.driver.blacklist=nouveau modprobe.blacklist=nouveau' "$T/calls"
-expect "nouveau: /etc/default/grub keeps everything else" test "$(cat "$T/grub")" = $'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="rhgb quiet"\nGRUB_DISABLE_RECOVERY="true"'
+expect "nouveau: /etc/default/grub keeps everything else" test "$(cat "$T/grub")" = $'GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX="rhgb quiet nvidia-drm.modeset=1"\nGRUB_DISABLE_RECOVERY="true"'
 expect "nouveau: /etc/kernel/cmdline keeps everything else" test "$(cat "$T/kernel_cmdline")" = 'root=UUID=abc ro rhgb quiet'
 expect "nouveau: startup images rebuilt" grep -q 'dracut --force --regenerate-all' "$T/calls"
 expect "nouveau: protection removed after the restore" test ! -e "$T/protected.d/nv-guardian.conf"
 expect "nouveau: state forgotten" test ! -e "$T/state/state"
 expect "nouveau: rpm's test run comes before the removal" eval '[[ $(grep -m1 "^dnf" "$T/calls") == *tsflags=test* ]]'
+# The user's own arguments stay (release 15 took out modprobe.blacklist=nova_core).
+OWN="modprobe.blacklist=nova_core rd.driver.blacklist=nova_core nvidia-drm.fbdev=1"
+nouveau_reset
+printf 'GRUB_CMDLINE_LINUX="quiet %s rd.driver.blacklist=nouveau,nova-core"\n' "$OWN" > "$T/grub"
+printf 'ro %s rd.driver.blacklist=nouveau,nova-core modprobe.blacklist=nouveau\n' "$OWN" > "$T/kernel_cmdline"
+sn "$T/nouveau.sh" restore --to nouveau --yes
+expect "nouveau: the user's own arguments stay in the files" test "$RC:$(cat "$T/grub" "$T/kernel_cmdline")" = "0:GRUB_CMDLINE_LINUX=\"quiet $OWN\""$'\n'"ro $OWN"
+expect "nouveau: ... and in the boot entries" eval '! grep -- "--remove-args" "$T/calls" | tr " =" "\n\n" | grep -qxE "nova_core|nvidia-drm.modeset|nvidia-drm.fbdev"'
+expect "nouveau: every argument that blocks nouveau goes" eval 'grep -- "--remove-args" "$T/calls" | grep -q "rd.driver.blacklist=nouveau,nova-core .*modprobe.blacklist=nouveau,nova_core"'
+expect "nouveau: says what it kept" grep -qF "didn't add it: modprobe.blacklist=nova_core" <<<"$OUT"
 # The hold and the driver stay until nouveau is known to work.
 nv_held() { nouveau_reset; sn "$T/hold.sh"; grep -q '>>> nv-guardian managed' "$T/dnf.conf"; }
 printf 'source "$SN_T/common.sh"\nmain() { write_excludes; }\n' > "$T/hold.sh"

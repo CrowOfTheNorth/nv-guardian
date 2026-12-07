@@ -3765,7 +3765,7 @@ FP_INSTALLED=() FP_REMOVED=() FP_FAILED=() FP_MISSING=()
 # fp_ensure INST VERSION: install the matching GL/GL32 runtimes that the apps of
 # this installation need. 0 = all present afterwards.
 fp_ensure() {
-  local inst=$1 ver=$2 kind id branches origin b branch remote rc ok=0 unknown arch needs=()
+  local inst=$1 ver=$2 kind id branches origin b branch remote rc ok=0 unknown arch needs=() said=" "
   mapfile -t needs < <(fp_needs "$inst")
   (( ${#needs[@]} )) || return 0
   arch=$(fp_arch)
@@ -3773,7 +3773,9 @@ fp_ensure() {
     IFS=$'\t' read -r kind branches origin <<<"$b"
     id=$(fp_id "$kind" "$ver")
     if fp_have "$inst" "$kind" "$ver" "$branches"; then
-      info "$inst: $id is already installed"
+      # Not "already" if this run installed it, for another app or for the system.
+      if [[ " ${FP_INSTALLED[*]} " != *":$id "* && $said != *" $id "* ]]; then info "$inst: $id is already installed"; fi
+      said+="$id "
       continue
     fi
     # Apps on different runtimes can ask for the same one: try and report it once.
@@ -3796,6 +3798,7 @@ fp_ensure() {
     log "Installing the Flatpak graphics runtime $id ($inst, from $remote)"
     if run fp_in "$inst" install -y --noninteractive "$remote" "runtime/$id/$arch/$branch"; then
       FP_INSTALLED+=("$inst:$id")
+      (( DRY_RUN )) || info "$inst: $id installed"
     else
       warn "$inst: installing $id failed; the runtimes you have are kept"
       FP_FAILED+=("$inst:$id"); ok=1
@@ -4066,19 +4069,30 @@ drop_cmdline_tokens() {
   info "changed: $f (removed $* where present)"
 }
 
+# Takes out only what keeps nouveau off, whoever added it: with it, there would be no
+# graphics driver at all. The others (nova_core alone, nvidia-drm.*) don't get in nouveau's
+# way, and neither we nor the signed driver's package (nvidia-boot-update) add them. So
+# they're the user's, and they stay.
 nouveau_kargs() {
-  local present=() a cmd
+  local present=() drop=() kept=() a cmd all
   cmd=" $(read_cmdline) "
+  all=" $(grubby_entries 2>/dev/null | cut -f2 | tr '\n' ' ') $(cat "$GRUB_DEFAULTS" "$KERNEL_CMDLINE" 2>/dev/null | tr '\n"' '  ') "
   for a in "${NOUVEAU_OFF_ARGS[@]}"; do
-    [[ $cmd == *" $a "* ]] && present+=("$a")
+    if [[ $a != *nouveau* ]]; then
+      if [[ $all == *" $a "* ]]; then kept+=("$a"); fi
+      continue
+    fi
+    drop+=("$a")
+    if [[ $cmd == *" $a "* ]]; then present+=("$a"); fi
   done
   if command -v grubby >/dev/null; then
-    log "Letting nouveau load again: removing ${NOUVEAU_OFF_ARGS[*]} from every boot entry"
-    run grubby --update-kernel=ALL --remove-args="${NOUVEAU_OFF_ARGS[*]}"
-    (( DRY_RUN )) || info "changed: boot entries (removed ${NOUVEAU_OFF_ARGS[*]} where present)"
+    log "Letting nouveau load again: removing ${drop[*]} from every boot entry"
+    run grubby --update-kernel=ALL --remove-args="${drop[*]}"
+    (( DRY_RUN )) || info "changed: boot entries (removed ${drop[*]} where present)"
   fi
-  drop_cmdline_tokens "$GRUB_DEFAULTS" "${NOUVEAU_OFF_ARGS[@]}"
-  drop_cmdline_tokens "$KERNEL_CMDLINE" "${NOUVEAU_OFF_ARGS[@]}"
+  drop_cmdline_tokens "$GRUB_DEFAULTS" "${drop[@]}"
+  drop_cmdline_tokens "$KERNEL_CMDLINE" "${drop[@]}"
+  for a in "${kept[@]}"; do info "kept, because $PROG didn't add it: $a"; done
   if (( ${#present[@]} )); then info "the running kernel had: ${present[*]} (gone after the restart)"; fi
 }
 
