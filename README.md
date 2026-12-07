@@ -276,7 +276,9 @@ the blue MOK screen was missed), so offer to try again. Stored in
 
 `update --progress` adds lines like `@@PROGRESS 4 8 Installing the new kernel and driver`.
 The message is shown to end users as is, so it uses plain words (no package or tool names).
-If a first install fails part way, `@@PROGRESS-UNDO <step> <total> <message>` means that
+`@@PROGRESS-SKIP <step> <total> <message>` names a step that isn't needed (no old driver
+to remove). With `--progress`, `update` sends no desktop notification; that's up to the
+front end. If a first install fails part way, `@@PROGRESS-UNDO <step> <total> <message>` means that
 the running step failed and is being undone. With exit code 44, each `@@LEFT <text>`
 line names one thing that couldn't be put back.
 

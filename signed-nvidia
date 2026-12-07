@@ -189,6 +189,11 @@ progress() {
   (( PROGRESS )) || return 0
   printf '@@PROGRESS %d %d %s\n' "$1" "$2" "$3"
 }
+# This step isn't needed here.
+progress_skip() {
+  (( PROGRESS )) || return 0
+  printf '@@PROGRESS-SKIP %d %d %s\n' "$1" "$2" "$3"
+}
 # The running step failed; what follows is the undo.
 progress_undo() {
   (( PROGRESS )) || return 0
@@ -2111,18 +2116,20 @@ cmd_update() {
     kernel-install add "$KVER" "$MODULES_DIR/$KVER/vmlinuz" || die "couldn't add kernel $KVER to the boot menu"
   fi
 
-  # Anything left from RPM Fusion that didn't conflict (akmod-nvidia itself).
-  progress 6 "$UPDATE_STEPS" "Removing the old driver"
-  local leftover
+  # Anything left from RPM Fusion that didn't conflict (akmod-nvidia itself), and
+  # kmod-nvidia builds for other kernels, which would load against the wrong
+  # userspace version.
+  local leftover stale
   mapfile -t leftover < <(rpm -qa --qf '%{NAME}\n' 'akmod-nvidia*' 2>/dev/null | sort -u)
+  mapfile -t stale < <(rpm -qa --qf '%{NAME}\n' 'kmod-nvidia-[0-9]*' | grep -vF "$KVER" || true)
+  if (( ${#leftover[@]} + ${#stale[@]} )); then
+    progress 6 "$UPDATE_STEPS" "Removing the old driver"
+  else
+    progress_skip 6 "$UPDATE_STEPS" "Removing the old driver"
+  fi
   if (( ${#leftover[@]} )); then
     dnf_tx dnf_noexcl remove -y --noautoremove "${leftover[@]}" || die "couldn't remove the old driver"
   fi
-
-  # kmod-nvidia builds for other kernels would load against the wrong
-  # userspace version; drop them.
-  local stale
-  mapfile -t stale < <(rpm -qa --qf '%{NAME}\n' 'kmod-nvidia-[0-9]*' | grep -vF "$KVER" || true)
   if (( ${#stale[@]} )); then
     dnf_tx dnf_noexcl remove -y --noautoremove "${stale[@]}" || die "couldn't remove the old driver's modules"
   fi
@@ -2165,7 +2172,10 @@ cmd_update() {
     mkdir -p "$(dirname "$REBOOT_FLAG")"
     echo "$KVER $DRIVER_VER" > "$REBOOT_FLAG"
     log "Done. Reboot to use kernel $KVER with NVIDIA $DRIVER_VER."
-    notify_desktop "NVIDIA driver updated" "Kernel $KVER with NVIDIA $DRIVER_VER is installed. Reboot when convenient; games may fail to start until you do."
+    # With --progress a front end shows the result, and notifies if it can't be seen.
+    local what=updated
+    if [[ -z $UPDATING_FROM ]]; then what=installed; fi
+    (( PROGRESS )) || notify_desktop "NVIDIA driver $what" "Kernel $KVER with NVIDIA $DRIVER_VER is installed. Reboot when convenient; games may fail to start until you do."
     return "$EX_REBOOT_REQUIRED"
   fi
   log "Done."
@@ -3097,6 +3107,33 @@ fp_any_runtime() {
   return 1
 }
 
+# What will still keep nouveau from loading after the restart, one line each.
+# Not from "modprobe -c": that includes /run/modprobe.d, where dracut notes the
+# rd.driver.blacklist argument of the current start. It's gone after a restart.
+nouveau_blockers() {
+  local re='^[[:space:]]*blacklist[[:space:]]+(nouveau|nova[-_]core)[[:space:]]*(#.*)?$' f img list owner files
+  while IFS= read -r f; do
+    owner=$(rpm -qf --qf '%{NAME}\n' "$f" 2>/dev/null) || owner=""
+    owner=${owner%%$'\n'*}
+    printf '%s (%s)\n' "$f" "${owner:+from the package }${owner:-not from any package}"
+  done < <(grep -rlsE --include='*.conf' "$re" "${MODPROBE_DIRS[@]}" | LC_ALL=C sort -u)
+  for img in "$BOOT_DIR"/initramfs-*.img; do
+    # The rescue image is Fedora's own; dracut --regenerate-all leaves it alone.
+    [[ -e $img && $img != *-rescue-* ]] || continue
+    if ! list=$(lsinitrd "$img" 2>/dev/null); then
+      printf "%s (couldn't be checked)\n" "$img"
+      continue
+    fi
+    mapfile -t files < <(awk '$NF ~ /modprobe\.d\/[^\/]+\.conf$/ { print $NF }' <<<"$list")
+    for f in "${files[@]}"; do
+      if lsinitrd -f "$f" "$img" 2>/dev/null | grep -E "$re" >/dev/null; then printf '%s, in the startup image %s\n' "$f" "$img"; fi
+    done
+    if grep -E '/nvidia[^/]*\.ko(\.[a-z0-9]+)?$' <<<"$list" >/dev/null; then
+      printf 'NVIDIA driver files in the startup image %s\n' "$img"
+    fi
+  done
+}
+
 restore_to_nouveau() {
   log "This removes every NVIDIA driver package and goes back to Fedora's built-in nouveau driver."
   info "Anti-cheat games, CUDA and NVIDIA's full gaming performance won't be available with nouveau."
@@ -3119,10 +3156,14 @@ restore_to_nouveau() {
   else
     info "no Flatpak NVIDIA graphics runtimes are installed"
   fi
-  local left
-  left=$(modprobe_config 2>/dev/null | grep -E '^blacklist (nouveau|nova_core)$' || true)
-  if [[ -n $left ]]; then
-    warn "something else still blacklists nouveau ($(paste -sd' ' <<<"$left")); see /etc/modprobe.d/"
+  (( DRY_RUN )) && return 0
+  local left=() line
+  mapfile -t left < <(nouveau_blockers)
+  if (( ${#left[@]} )); then
+    warn "nouveau may not start after the restart because of:"
+    for line in "${left[@]}"; do warn "  $line"; done
+  else
+    info "checked: no module settings or startup images keep nouveau from loading"
   fi
 }
 

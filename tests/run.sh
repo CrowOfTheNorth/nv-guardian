@@ -1134,6 +1134,47 @@ expect "nouveau: /etc/kernel/cmdline keeps everything else" test "$(cat "$T/kern
 expect "nouveau: startup images rebuilt" grep -q 'dracut --force --regenerate-all' "$T/calls"
 expect "nouveau: protection removed after the restore" test ! -e "$T/protected.d/nv-guardian.conf"
 expect "nouveau: state forgotten" test ! -e "$T/state/state"
+# dracut copies this start's rd.driver.blacklist to /run, where modprobe -c finds it.
+cat > "$T/blockers.sh" <<'EOF'
+source "$SN_T/nouveau.sh"
+BOOT_DIR="$SN_T/bl/boot" MODPROBE_DIRS=("$SN_T/bl/etc" "$SN_T/bl/usr")
+modprobe() { printf 'blacklist nouveau\nblacklist nova_core\n'; }
+# The driver's file goes with its package: only a check after that is right.
+dnf() { echo "dnf $*" >> "$SN_T/calls"; rm -f "$SN_T/bl/usr/nvidia.conf"; }
+dracut() { echo "dracut $*" >> "$SN_T/calls"; rm -f "$SN_T/bl/stale"; }
+rpm() {
+  case "$*" in
+    -qa*) echo nvidia-kmod-common ;;
+    "-qf "*/other.conf) echo some-package ;;
+    *) echo "file is not owned by any package"; return 1 ;;
+  esac
+}
+lsinitrd() {
+  [[ ! -e $SN_T/bl/unreadable ]] || return 1
+  if [[ $1 == -f ]]; then
+    if [[ -e $SN_T/bl/stale || -e $SN_T/bl/inimage ]]; then echo "blacklist nouveau"; else echo "# nothing"; fi
+    return 0
+  fi
+  echo "-rw-r--r-- 1 root root 20 Jan 1 1970 usr/lib/modprobe.d/x.conf"
+  if [[ -e $SN_T/bl/inimage ]]; then echo "-rw-r--r-- 1 root root 9 Jan 1 1970 usr/lib/modules/k/extra/nvidia.ko.xz"; fi
+}
+EOF
+bl_reset() {
+  nouveau_reset; rm -rf "${T:?}/bl"; mkdir -p "$T/bl/boot" "$T/bl/etc" "$T/bl/usr"
+  echo "blacklist nouveau" > "$T/bl/usr/nvidia.conf"; : > "$T/bl/stale"
+  : > "$T/bl/boot/initramfs-k.img"; : > "$T/bl/boot/initramfs-0-rescue-abc.img"
+}
+bl_reset; sn "$T/blockers.sh" restore --to nouveau --yes
+expect "nouveau: no false warning from the current start" eval '[[ $RC = 0 && $OUT$ERR != *"may not start"* && $OUT == *"checked: no module settings"* ]]'
+bl_reset; echo " blacklist nova-core # x" > "$T/bl/usr/other.conf"; echo "blacklist nouveau" > "$T/bl/etc/mine.conf"
+sn "$T/blockers.sh" restore --to nouveau --yes
+expect "nouveau really blocked: names the file and its package" grep -qF "$T/bl/usr/other.conf (from the package some-package)" <<<"$ERR"
+expect "nouveau really blocked: names a file without a package" grep -qF "$T/bl/etc/mine.conf (not from any package)" <<<"$ERR"
+bl_reset; : > "$T/bl/inimage"; sn "$T/blockers.sh" restore --to nouveau --yes
+expect "nouveau blocked in a startup image: says which file" grep -qF "usr/lib/modprobe.d/x.conf, in the startup image $T/bl/boot/initramfs-k.img" <<<"$ERR"
+expect "NVIDIA files in a startup image are reported" grep -qF "NVIDIA driver files in the startup image $T/bl/boot/initramfs-k.img" <<<"$ERR"
+bl_reset; : > "$T/bl/unreadable"; sn "$T/blockers.sh" restore --to nouveau --yes
+expect "startup image that can't be read: never called fine" grep -qF "initramfs-k.img (couldn't be checked)" <<<"$ERR"
 
 nouveau_reset
 cat > "$T/rf-fail.sh" <<'EOF'
@@ -1483,6 +1524,13 @@ for src in koji archive repos; do
   expect "kernel only in $src: hold and protection are on" eval 'held && [[ -e $U/protected.conf && -e $T/state/state ]]'
 done
 expect "no unsigned Koji path or other address was used" test ! -e "$U/bad-urls"
+# Notifications: the right word, and none when a front end shows the result.
+printf 'source "$SN_T/up.sh"\nnotify_desktop() { echo "$1" >> "$SN_T/notified"; }\n' > "$T/up-notify.sh"
+rm -f "$T/notified"; new_machine; offer koji fedora; sn "$T/up-notify.sh" update --yes
+expect "first install: the notification says installed" test "$RC $(cat "$T/notified")" = "20 NVIDIA driver installed"
+rm -f "$T/notified"; new_machine; offer koji fedora; sn "$T/up-notify.sh" update --yes --progress
+expect "with --progress: no notification" test "$RC" = 20 -a ! -e "$T/notified"
+expect "no old driver: that step is skipped" eval 'grep -qx "@@PROGRESS-SKIP 6 10 Removing the old driver" <<<"$OUT" && ! grep -q "@@PROGRESS 6 " <<<"$OUT"'
 expect "policy: only our image, only with the key" jq -e '.default[0].type == "reject"
   and (.transports.docker | keys) == ["ghcr.io/ublue-os/akmods-nvidia-open"]
   and .transports.docker["ghcr.io/ublue-os/akmods-nvidia-open"][0].type == "sigstoreSigned"' "$U/policy.json"
