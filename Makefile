@@ -11,8 +11,10 @@ PYTHON      ?= /usr/bin/python3
 
 .PHONY: test install-helper uninstall-helper tarball srpm rpm rpm-local clean
 
+# The app's tests, then the backend's.
 test:
-	$(PYTHON) -m pytest
+	$(PYTHON) -m pytest -q
+	$(MAKE) -C backend lint test
 
 # The policy's exec.path annotations name $(LIBEXECDIR)/helper and check-helper,
 # so only the installed copies get the Guardian message, a "remembered" password
@@ -27,27 +29,23 @@ uninstall-helper:
 	-rmdir $(DESTDIR)$(LIBEXECDIR)
 
 # ---- RPM (Fedora 45, x86_64) ---------------------------------------------------
-# "make rpm" builds one package, nv-guardian, with mock into dist/: this checkout
-# with ../signed-nvidia built in. Both sources come from their last commit (git
-# archive HEAD), never from uncommitted files.
+# "make rpm" builds nv-guardian with mock into dist/: the app and the backend, from
+# the last commit (git archive HEAD), never from uncommitted files.
 # Needs mock: sudo dnf install mock; sudo usermod -aG mock $$USER; log in again.
-PYVERSION := $(shell sed -n 's/^__version__ = "\(.*\)"/\1/p' nvidia_guardian/__init__.py)
+PYVERSION := $(shell sed -n 's/^__version__ = "\(.*\)"/\1/p' nv_guardian/__init__.py)
 SPEC_PYVERSION := $(shell sed -n 's/^%global pyversion *//p' nv-guardian.spec)
-SPEC_SN_VERSION := $(shell sed -n 's/^%global sn_version *//p' nv-guardian.spec)
+CLI_VERSION := $(shell sed -n 's/^readonly PROG_VERSION="\([^"]*\)".*/\1/p' backend/nv-guardian-cli)
 MOCK_ROOT ?= fedora-45-x86_64
 DIST ?= $(CURDIR)/dist
-SIGNED_NVIDIA ?= ../signed-nvidia
 TARBALL_REF ?= HEAD
-SIGNED_NVIDIA_REF ?= HEAD
 
 tarball:
-	@test "$(PYVERSION)" = "$(SPEC_PYVERSION)" || { echo "nvidia_guardian is $(PYVERSION) but nv-guardian.spec says $(SPEC_PYVERSION)"; exit 1; }
-	@v=$$($(MAKE) -s --no-print-directory -C $(SIGNED_NVIDIA) version); test "$$v" = "$(SPEC_SN_VERSION)" || { echo "signed-nvidia is $$v but nv-guardian.spec says $(SPEC_SN_VERSION)"; exit 1; }
+	@test "$(PYVERSION)" = "$(SPEC_PYVERSION)" || { echo "nv_guardian is $(PYVERSION) but nv-guardian.spec says $(SPEC_PYVERSION)"; exit 1; }
+	@test "$(PYVERSION)" = "$(CLI_VERSION)" || { echo "nv_guardian is $(PYVERSION) but nv-guardian-cli says $(CLI_VERSION)"; exit 1; }
 	@git diff --quiet HEAD || echo "warning: uncommitted changes are NOT in the RPM (it builds from $(TARBALL_REF))"
 	mkdir -p $(DIST)
 	rm -f $(DIST)/*.rpm $(DIST)/*.tar.gz
 	git archive --format=tar.gz --prefix=nv-guardian-$(PYVERSION)/ -o $(DIST)/nv-guardian-$(PYVERSION).tar.gz $(TARBALL_REF)
-	$(MAKE) -C $(SIGNED_NVIDIA) tarball DIST=$(DIST) TARBALL_REF=$(SIGNED_NVIDIA_REF)
 
 srpm: tarball
 	mock -r $(MOCK_ROOT) --buildsrpm --spec nv-guardian.spec --sources $(DIST) --resultdir $(DIST)

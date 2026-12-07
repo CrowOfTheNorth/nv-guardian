@@ -51,13 +51,13 @@
       "id": "module_signer",
       "status": "fail",
       "message": "nvidia is signed by akmods local key, not a trusted key",
-      "fix_hint": "sudo signed-nvidia update"
+      "fix_hint": "sudo nv-guardian-cli update"
     },
     {
       "id": "foreign_mok",
       "status": "fail",
       "message": "self-enrolled MOK found: akmods local key",
-      "fix_hint": "sudo signed-nvidia mok-cleanup"
+      "fix_hint": "sudo nv-guardian-cli mok-cleanup"
     },
     {
       "id": "akmod_installed",

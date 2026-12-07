@@ -9,10 +9,10 @@ from test_controller import app_env  # noqa: F401
 from test_setup import open_at, setup_env  # noqa: F401
 
 from conftest import wait_until
-from nvidia_guardian.backend import parse_progress
-from nvidia_guardian.constants import EXIT_UPDATES_FIRST, NOTHING_CHANGED_TEXT
-from nvidia_guardian.setup_stage import STAGE_INSTALL, STAGE_INSTALL_REBOOT
-from nvidia_guardian.ui.progress import (
+from nv_guardian.backend import parse_progress
+from nv_guardian.constants import EXIT_UPDATES_FIRST, NOTHING_CHANGED_TEXT
+from nv_guardian.setup_stage import STAGE_INSTALL, STAGE_INSTALL_REBOOT
+from nv_guardian.ui.progress import (
     STEP_COMPLETED,
     STEP_IN_PROGRESS,
     STEP_SKIPPED,
@@ -20,7 +20,7 @@ from nvidia_guardian.ui.progress import (
     ProgressPanel,
     dot_colour,
 )
-from nvidia_guardian.ui.resources import status_colour
+from nv_guardian.ui.resources import status_colour
 
 
 @pytest.fixture

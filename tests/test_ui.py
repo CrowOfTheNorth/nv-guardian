@@ -8,9 +8,9 @@ import json
 import pytest
 from PySide6.QtWidgets import QSystemTrayIcon
 
-from nvidia_guardian.backend import Progress
-from nvidia_guardian.models import AvailableInfo, DriverVersionInfo, StatusInfo
-from nvidia_guardian.snapshot import TRAY_STATES, TrayState
+from nv_guardian.backend import Progress
+from nv_guardian.models import AvailableInfo, DriverVersionInfo, StatusInfo
+from nv_guardian.snapshot import TRAY_STATES, TrayState
 
 AV = AvailableInfo(update_available=True, current_driver="620.85.02", current_kernel="7.3.6",
                    available_driver="625.12.04", available_kernel="7.4.2", held_days=0)
@@ -31,7 +31,7 @@ class NoFetch:
 
 @pytest.fixture
 def main_window(qapp):
-    from nvidia_guardian.ui.main_window import MainWindow
+    from nv_guardian.ui.main_window import MainWindow
 
     m = MainWindow(fetcher=NoFetch().obj, detect_fn=lambda: DriverVersionInfo("x", "y"))
     yield m
@@ -63,7 +63,7 @@ def test_update_window_header_and_builds(update_window):
 def test_update_page_lives_in_the_main_window(qapp, main_window, update_window):
     from PySide6.QtWidgets import QWidget
 
-    from nvidia_guardian.ui.main_window import PAGE_UPDATE
+    from nv_guardian.ui.main_window import PAGE_UPDATE
 
     assert update_window.widget.window() is main_window
     assert main_window.is_showing(PAGE_UPDATE) and update_window.is_visible()
@@ -77,7 +77,7 @@ def test_update_page_lives_in_the_main_window(qapp, main_window, update_window):
 
 
 def test_kernel_only_update_wording(qapp):
-    from nvidia_guardian.ui.update_page import UpdatePage
+    from nv_guardian.ui.update_page import UpdatePage
 
     w = UpdatePage(fetcher=NoFetch().obj)
     w.open(AvailableInfo(update_available=True, current_driver="620.85.02", current_kernel="7.3.6",
@@ -88,7 +88,7 @@ def test_kernel_only_update_wording(qapp):
 
 
 def test_update_window_has_no_fake_content(update_window):
-    from nvidia_guardian.ui.update_page import NOTES_LINK_TEXT
+    from nv_guardian.ui.update_page import NOTES_LINK_TEXT
 
     # The GitHub release page link is usable before GitHub answers.
     assert NOTES_LINK_TEXT in update_window.notes_text()
@@ -98,7 +98,7 @@ def test_update_window_has_no_fake_content(update_window):
 
 
 def test_release_notes_link_and_unavailable(update_window):
-    from nvidia_guardian.ui.update_page import NOTES_LINK_TEXT, NOTES_UNAVAILABLE
+    from nv_guardian.ui.update_page import NOTES_LINK_TEXT, NOTES_UNAVAILABLE
 
     update_window._fetcher.finished.emit("625.12.04", "https://www.nvidia.com/a/")
     assert update_window.notes_text() == f'<a href="https://www.nvidia.com/a/">{NOTES_LINK_TEXT}</a>'
@@ -109,7 +109,7 @@ def test_release_notes_link_and_unavailable(update_window):
 
 
 def test_release_notes_link_rules():
-    from nvidia_guardian.ui.update_page import (
+    from nv_guardian.ui.update_page import (
         fallback_notes_link, parse_release_notes, release_notes_link)
 
     body = {"body": "https://www.nvidia.com/en-us/drivers/details/289118/",
@@ -127,7 +127,7 @@ def test_release_notes_link_rules():
 
 
 def test_held_warning_in_window(qapp):
-    from nvidia_guardian.ui.update_page import UpdatePage
+    from nv_guardian.ui.update_page import UpdatePage
 
     w = UpdatePage(fetcher=NoFetch().obj)
     w.open(AvailableInfo(update_available=True, available_driver="625", available_kernel="7.4",
@@ -137,7 +137,7 @@ def test_held_warning_in_window(qapp):
 
 
 def test_progress_steps_from_real_lines(update_window):
-    from nvidia_guardian.ui.update_page import END_DONE, STEP_COMPLETED, STEP_IN_PROGRESS
+    from nv_guardian.ui.update_page import END_DONE, STEP_COMPLETED, STEP_IN_PROGRESS
 
     update_window.begin_update()
     assert not update_window.update_button.isEnabled() and update_window.skip_button.isHidden()
@@ -169,7 +169,7 @@ def test_details_toggle(update_window):
 
 
 def test_tray_menu_and_states(qapp):
-    from nvidia_guardian.ui.tray import TrayIcon
+    from nv_guardian.ui.tray import TrayIcon
 
     tray = TrayIcon()
     assert tray.menu_texts() == ["Check for updates", "Open NV Guardian",
@@ -184,7 +184,7 @@ def test_tray_menu_and_states(qapp):
 
 
 def test_tray_click_opens_update_or_main(qapp):
-    from nvidia_guardian.ui.tray import TrayIcon
+    from nv_guardian.ui.tray import TrayIcon
 
     tray = TrayIcon(label="FAKE BACKEND")
     opened = []
@@ -199,7 +199,7 @@ def test_tray_click_opens_update_or_main(qapp):
 
 
 def test_busy_disables_menu_actions(qapp):
-    from nvidia_guardian.ui.tray import TrayIcon
+    from nv_guardian.ui.tray import TrayIcon
 
     tray = TrayIcon()
     tray.set_state(TrayState("busy", "Working…"), update_ready=True)
@@ -207,7 +207,7 @@ def test_busy_disables_menu_actions(qapp):
 
 
 def test_notify_send_args_and_output():
-    from nvidia_guardian.ui.notifications import (
+    from nv_guardian.ui.notifications import (
         ACTION_DETAILS, ACTION_DISMISSED, ACTION_SKIP, notify_send_args, parse_notify_send_output)
 
     args = notify_send_args("NVIDIA 625 is available (kernel 7.4).", 3, "/icon.png")
@@ -240,7 +240,7 @@ def test_update_page_without_update(main_window):
 
 
 def test_notification_manager_actions(qapp):
-    from nvidia_guardian.ui.notifications import (
+    from nv_guardian.ui.notifications import (
         ACTION_DETAILS, ACTION_LATER, ACTION_SKIP, NotificationManager)
 
     got = []
@@ -258,7 +258,7 @@ def test_notification_manager_actions(qapp):
 def test_notification_manager_runs_notify_send(qapp, tmp_path, monkeypatch):
     """A stub notify-send that 'clicks' Skip; the manager reports it."""
     from conftest import wait_until
-    from nvidia_guardian.ui.notifications import ACTION_SKIP, NotificationManager
+    from nv_guardian.ui.notifications import ACTION_SKIP, NotificationManager
 
     stub = tmp_path / "notify-send"
     stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/args"\necho skip\n')
@@ -275,7 +275,7 @@ def test_notification_manager_runs_notify_send(qapp, tmp_path, monkeypatch):
 def test_home_page_detects_on_worker_thread(qapp):
     from PySide6.QtCore import QThread, QThreadPool
 
-    from nvidia_guardian.ui.home_page import HomePage
+    from nv_guardian.ui.home_page import HomePage
 
     threads = []
 
@@ -293,8 +293,8 @@ def test_home_page_detects_on_worker_thread(qapp):
 
 
 def test_home_page_shows_snapshot(qapp):
-    from nvidia_guardian.snapshot import Snapshot
-    from nvidia_guardian.ui.home_page import HomePage
+    from nv_guardian.snapshot import Snapshot
+    from nv_guardian.ui.home_page import HomePage
 
     window = HomePage(detect_fn=lambda: DriverVersionInfo("x", "y"))
     window.show_snapshot(Snapshot(status=StatusInfo(module_signer="ublue kernel"), available=AV),
@@ -313,7 +313,7 @@ def test_home_page_shows_snapshot(qapp):
 def test_home_page_reports_failure(qapp):
     from PySide6.QtCore import QThreadPool
 
-    from nvidia_guardian.ui.home_page import HomePage
+    from nv_guardian.ui.home_page import HomePage
 
     def broken():
         raise RuntimeError("boom")

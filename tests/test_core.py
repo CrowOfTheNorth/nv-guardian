@@ -3,10 +3,10 @@
 
 """Event bus and state store (no Qt)."""
 
-from nvidia_guardian.constants import DRIVER_SOURCE
-from nvidia_guardian.events import LocalEventBus
-from nvidia_guardian.snapshot import TRAY_OK, TRAY_UPDATE, Snapshot, TrayState
-from nvidia_guardian.state import StateStore
+from nv_guardian.constants import DRIVER_SOURCE
+from nv_guardian.events import LocalEventBus
+from nv_guardian.snapshot import TRAY_OK, TRAY_UPDATE, Snapshot, TrayState
+from nv_guardian.state import StateStore
 
 
 def test_event_bus_publish_and_unsubscribe():

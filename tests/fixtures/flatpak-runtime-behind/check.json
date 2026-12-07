@@ -81,7 +81,7 @@
       "id": "flatpak_runtime",
       "status": "warn",
       "message": "Flatpak NVIDIA graphics runtime for 620.85.02 is missing (installed: org.freedesktop.Platform.GL.nvidia-610-43-01)",
-      "fix_hint": "sudo signed-nvidia flatpak-sync"
+      "fix_hint": "sudo nv-guardian-cli flatpak-sync"
     }
   ]
 }

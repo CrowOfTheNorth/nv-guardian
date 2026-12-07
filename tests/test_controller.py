@@ -11,17 +11,17 @@ import pytest
 from PySide6.QtCore import QObject, Signal
 
 from conftest import wait_until
-from nvidia_guardian.backend import FakeBackend
-from nvidia_guardian.settings import load_settings
-from nvidia_guardian.snapshot import HELD_SECURITY_TEXT, TRAY_OK, TRAY_REBOOT, TRAY_UPDATE, TRAY_WARNING
-from nvidia_guardian.ui.notifications import (
+from nv_guardian.backend import FakeBackend
+from nv_guardian.settings import load_settings
+from nv_guardian.snapshot import HELD_SECURITY_TEXT, TRAY_OK, TRAY_REBOOT, TRAY_UPDATE, TRAY_WARNING
+from nv_guardian.ui.notifications import (
     ACTION_DISMISSED,
     ACTION_LATER,
     ACTION_SKIP,
     ACTION_UPDATE,
     UpdatePromptResult,
 )
-from nvidia_guardian.ui.update_page import (
+from nv_guardian.ui.update_page import (
     END_CANCELLED,
     END_FAILED,
     END_REBOOT,
@@ -70,11 +70,11 @@ class FakeFetcher(QObject):
 
 @pytest.fixture
 def app_env(qapp, scenario, tmp_path):
-    from nvidia_guardian.controller import AppController
-    from nvidia_guardian.events import LocalEventBus
-    from nvidia_guardian.models import DriverVersionInfo
-    from nvidia_guardian.ui.main_window import MainWindow
-    from nvidia_guardian.ui.tray import TrayIcon
+    from nv_guardian.controller import AppController
+    from nv_guardian.events import LocalEventBus
+    from nv_guardian.models import DriverVersionInfo
+    from nv_guardian.ui.main_window import MainWindow
+    from nv_guardian.ui.tray import TrayIcon
 
     made = []
 
@@ -148,7 +148,7 @@ def test_skip_then_newer_version_via_watcher(qapp, app_env, tmp_path):
     assert tray.state.kind == TRAY_OK
     assert "Install driver update…" in tray.menu_texts()  # still installable on demand
 
-    # signed-nvidia check-update writes a newer version (atomic replace).
+    # nv-guardian-cli check-update writes a newer version (atomic replace).
     av = json.loads((d / "available.json").read_text())
     av["available_driver"] = "625.20.01"
     tmp = d / "available.json.new"
@@ -247,7 +247,7 @@ def test_check_now_offline(qapp, app_env):
 
 def test_cant_verify_new_drivers(qapp, app_env):
     """Tray state and Driver update page, never a popup; the reason only in the details."""
-    from nvidia_guardian.snapshot import CANT_VERIFY, CHECK_FAILED
+    from nv_guardian.snapshot import CANT_VERIFY, CHECK_FAILED
 
     ctl, tray, notes, page, messages, d = app_env("cant-verify")
     assert tray.state.kind == TRAY_WARNING and tray.state.title == CANT_VERIFY
@@ -274,7 +274,7 @@ def test_cant_verify_new_drivers(qapp, app_env):
 
 
 def test_unverified_update_is_never_offered(qapp, app_env):
-    from nvidia_guardian.models import AvailableInfo
+    from nv_guardian.models import AvailableInfo
 
     av = AvailableInfo(update_available=True, available_driver="1", available_kernel="2")
     assert av.has_update
@@ -290,7 +290,7 @@ def test_reboot_pending(qapp, app_env):
 
 
 def test_setup_incomplete_readiness(qapp, app_env):
-    from nvidia_guardian.ui.main_window import PAGE_COMPAT
+    from nv_guardian.ui.main_window import PAGE_COMPAT
 
     ctl, tray, notes, *_ = app_env("setup-incomplete")
     assert tray.state.kind == TRAY_WARNING
@@ -304,12 +304,12 @@ def test_setup_incomplete_readiness(qapp, app_env):
     assert not any("kargs" in l or "MOK" in l for l in lines)
     assert "Not ready" in page.summary.text()
     assert page.details.isHidden()
-    assert "fix: sudo signed-nvidia kargs --apply" in page.details.toPlainText()
+    assert "fix: sudo nv-guardian-cli kargs --apply" in page.details.toPlainText()
 
 
 def test_settings_page_applies(qapp, app_env, tmp_path):
     """Every change is saved at once, like other KDE apps: there's no Save button."""
-    from nvidia_guardian.ui.main_window import PAGE_SETTINGS
+    from nv_guardian.ui.main_window import PAGE_SETTINGS
 
     ctl, tray, notes, *_ = app_env("update-available")
     notes.choose(ACTION_SKIP)
@@ -337,9 +337,9 @@ def test_settings_page_applies(qapp, app_env, tmp_path):
 def test_one_window_and_navigation(qapp, app_env):
     from PySide6.QtWidgets import QApplication
 
-    from nvidia_guardian.ui.main_window import (
+    from nv_guardian.ui.main_window import (
         PAGE_COMPAT, PAGE_HOME, PAGE_SETTINGS, PAGE_SETUP, PAGE_UPDATE)
-    from nvidia_guardian.ui.notifications import ACTION_DETAILS
+    from nv_guardian.ui.notifications import ACTION_DETAILS
 
     ctl, tray, notes, window, *_ = app_env("update-available")
     main = ctl.main
@@ -360,7 +360,7 @@ def test_one_window_and_navigation(qapp, app_env):
 
 
 def test_update_page_snooze_and_skip(qapp, app_env, tmp_path):
-    from nvidia_guardian.ui.main_window import PAGE_HOME
+    from nv_guardian.ui.main_window import PAGE_HOME
 
     ctl, tray, notes, window, *_ = app_env("update-available")
     notes.choose(ACTION_UPDATE)
@@ -407,7 +407,7 @@ def test_tray_menu_check_runs_helper(qapp, app_env):
 
 @pytest.mark.parametrize("name", ["up-to-date", "update-available"])
 def test_checking_is_shown_while_a_check_runs(qapp, app_env, name):
-    from nvidia_guardian.constants import CHECKING_TEXT
+    from nv_guardian.constants import CHECKING_TEXT
 
     ctl, tray, _, page, *_ = app_env(name)
     ctl.open_update_window()
@@ -437,7 +437,7 @@ def test_other_actions_dont_say_checking(qapp, app_env):
 
 
 def test_update_waits_for_the_daily_check(qapp, app_env):
-    from nvidia_guardian.constants import EXIT_BUSY, NOTHING_CHANGED_TEXT
+    from nv_guardian.constants import EXIT_BUSY, NOTHING_CHANGED_TEXT
 
     ctl, _, _, page, *_, d = app_env("update-available")
     ctl.open_update_window()
@@ -457,7 +457,7 @@ def test_update_waits_for_the_daily_check(qapp, app_env):
 
 def test_failed_install_undone_or_not(qapp, app_env):
     """The failed step is never shown as finished, and leftovers are listed."""
-    from nvidia_guardian.constants import EXIT_LEFTOVERS, EXIT_UNDONE, NOTHING_CHANGED_TEXT
+    from nv_guardian.constants import EXIT_LEFTOVERS, EXIT_UNDONE, NOTHING_CHANGED_TEXT
 
     ctl, _, _, page, *_, d = app_env("update-available")
     ctl.open_update_window()
@@ -479,7 +479,7 @@ def test_failed_install_undone_or_not(qapp, app_env):
 
 
 def test_check_while_another_is_running(qapp, app_env):
-    from nvidia_guardian.constants import CHECK_BUSY_TEXT
+    from nv_guardian.constants import CHECK_BUSY_TEXT
 
     ctl, *_, d = app_env("update-available")
     (d / "check-update.exit").write_text("50\n")
@@ -492,7 +492,7 @@ def test_check_while_another_is_running(qapp, app_env):
 
 
 # The plan's wording rule: no internal names on normal screens.
-FORBIDDEN = ("check-update", "signed-nvidia", "mok", "kargs", "polkit", "pkexec", "exit code",
+FORBIDDEN = ("check-update", "nv-guardian-cli", "mok", "kargs", "polkit", "pkexec", "exit code",
              "initramfs", "skopeo", "akmod", "adopt", ".json", "@@progress",
              "fc45", "x86_64", "nvidia guardian")
 
@@ -521,7 +521,7 @@ def visible_page_texts(main):
                                   "offline", "cant-verify", "update-fails",
                                   "setup-incomplete"])
 def test_no_internal_names_on_normal_screens(qapp, app_env, name):
-    from nvidia_guardian.ui.main_window import PAGES
+    from nv_guardian.ui.main_window import PAGES
 
     ctl, tray, notes, window, messages, _ = app_env(name)
     if ctl.open_update_window():

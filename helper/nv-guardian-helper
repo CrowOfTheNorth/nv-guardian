@@ -7,25 +7,25 @@ Installed as /usr/libexec/nv-guardian/helper and run only through
 ``pkexec /usr/libexec/nv-guardian/helper <action>``.
 
 It takes exactly one argument, an action from a fixed allowlist, and maps it
-to one fixed ``signed-nvidia`` command line. Nothing else from the caller is
+to one fixed ``nv-guardian-cli`` command line. Nothing else from the caller is
 used: no extra arguments, no environment, no paths. Passwords (setup,
 mok-cleanup, restore, remove-key) arrive on stdin and go straight to
-signed-nvidia's stdin.
+nv-guardian-cli's stdin.
 
 Looking for updates isn't in the list: that's the separate check-helper, which
 needs no password.
 
 "remove-packages" (the last step of uninstalling) doesn't go through
-signed-nvidia: it removes the nv-guardian RPM with dnf, then checks with rpm
+nv-guardian-cli: it removes the nv-guardian RPM with dnf, then checks with rpm
 that it's gone.
 
-signed-nvidia must be root-owned and not writable by anyone else
+nv-guardian-cli must be root-owned and not writable by anyone else
 (/usr/bin from the RPM, /usr/sbin, or /usr/local/sbin from "make install").
 A development checkout is accepted only when
 this helper itself is not the installed copy, with a warning.
 
-Exit codes: signed-nvidia's own (0, 1, 10, 20, 30), or 2 for a bad action,
-or 3 when signed-nvidia can't be found or isn't safe to run as root, or 4 when
+Exit codes: nv-guardian-cli's own (0, 1, 10, 20, 30), or 2 for a bad action,
+or 3 when nv-guardian-cli can't be found or isn't safe to run as root, or 4 when
 SELinux runs this helper as anything but a normal program (see wrong_context).
 """
 
@@ -35,11 +35,11 @@ import sys
 
 INSTALLED_HELPER = "/usr/libexec/nv-guardian/helper"
 # The RPM's copy first (/usr/bin on Fedora 45), then a "make install" copy.
-SIGNED_NVIDIA_PATHS = ("/usr/bin/signed-nvidia", "/usr/sbin/signed-nvidia",
-                       "/usr/local/sbin/signed-nvidia")
+CLI_PATHS = ("/usr/bin/nv-guardian-cli", "/usr/sbin/nv-guardian-cli",
+             "/usr/local/sbin/nv-guardian-cli")
 
-# action -> argv after "signed-nvidia". Keep HELPER_ACTIONS in
-# nvidia_guardian/backend.py in step with this.
+# action -> argv after "nv-guardian-cli". Keep HELPER_ACTIONS in
+# nv_guardian/backend.py in step with this.
 ACTIONS = {
     "update": ("update", "--yes", "--progress"),
     "update-without-copy": ("update", "--yes", "--progress", "--without-copy"),
@@ -59,13 +59,13 @@ ACTIONS = {
     "purge": ("purge", "--yes"),
     "purge-put-back": ("purge", "--yes", "--put-back-old-tools"),
 }
-# Done here, not by signed-nvidia (see remove_packages).
+# Done here, not by nv-guardian-cli (see remove_packages).
 PACKAGE_ACTIONS = ("remove-packages",)
-# The RPM NV Guardian ships in (signed-nvidia is built into it).
+# The RPM NV Guardian ships in (nv-guardian-cli is built into it).
 PACKAGE_NAMES = ("nv-guardian",)
 RPM = "/usr/bin/rpm"
 DNF = "/usr/bin/dnf"
-# Actions that don't go through signed-nvidia.
+# Actions that don't go through nv-guardian-cli.
 SYSTEM_ACTIONS = {
     "reboot": ("/usr/bin/systemctl", "reboot"),
 }
@@ -102,26 +102,26 @@ def is_safe_root_file(path, stat_fn=os.stat, access_fn=os.access):
     return access_fn(path, os.X_OK)
 
 
-def dev_signed_nvidia(helper_path):
-    # helper/nv-guardian-helper -> <repo>/../signed-nvidia/signed-nvidia
+def dev_cli(helper_path):
+    # helper/nv-guardian-helper -> <repo>/backend/nv-guardian-cli
     repo = os.path.dirname(os.path.dirname(os.path.realpath(helper_path)))
-    return os.path.join(os.path.dirname(repo), "signed-nvidia", "signed-nvidia")
+    return os.path.join(repo, "backend", "nv-guardian-cli")
 
 
-def find_signed_nvidia(helper_path=__file__, candidates=SIGNED_NVIDIA_PATHS, safe=is_safe_root_file):
+def find_cli(helper_path=__file__, candidates=CLI_PATHS, safe=is_safe_root_file):
     for path in candidates:
         if safe(path):
             return path
     if os.path.realpath(helper_path) != INSTALLED_HELPER:
-        dev = dev_signed_nvidia(helper_path)
+        dev = dev_cli(helper_path)
         if os.path.isfile(dev) and os.access(dev, os.X_OK):
-            err(f"WARNING: using the development checkout {dev} (install signed-nvidia "
+            err(f"WARNING: using the development checkout {dev} (install nv-guardian-cli "
                 "to /usr/local/sbin with 'make install' to avoid running a user-writable file as root)")
             return dev
     return None
 
 
-def build_argv(argv, find=find_signed_nvidia):
+def build_argv(argv, find=find_cli):
     """Return (exit_code, argv_to_exec). exit_code is None when argv is valid."""
     if len(argv) != 1:
         err("expected exactly one action: "
@@ -140,7 +140,7 @@ def build_argv(argv, find=find_signed_nvidia):
         return EX_USAGE, None
     backend = find()
     if backend is None:
-        err("signed-nvidia not found as a root-owned file in " + " or ".join(SIGNED_NVIDIA_PATHS))
+        err("nv-guardian-cli not found as a root-owned file in " + " or ".join(CLI_PATHS))
         return EX_BACKEND, None
     return None, [backend, *ACTIONS[action]]
 

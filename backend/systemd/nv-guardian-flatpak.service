@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Finish matching the Flatpak NVIDIA runtimes to the new driver (after a driver update)
+Documentation=https://github.com/CrowOfTheNorth/nv-guardian
+# Only after an update queued it (nv-guardian-cli flatpak-sync --prepare).
+ConditionPathExists=/var/lib/nv-guardian/flatpak-pending
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nv-guardian-cli flatpak-sync --finish
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

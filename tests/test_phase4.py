@@ -15,11 +15,11 @@ from pathlib import Path
 import pytest
 
 from conftest import FIXTURES, SCENARIOS, wait_until
-from nvidia_guardian.backend import FakeBackend
-from nvidia_guardian.fake_helper import apply_effects
-from nvidia_guardian.models import AvailableInfo, CheckItem, CheckResult, StatusInfo
-from nvidia_guardian.settings import load_settings
-from nvidia_guardian.snapshot import Snapshot, home_status_line
+from nv_guardian.backend import FakeBackend
+from nv_guardian.fake_helper import apply_effects
+from nv_guardian.models import AvailableInfo, CheckItem, CheckResult, StatusInfo
+from nv_guardian.settings import load_settings
+from nv_guardian.snapshot import Snapshot, home_status_line
 from test_controller import (  # noqa: F401 (app_env is a fixture)
     FORBIDDEN, FakeFetcher, FakeNotifications, app_env, visible_page_texts)
 
@@ -41,12 +41,12 @@ def settle(qapp, ctl):
 
 def make_app(qapp, d: Path):
     """Like app.run_gui with --fake-backend: settings live in the working copy."""
-    from nvidia_guardian.app import user_files
-    from nvidia_guardian.controller import AppController
-    from nvidia_guardian.events import LocalEventBus
-    from nvidia_guardian.models import DriverVersionInfo
-    from nvidia_guardian.ui.main_window import MainWindow
-    from nvidia_guardian.ui.tray import TrayIcon
+    from nv_guardian.app import user_files
+    from nv_guardian.controller import AppController
+    from nv_guardian.events import LocalEventBus
+    from nv_guardian.models import DriverVersionInfo
+    from nv_guardian.ui.main_window import MainWindow
+    from nv_guardian.ui.tray import TrayIcon
 
     backend = FakeBackend(d)
     main = MainWindow(label="FAKE BACKEND", fetcher=FakeFetcher(),
@@ -109,7 +109,7 @@ def test_confirmed_setup_starts_in_tray_even_if_something_needs_doing(qapp, star
 
 
 def test_notification_button_opens_window_after_tray_only_start(qapp, started):
-    from nvidia_guardian.ui.notifications import ACTION_DETAILS
+    from nv_guardian.ui.notifications import ACTION_DETAILS
 
     ctl, _ = started("update-available")
     assert not ctl.main.isVisible() and ctl.notifications.shown
@@ -196,7 +196,7 @@ def test_daily_check_toggle(qapp, app_env):
 
 
 def test_daily_check_cancelled_shows_the_real_state(qapp, app_env):
-    from nvidia_guardian.ui.pages import CANCELLED
+    from nv_guardian.ui.pages import CANCELLED
 
     ctl, _, _, _, _, d = app_env("up-to-date")
     (d / "timer-off.exit").write_text("126\n")
@@ -210,7 +210,7 @@ def test_daily_check_cancelled_shows_the_real_state(qapp, app_env):
 
 
 def test_daily_check_not_installed(qapp, app_env):
-    from nvidia_guardian.ui.pages import TIMER_MISSING
+    from nv_guardian.ui.pages import TIMER_MISSING
 
     ctl, _, _, _, _, d = app_env("up-to-date")
     st = json.loads((d / "status.json").read_text())
@@ -252,8 +252,8 @@ def test_restore_needs_confirmation_and_password(qapp, app_env):
 
 
 def test_restore_runs_and_offers_restart(qapp, app_env, tmp_path):
-    from nvidia_guardian.diagnostics import setup_file_logging
-    from nvidia_guardian.ui.pages import RESTORE_DONE
+    from nv_guardian.diagnostics import setup_file_logging
+    from nv_guardian.ui.pages import RESTORE_DONE
 
     log_file = setup_file_logging(tmp_path / "guardian.log")
     try:
@@ -283,7 +283,7 @@ def test_restore_runs_and_offers_restart(qapp, app_env, tmp_path):
 
 
 def test_restore_without_rpmfusion_says_so(qapp, app_env):
-    from nvidia_guardian.uninstall import NO_RPMFUSION_TEXT
+    from nv_guardian.uninstall import NO_RPMFUSION_TEXT
 
     ctl, _, _, _, _, d = app_env("up-to-date")
     (d / "restore.out").write_text("error: enable RPM Fusion nonfree first: "
@@ -330,20 +330,20 @@ def test_settings_offers_old_tool_removal_after_takeover(qapp, scenario, app_env
 def test_copy_diagnostics(qapp, app_env, tmp_path):
     from PySide6.QtGui import QGuiApplication
 
-    from nvidia_guardian.diagnostics import setup_file_logging
+    from nv_guardian.diagnostics import setup_file_logging
 
     setup_file_logging(tmp_path / "guardian.log")
     try:
         ctl, _, _, _, _, d = app_env("update-available")
-        logging.getLogger("nvidia_guardian").info("a line for the diagnostics")
+        logging.getLogger("nv_guardian").info("a line for the diagnostics")
         ctl.start_update()
         settle(qapp, ctl)
         ctl.open_settings()
         ctl.settings_page.diag_button.click()
         text = QGuiApplication.clipboard().text()
         assert ctl.settings_page.diag_status.text() == "Copied to the clipboard."
-        for part in ("=== signed-nvidia status --json ===", '"loaded_driver"',
-                     "=== signed-nvidia check --json ===", '"overall"',
+        for part in ("=== nv-guardian-cli status --json ===", '"loaded_driver"',
+                     "=== nv-guardian-cli check --json ===", '"overall"',
                      "=== available.json (last update check) ===", '"available_driver"',
                      "=== Last driver update (this session) ===", "a line for the diagnostics",
                      "FAKE BACKEND"):
@@ -355,13 +355,13 @@ def test_copy_diagnostics(qapp, app_env, tmp_path):
 
 
 def test_rotating_log(tmp_path):
-    from nvidia_guardian import diagnostics as dg
+    from nv_guardian import diagnostics as dg
 
     path = dg.setup_file_logging(tmp_path / "state" / "guardian.log")
     try:
         handler = dg._file_handler
         assert handler.maxBytes == dg.LOG_MAX_BYTES and handler.backupCount == dg.LOG_BACKUPS
-        logging.getLogger("nvidia_guardian").warning("hello log")
+        logging.getLogger("nv_guardian").warning("hello log")
         handler.flush()
         assert "hello log" in path.read_text()
         assert dg.current_log_path() == path
@@ -370,7 +370,7 @@ def test_rotating_log(tmp_path):
 
 
 def test_default_log_path_follows_xdg(monkeypatch, tmp_path):
-    from nvidia_guardian.diagnostics import default_log_path
+    from nv_guardian.diagnostics import default_log_path
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     assert default_log_path() == tmp_path / "nv-guardian" / "guardian.log"
@@ -379,7 +379,7 @@ def test_default_log_path_follows_xdg(monkeypatch, tmp_path):
 # ---- Game compatibility wording -------------------------------------------------------
 
 def test_compatibility_names_are_plain_and_details_technical(qapp):
-    from nvidia_guardian.ui.pages import CompatibilityPage
+    from nv_guardian.ui.pages import CompatibilityPage
 
     page = CompatibilityPage()
     page.show_check(CheckResult(overall="pass", items=[
@@ -415,7 +415,7 @@ def _contrast(a: str, b: str) -> float:
 def test_status_colours_readable_on_light_and_dark_themes(qapp, window):
     from PySide6.QtGui import QColor, QPalette
 
-    from nvidia_guardian.ui.resources import STATUS_SHADES, is_dark_theme, status_colour
+    from nv_guardian.ui.resources import STATUS_SHADES, is_dark_theme, status_colour
 
     pal = QPalette()
     pal.setColor(QPalette.ColorRole.Window, QColor(window))
@@ -426,7 +426,7 @@ def test_status_colours_readable_on_light_and_dark_themes(qapp, window):
 
 def test_no_hard_coded_colours_in_pages():
     """Only resources.py picks colours (theme-aware); qr.py must be black on white."""
-    ui = Path(__file__).resolve().parent.parent / "nvidia_guardian" / "ui"
+    ui = Path(__file__).resolve().parent.parent / "nv_guardian" / "ui"
     colour = re.compile(r"#[0-9a-fA-F]{6}\b|\b(white|black|gray|grey)\b\s*[;\"')]")
     bad = []
     for path in ui.glob("*.py"):

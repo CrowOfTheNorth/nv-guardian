@@ -5,18 +5,18 @@
 
 Installed as /usr/libexec/nv-guardian/check-helper, with a polkit action of
 its own that lets the user at the computer run it without a password. So it
-does exactly one thing: ``signed-nvidia check-update --json``, which looks for
+does exactly one thing: ``nv-guardian-cli check-update --json``, which looks for
 a newer driver and never installs one. Nothing from the caller is used: no
 arguments, no environment, no stdin, no working folder, no umask.
 
 Everything that changes the driver is in the main helper, which asks for a
 password. Never add an action here.
 
-signed-nvidia must be root-owned and not writable by anyone else. Unlike the
+nv-guardian-cli must be root-owned and not writable by anyone else. Unlike the
 main helper, this one never runs a development checkout.
 
-Exit codes: signed-nvidia's own (0, 1, 10, 50), or 2 when not run as root, or
-3 when signed-nvidia can't be found or isn't safe to run as root, or 4 when
+Exit codes: nv-guardian-cli's own (0, 1, 10, 50), or 2 when not run as root, or
+3 when nv-guardian-cli can't be found or isn't safe to run as root, or 4 when
 SELinux runs this helper as anything but a normal program.
 """
 
@@ -25,8 +25,8 @@ import stat
 import sys
 
 # Keep in step with the main helper.
-SIGNED_NVIDIA_PATHS = ("/usr/bin/signed-nvidia", "/usr/sbin/signed-nvidia",
-                       "/usr/local/sbin/signed-nvidia")
+CLI_PATHS = ("/usr/bin/nv-guardian-cli", "/usr/sbin/nv-guardian-cli",
+             "/usr/local/sbin/nv-guardian-cli")
 COMMAND = ("check-update", "--json")
 CLEAN_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin", "HOME": "/root",
              "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
@@ -76,11 +76,11 @@ def main():
         print(f"nv-guardian-check-helper: refusing to run as SELinux type {wrong} "
               f"(expected {EXPECTED_TYPE})", file=sys.stderr)
         return EX_CONTEXT
-    for path in SIGNED_NVIDIA_PATHS:
+    for path in CLI_PATHS:
         if is_safe_root_file(path):
             break
     else:
-        print("nv-guardian-check-helper: signed-nvidia not found as a root-owned file",
+        print("nv-guardian-check-helper: nv-guardian-cli not found as a root-owned file",
               file=sys.stderr)
         return EX_BACKEND
     os.chdir("/")

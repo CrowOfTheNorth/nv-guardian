@@ -12,12 +12,12 @@ import sys
 import pytest
 
 from conftest import FIXTURES, wait_until
-from nvidia_guardian.backend import REPO_ROOT, FakeBackend
-from nvidia_guardian.fake_helper import apply_effects
-from nvidia_guardian.models import CheckResult, KargsInfo, StatusInfo
-from nvidia_guardian.probe import Gpu, SystemFacts, parse_lspci
-from nvidia_guardian.settings import autostart_enabled, load_settings
-from nvidia_guardian.setup_stage import (
+from nv_guardian.backend import REPO_ROOT, FakeBackend
+from nv_guardian.fake_helper import apply_effects
+from nv_guardian.models import CheckResult, KargsInfo, StatusInfo
+from nv_guardian.probe import Gpu, SystemFacts, parse_lspci
+from nv_guardian.settings import autostart_enabled, load_settings
+from nv_guardian.setup_stage import (
     STAGE_DONE,
     STAGE_ENROLL,
     STAGE_ENROLL_REBOOT,
@@ -35,7 +35,7 @@ from nvidia_guardian.setup_stage import (
     SetupFacts,
     derive_stage,
 )
-from nvidia_guardian.ui.setup_assistant import PAGE_OLD_TOOL
+from nv_guardian.ui.setup_assistant import PAGE_OLD_TOOL
 
 RTX_5080 = ("01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GB203 "
             "[GeForce RTX 5080] [10de:2c02] (rev a1)")
@@ -106,7 +106,7 @@ def test_fresh_install_chain(after, stage):
     ("setup-key-missed", STAGE_ENROLL, True),
     ("setup-remove-key", STAGE_REMOVE_KEY, False),
     ("setup-already-fortnite", STAGE_FINISH, False),
-    ("setup-already-signed-nvidia", STAGE_FINISH, False),
+    ("setup-already-nv-guardian", STAGE_FINISH, False),
     ("setup-unsupported-gpu", STAGE_UNSUPPORTED, False),
     ("setup-test-no-gpu", STAGE_KARGS, False),
     ("setup-firmware", STAGE_FIRMWARE, False),
@@ -122,7 +122,7 @@ def test_scenarios(name, stage, missed):
 def test_already_set_up_wording_flags():
     r = derive_stage(facts_from("setup-already-fortnite"))
     assert r.already_set_up and r.via_fortnite and not r.needs_intro
-    r = derive_stage(facts_from("setup-already-signed-nvidia"))
+    r = derive_stage(facts_from("setup-already-nv-guardian"))
     assert r.already_set_up and not r.via_fortnite
     r = derive_stage(fresh_state("after-reboot-4"), switched_here=True)
     assert not r.already_set_up
@@ -177,7 +177,7 @@ def test_other_failures():
 # ---- fake helper -------------------------------------------------------------------
 
 def run_fake(d, action, stdin=""):
-    return subprocess.run([sys.executable, "-m", "nvidia_guardian.fake_helper", str(d), action],
+    return subprocess.run([sys.executable, "-m", "nv_guardian.fake_helper", str(d), action],
                           input=stdin, capture_output=True, text=True, cwd=REPO_ROOT,
                           env={"NG_FAKE_DELAY": "0", "PYTHONPATH": str(REPO_ROOT)}, check=False)
 
@@ -210,7 +210,7 @@ def test_fake_backend_lspci_and_atomic(scenario):
 # ---- password rules --------------------------------------------------------------------
 
 def test_password_rules():
-    from nvidia_guardian.ui.setup_assistant import password_problem
+    from nv_guardian.ui.setup_assistant import password_problem
 
     assert password_problem("12345678", "12345678") is None
     assert "at least 8" in password_problem("1234567", "1234567")
@@ -220,7 +220,7 @@ def test_password_rules():
 
 
 def test_phone_text_lists_every_step():
-    from nvidia_guardian.ui.setup_assistant import GUIDE_STEPS, phone_text
+    from nv_guardian.ui.setup_assistant import GUIDE_STEPS, phone_text
 
     text = phone_text("delete")
     assert "Delete MOK" in text and len(text.splitlines()) == len(GUIDE_STEPS["delete"]) + 2
@@ -232,11 +232,11 @@ def test_phone_text_lists_every_step():
 def setup_env(qapp, scenario, tmp_path):
     from test_controller import FakeFetcher, FakeNotifications
 
-    from nvidia_guardian.controller import AppController
-    from nvidia_guardian.events import LocalEventBus
-    from nvidia_guardian.models import DriverVersionInfo
-    from nvidia_guardian.ui.main_window import MainWindow
-    from nvidia_guardian.ui.tray import TrayIcon
+    from nv_guardian.controller import AppController
+    from nv_guardian.events import LocalEventBus
+    from nv_guardian.models import DriverVersionInfo
+    from nv_guardian.ui.main_window import MainWindow
+    from nv_guardian.ui.tray import TrayIcon
 
     made = []
 
@@ -377,7 +377,7 @@ def test_old_tool_removed_only_on_click(qapp, setup_env):
 
 
 def test_no_old_tool_offer_without_fortnite_on_linux(qapp, setup_env):
-    ctl, _, d = setup_env("setup-already-signed-nvidia")
+    ctl, _, d = setup_env("setup-already-nv-guardian")
     a = open_at(qapp, ctl, STAGE_FINISH)
     click(qapp, a, "continue")
     assert wait_until(qapp, lambda: not a.is_visible())
@@ -385,7 +385,7 @@ def test_no_old_tool_offer_without_fortnite_on_linux(qapp, setup_env):
 
 
 def test_startup_opens_only_when_needed(qapp, setup_env):
-    ctl, _, _ = setup_env("setup-already-signed-nvidia")
+    ctl, _, _ = setup_env("setup-already-nv-guardian")
     ctl.settings.setup_complete = True
     a = ctl.setup_assistant()
     a.check_on_startup()
@@ -524,7 +524,7 @@ def test_update_page_when_nothing_was_changed(qapp, setup_env):
 
 
 def test_update_without_its_kernel_is_never_offered():
-    from nvidia_guardian.models import AvailableInfo
+    from nv_guardian.models import AvailableInfo
 
     d = {"update_available": True, "available_driver": "1", "available_kernel": "2"}
     assert AvailableInfo.from_dict(d).has_update
@@ -544,7 +544,7 @@ def test_firmware_and_unsupported_pages(qapp, setup_env):
 
 
 def test_phone_steps_inline_with_large_text_fallback(qapp, setup_env, monkeypatch):
-    import nvidia_guardian.ui.setup_assistant as sa
+    import nv_guardian.ui.setup_assistant as sa
     from PySide6.QtWidgets import QApplication, QLabel
 
     monkeypatch.setattr(sa, "qr_pixmap", lambda text: None)
@@ -572,7 +572,7 @@ def test_compatibility_page_opens_assistant(qapp, setup_env):
 
 # ---- wording rule on the assistant's screens ----------------------------------------------
 
-FORBIDDEN = ("check-update", "signed-nvidia", "mok", "kargs", "polkit", "pkexec", "exit code",
+FORBIDDEN = ("check-update", "nv-guardian-cli", "mok", "kargs", "polkit", "pkexec", "exit code",
              "initramfs", "skopeo", "akmod", "adopt", ".json", "@@progress",
              "fc45", "x86_64", "nvidia guardian")
 QUOTED = re.compile(r"“[^”]*”")  # exact words on the blue screen, e.g. “Enroll MOK”

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # check_labels.sh ROOT: which SELinux label will each file under ROOT get once
 # it's installed? Fails on any that isn't a plain one. A program with a special
-# label runs with special permissions: /usr/bin/nvidia-guardian matched Fedora's
+# label runs with special permissions: a /usr/bin/nvidia... name matched Fedora's
 # rule for /usr/bin/nvidia.* and ran as the X server.
 # Only reads the policy's rules; SELinux doesn't have to be on (mock).
 set -euo pipefail

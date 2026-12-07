@@ -1,4 +1,4 @@
-# signed-nvidia
+# nv-guardian-cli
 
 Play **Easy Anti-Cheat Linux v2** games like Fortnite on **Fedora Workstation with an NVIDIA GPU**, with Secure Boot on.
 
@@ -8,7 +8,7 @@ EAC Linux v2 requires every kernel module to be signed by a well-known key, and 
 
 ## The fix
 
-[Universal Blue](https://github.com/ublue-os/akmods) (the people behind Bazzite, Bluefin and Aurora) publishes prebuilt NVIDIA open-kernel-module drivers signed with *their* key, which is one of the keys Epic accepts. `signed-nvidia` installs that driver on regular Fedora, keeps the Fedora kernel matched to it, and holds both back from normal updates so they never get out of step.
+[Universal Blue](https://github.com/ublue-os/akmods) (the people behind Bazzite, Bluefin and Aurora) publishes prebuilt NVIDIA open-kernel-module drivers signed with *their* key, which is one of the keys Epic accepts. `nv-guardian-cli` installs that driver on regular Fedora, keeps the Fedora kernel matched to it, and holds both back from normal updates so they never get out of step.
 
 ## Requirements
 
@@ -22,38 +22,36 @@ EAC Linux v2 requires every kernel module to be signed by a well-known key, and 
 From a checkout (installs to `/usr/local/sbin` and `/etc/systemd/system`):
 
 ```bash
-git clone https://github.com/CrowOfTheNorth/signed-nvidia
-cd signed-nvidia
+git clone https://github.com/CrowOfTheNorth/nv-guardian
+cd nv-guardian/backend
 sudo make install
 ```
 
 Most people get it as part of the **nv-guardian** RPM, which contains both NV
-Guardian and this tool. There's no separate signed-nvidia package; the
-nv-guardian repo's `make rpm` builds this source in (`make tarball` here
-makes the source archive from the last commit). The RPM installs the script
-as `/usr/bin/signed-nvidia`, the daily check timer (off until setup turns it
-on) and `signed-nvidia-flatpak.service` (enabled; it only runs after an update
+Guardian and this tool. The RPM installs the script
+as `/usr/bin/nv-guardian-cli`, the daily check timer (off until setup turns it
+on) and `nv-guardian-flatpak.service` (enabled; it only runs after an update
 queued Flatpak work).
 
 ## Use
 
 ```bash
-signed-nvidia check                 # what's stopping EAC right now? (no root needed)
-signed-nvidia kargs                 # are Epic's kernel arguments set?
-sudo signed-nvidia kargs --apply    # add them to every boot entry, then restart
-sudo signed-nvidia setup            # verify + queue the Universal Blue key, then restart and enroll it
-sudo signed-nvidia update --dry-run # preview: kernel, driver, packages; changes nothing
-sudo signed-nvidia update           # switch / update; restart when it says so
-sudo signed-nvidia mok-cleanup      # queue removal of your old akmods MOK, then restart
+nv-guardian-cli check                 # what's stopping EAC right now? (no root needed)
+nv-guardian-cli kargs                 # are Epic's kernel arguments set?
+sudo nv-guardian-cli kargs --apply    # add them to every boot entry, then restart
+sudo nv-guardian-cli setup            # verify + queue the Universal Blue key, then restart and enroll it
+sudo nv-guardian-cli update --dry-run # preview: kernel, driver, packages; changes nothing
+sudo nv-guardian-cli update           # switch / update; restart when it says so
+sudo nv-guardian-cli mok-cleanup      # queue removal of your old akmods MOK, then restart
 ```
 
 Already running the Universal Blue driver (for example from fortnite-on-linux)?
-Nothing needs installing; let signed-nvidia take charge of it:
+Nothing needs installing; let nv-guardian-cli take charge of it:
 
 ```bash
-sudo signed-nvidia adopt            # take over from fortnite-on-linux, hold the packages,
+sudo nv-guardian-cli adopt            # take over from fortnite-on-linux, hold the packages,
                                     # record the driver, turn the daily check on
-sudo signed-nvidia adopt --no-timer # same, with the daily check off
+sudo nv-guardian-cli adopt --no-timer # same, with the daily check off
 ```
 
 `adopt` never installs, removes or reboots anything. It refuses unless the
@@ -63,20 +61,20 @@ the Universal Blue key is enrolled.
 Then keep it current. The daily timer only *checks*; it never installs:
 
 ```bash
-sudo signed-nvidia timer on         # daily check-update, results in /var/lib/signed-nvidia/available.json
-sudo signed-nvidia check-update     # check now
-sudo signed-nvidia update           # install when you're ready
-sudo signed-nvidia update --without-copy   # only if it says there's no way back (exit 51)
-signed-nvidia status
+sudo nv-guardian-cli timer on         # daily check-update, results in /var/lib/nv-guardian/available.json
+sudo nv-guardian-cli check-update     # check now
+sudo nv-guardian-cli update           # install when you're ready
+sudo nv-guardian-cli update --without-copy   # only if it says there's no way back (exit 51)
+nv-guardian-cli status
 ```
 
 If you really want unattended installs, `sudo make install-auto-update` adds an
-optional `signed-nvidia-update.timer` that runs `update --auto`. It's not
+optional `nv-guardian-update.timer` that runs `update --auto`. It's not
 installed by default.
 
-`make install` also installs and enables `signed-nvidia-flatpak.service`, a
+`make install` also installs and enables `nv-guardian-flatpak.service`, a
 oneshot that only runs after an update queued Flatpak work (see "Flatpak games"),
-and `signed-nvidia-recover.service`, which stays off except during an update (see
+and `nv-guardian-recover.service`, which stays off except during an update (see
 "When an update fails").
 
 ### Coming from deandark's `fortnite-on-linux`
@@ -87,7 +85,7 @@ Its script and systemd units stay installed (just switched off). Once `adopt`
 has taken over, you can delete them:
 
 ```bash
-sudo signed-nvidia remove-fortnite-on-linux
+sudo nv-guardian-cli remove-fortnite-on-linux
 ```
 
 This removes only `/usr/local/sbin/fortnite-on-linux`, its two unit files
@@ -95,7 +93,7 @@ in `/etc/systemd/system` (each checked to really be the old tool's) and its
 data folder `/var/lib/fortnite-on-linux` (only if it is a plain root-owned
 folder on the same filesystem, not a link or a separate mount), then runs
 `systemctl daemon-reload`. The backup of its dnf override stays in
-`/var/lib/signed-nvidia/`. If anything fails, the removed files are put back.
+`/var/lib/nv-guardian/`. If anything fails, the removed files are put back.
 `--dry-run` lists what would be removed.
 
 ### Coming from `nvidia-flatpak-sync`
@@ -103,10 +101,10 @@ folder on the same filesystem, not a link or a separate mount), then runs
 `adopt` and `setup` also take over from
 [nvidia-flatpak-sync](#credits): they turn off its boot service and move its
 dnf hook (`/etc/dnf/libdnf5-plugins/actions.d/nvidia-flatpak-sync.actions`)
-aside to `/var/lib/signed-nvidia/`, all or nothing. After that,
+aside to `/var/lib/nv-guardian/`, all or nothing. After that,
 
 ```bash
-sudo signed-nvidia remove-nvidia-flatpak-sync
+sudo nv-guardian-cli remove-nvidia-flatpak-sync
 ```
 
 deletes its script, service file and log (each checked to be its own).
@@ -119,12 +117,12 @@ and its 32-bit `GL32` twin). If it doesn't match the kernel driver, Flatpak
 games can't use the GPU.
 
 ```bash
-sudo signed-nvidia flatpak-sync          # match the runtimes to the running driver now
-signed-nvidia check                      # the flatpak_runtime item says whether they match
+sudo nv-guardian-cli flatpak-sync          # match the runtimes to the running driver now
+nv-guardian-cli check                      # the flatpak_runtime item says whether they match
 ```
 
 - `update` runs `flatpak-sync --prepare <new version>` as its last step. After
-  the restart, `signed-nvidia-flatpak.service` runs `flatpak-sync --finish` once:
+  the restart, `nv-guardian-flatpak.service` runs `flatpak-sync --finish` once:
   it installs the runtimes for the driver that is actually loaded, then removes
   older ones. If the new driver didn't load (you booted an older kernel),
   nothing is installed or removed.
@@ -141,10 +139,10 @@ signed-nvidia check                      # the flatpak_runtime item says whether
 ### Going back
 
 ```bash
-sudo signed-nvidia restore                # RPM Fusion akmods driver, normal updates resume
-sudo signed-nvidia restore --to nouveau   # the open-source nouveau driver instead
-sudo signed-nvidia remove-key             # optional: queue removal of the Universal Blue key
-sudo signed-nvidia purge                  # remove signed-nvidia's own files and settings
+sudo nv-guardian-cli restore                # RPM Fusion akmods driver, normal updates resume
+sudo nv-guardian-cli restore --to nouveau   # the open-source nouveau driver instead
+sudo nv-guardian-cli remove-key             # optional: queue removal of the Universal Blue key
+sudo nv-guardian-cli purge                  # remove nv-guardian-cli's own files and settings
 ```
 
 The working driver, its module and the hold stay until the replacement is known
@@ -186,14 +184,14 @@ key is harmless; removing it needs the blue screen at the next boot.
 
 `purge` refuses until `restore` has finished. It removes the systemd units,
 the key copy, the EAC kernel arguments that `kargs --apply` added (and only
-those), `/var/lib/signed-nvidia` and, for a `make install` copy, the script
+those), `/var/lib/nv-guardian` and, for a `make install` copy, the script
 itself. Each removed path is printed as `removed: <path>`.
 `--put-back-old-tools` first moves fortnite-on-linux's and
 nvidia-flatpak-sync's dnf files back.
 
 ### Package protection
 
-While the Universal Blue driver is installed, signed-nvidia writes
+While the Universal Blue driver is installed, nv-guardian-cli writes
 `/etc/dnf/protected.d/nv-guardian.conf`, so `dnf remove nv-guardian` (or
 removing it in Discover) is refused: removing the package without `restore`
 would leave the driver held forever. `restore` removes that file as its very
@@ -202,14 +200,14 @@ last step, only after everything else succeeded.
 ### Your own dnf excludes
 
 dnf only honours one `exclude`/`excludepkgs` value per key in `[main]` (a
-repeated key replaces the earlier one), so `signed-nvidia` merges instead of
+repeated key replaces the earlier one), so `nv-guardian-cli` merges instead of
 adding a second line. If `[main]` already has `exclude=` or `excludepkgs=`
 (either spelling, commas or spaces, several lines, indented continuations):
 
 - your entries come first on one `excludepkgs=` line inside the managed
   block, in your order, and the kernel/NVIDIA packages are added after them;
 - your original line(s) are saved byte for byte in
-  `/var/lib/signed-nvidia/dnf-excludes/` (a later line's place is marked
+  `/var/lib/nv-guardian/dnf-excludes/` (a later line's place is marked
   with a one-line comment);
 - running it again changes nothing; if you edit your entries on that line
   (or add a new exclude line), they're kept the next time it's rewritten;
@@ -232,7 +230,7 @@ are never touched; only `80-fortnite-on-linux.repo` is moved aside.
 |---|---|
 | **Checks before it trusts** | Pins the Universal Blue key by SHA-256, only accepts a driver image with Universal Blue's cosign signature (the public key is built in; `skopeo` checks it, since Fedora doesn't package cosign; there's no way to turn this off), only installs kernel packages signed by Fedora, and refuses any `nvidia.ko` not signed by Universal Blue, both before and after install. |
 | **Only touches the kernel and driver** | Doesn't run a full-system `dnf upgrade` unattended. Everything else keeps updating through Discover / `dnf` as normal. |
-| **Discover-safe hold** | Writes the hold into `/etc/dnf/dnf.conf`, which both dnf5 and PackageKit read, rather than a dnf5-only override file. Your own `exclude=`/`excludepkgs=` entries are merged in, never dropped (see "Your own dnf excludes"). `sudo signed-nvidia doctor` checks that dnf and Discover both see the full list. |
+| **Discover-safe hold** | Writes the hold into `/etc/dnf/dnf.conf`, which both dnf5 and PackageKit read, rather than a dnf5-only override file. Your own `exclude=`/`excludepkgs=` entries are merged in, never dropped (see "Your own dnf excludes"). `sudo nv-guardian-cli doctor` checks that dnf and Discover both see the full list. |
 | **Keeps a way back** | Before an update it makes sure there's a verified copy of the driver you have. If any step fails, or the power goes, that driver is put back and checked (see "When an update fails"). |
 | **Keeps EAC kernel args** | If `lockdown=integrity` etc. didn't carry over to the new kernel's boot entry, it adds them. |
 | **Checks, never surprises** | The daily timer only checks for updates; installing is always your call. |
@@ -242,7 +240,7 @@ are never touched; only `80-fortnite-on-linux.repo` is moved aside.
 
 ## Configuration
 
-Optional `/etc/signed-nvidia.conf`:
+Optional `/etc/nv-guardian.conf`:
 
 ```bash
 NOTIFY=0               # no desktop notifications
@@ -268,7 +266,7 @@ one JSON object; human messages go to stderr.
 |---|---|---|
 | `status --json` | no | `running_kernel`, `loaded_driver`, `module_signer`, `installed_kmod{driver,kernel,signer}`, `managed_kernel`, `managed_driver`, `image_digest`, `last_update`, `reboot_required`, `kernel_mismatch`, `driver_library_mismatch`, `check_timer`, `auto_update_timer`, `update_hold`, `secure_boot`, `ublue_key_enrolled`, `ublue_key_pending`, `akmods_mok_enrolled`, `foreign_moks[]`, `mok_delete_pending`, `akmod_installed`, `fortnite_on_linux`, `nvidia_flatpak_sync`, `old_tool_backups[]`, `protected`, `nvidia_gpu`, `nvidia_packages`, `flatpak_nvidia_runtimes`, `flatpak_sync_pending`, `recovery{result,at,left[]}` or `null`, `test_no_gpu`. Fields that can't be read are `null`. |
 | `check --json` | no | `overall` (`pass`/`warn`/`fail`), `fails`, `warns`, `checks[]` of `{id, status, message, fix_hint}`. Stable ids: `secure_boot`, `tpm`, `iommu`, `lockdown`, `kexec`, `bpf_lsm`, `unsigned_modules`, `module_signer`, `foreign_mok`, `akmod_installed`, `gpu_blacklist`, `kargs`, `flatpak_runtime`. |
-| `check-update --json` | yes | Same object it writes to `/var/lib/signed-nvidia/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `kernel_available` (can the exact kernel be had? `null` = couldn't find out), `kernel_source` (`installed`, `repos`, `archive`, `koji`), `flatpak_runtime_available`, `note`, `unverified` (true: the image isn't signed with the Universal Blue key this version knows; `update_available` is then `null`), `error`. An update whose kernel can't be had is not reported as available. |
+| `check-update --json` | yes | Same object it writes to `/var/lib/nv-guardian/available.json` (mode 0644): `checked_at`, `last_success_at`, `update_available`, `current_driver`, `current_kernel`, `available_driver`, `available_kernel`, `available_digest`, `image`, `held_since`, `held_days`, `kernel_available` (can the exact kernel be had? `null` = couldn't find out), `kernel_source` (`installed`, `repos`, `archive`, `koji`), `flatpak_runtime_available`, `note`, `unverified` (true: the image isn't signed with the Universal Blue key this version knows; `update_available` is then `null`), `error`. An update whose kernel can't be had is not reported as available. |
 | `can-install --json` | no | `can_install` (true/false/null), `kernel`, `kernel_source`, `image`, `error`. A quick look at whether `update` could get the driver and its kernel now; downloads no packages. |
 | `restore-preview [--to nouveau] --json` | no | `to`, `ok`, `removed` and `may_be_removed` (lists of `{name, summary}`), `error`. The packages `restore` would take along because they need the NVIDIA driver, from a dnf dry run. `may_be_removed` (RPM Fusion only): removed if RPM Fusion's driver can't replace what they need. No network, changes nothing. |
 | `kargs --json` | no (root shows every boot entry) | `required[]`, `running_missing[]`, `kernels[]` of `{kernel, missing[]}` or `null`, `boot_entries_ok`, `reboot_required`, `applied`. |
@@ -289,7 +287,7 @@ for up to 30 minutes (the longest the daily check may take), `adopt` for a minut
 `loaded_driver: null` with an `installed_kmod` means that the driver didn't start (or
 that there's no card, with `test_no_gpu`); another restart won't help by itself.
 `driver_library_mismatch` is only ever true while a driver is loaded.
-`flatpak_sync_pending` is cleared after the restart, by `signed-nvidia-flatpak.service`,
+`flatpak_sync_pending` is cleared after the restart, by `nv-guardian-flatpak.service`,
 once the runtimes match or if there are none.
 
 `status --json` also reports `boot_id` (this boot) and `requested_in_boot`
@@ -297,7 +295,7 @@ once the runtimes match or if there are none.
 `kargs --apply` last queued its change. Same boot → restart to finish;
 different boot and still not done → the change didn't take (for example
 the blue MOK screen was missed), so offer to try again. Stored in
-`/var/lib/signed-nvidia/requests`.
+`/var/lib/nv-guardian/requests`.
 
 `update --progress` and `restore --progress` add lines like `@@PROGRESS 4 10 Getting the matching Fedora kernel`.
 The message is shown to end users as is, so it uses plain words (no package or tool names).
@@ -345,7 +343,7 @@ for byte as it was, and a failed update keeps the existing hold.
 
 Downloads from the archive and Koji are tried five times with longer and longer
 pauses, carrying on where they stopped. Kernel packages stay in
-`/var/cache/signed-nvidia` (root only) until an install succeeds, and their
+`/var/cache/nv-guardian` (root only) until an install succeeds, and their
 signature is checked again every time they're used.
 
 dnf gets these packages and the ones from the image as files, and doesn't check
@@ -376,7 +374,7 @@ only lose the driver's kernel arguments.
 
 An update of a working driver is undone the same way, and the old driver is put back.
 
-**The safety copy.** `/var/lib/signed-nvidia/safety-copy` holds the packages of the
+**The safety copy.** `/var/lib/nv-guardian/safety-copy` holds the packages of the
 installed driver (about 500 MB) and their checksums. It's saved from the verified image
 after each install. Before an update it has to be complete, with every package intact and
 identical to the installed one in rpm's database, down to each file's checksum. If it isn't,
@@ -398,8 +396,8 @@ If any of it fails, the copy's checksums are checked again and the old driver go
 rpm transaction, without the internet. A damaged file is replaced from the same image, downloaded again: the image
 has to pass the signature check, and the file must have the recorded checksum. The result is compared with the state before.
 
-**Power cuts.** `signed-nvidia-recover.service` is turned on before the first change and off at
-the end. After a cut it runs `signed-nvidia recover` at the next start, before the login screen.
+**Power cuts.** `nv-guardian-recover.service` is turned on before the first change and off at
+the end. After a cut it runs `nv-guardian-cli recover` at the next start, before the login screen.
 Plymouth, if it's running, shows "NV Guardian is restoring your previous driver. Don't turn off
 your computer." It tries once. If it fails or takes longer than 10 minutes, startup goes on, and `status`
 says so. Without a cut-off update it does nothing.

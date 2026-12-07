@@ -1,2 +1,2 @@
 recording driver 620.85.02
-enabled signed-nvidia-check.timer
+enabled nv-guardian-check.timer

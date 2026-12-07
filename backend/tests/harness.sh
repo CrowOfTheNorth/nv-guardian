@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Runs signed-nvidia's main() on a fake machine, with test stubs on top.
-#   SN_SCRIPT   path to signed-nvidia
+# Runs nv-guardian-cli's main() on a fake machine, with test stubs on top.
+#   SN_SCRIPT   path to nv-guardian-cli
 #   SN_MACHINE  the fake machine: every system path and uname (always loaded)
 #   SN_STUBS    file that overrides paths/functions for one test (optional)
 # PATH holds only plain tools (tests/run.sh, REAL_TOOLS); any other command

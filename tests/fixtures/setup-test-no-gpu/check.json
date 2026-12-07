@@ -51,7 +51,7 @@
       "id": "module_signer",
       "status": "fail",
       "message": "nvidia is signed by akmods local key, not a trusted key",
-      "fix_hint": "sudo signed-nvidia update"
+      "fix_hint": "sudo nv-guardian-cli update"
     },
     {
       "id": "foreign_mok",
@@ -75,7 +75,7 @@
       "id": "kargs",
       "status": "fail",
       "message": "missing kernel arguments: lockdown=integrity sysctl.kernel.kexec_load_disabled=1 iommu.passthrough=0 intel_iommu=on",
-      "fix_hint": "sudo signed-nvidia kargs --apply"
+      "fix_hint": "sudo nv-guardian-cli kargs --apply"
     },
     {
       "id": "flatpak_runtime",

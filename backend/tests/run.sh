@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Offline tests for signed-nvidia. No root, no network, no changes outside a
+# Offline tests for nv-guardian-cli. No root, no network, no changes outside a
 # temp dir, and nothing read from the machine they run on: every system path
 # points into a fake machine in the temp dir, uname is fixed, and the script
 # only finds the plain tools in REAL_TOOLS. Anything else (mokutil, rpm,
@@ -13,7 +13,7 @@
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-SCRIPT="$HERE/../signed-nvidia"
+SCRIPT="$HERE/../nv-guardian-cli"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export SN_T="$T"
@@ -62,7 +62,7 @@ M="$T/machine"
 mkdir -p "$M"
 cat > "$T/machine.sh" <<'EOF'
 M="$SN_T/machine"
-CONF_FILE="$M/signed-nvidia.conf"
+CONF_FILE="$M/nv-guardian.conf"
 OS_RELEASE="$M/os-release"
 PROC_CMDLINE="$M/cmdline"
 TPM_VERSION_FILE="$M/tpm_version_major"
@@ -106,13 +106,10 @@ AKMODS_CACHE="$M/akmods"
 DOWNLOAD_WAITS=(0 0 0 0)
 LOOKUP_WAITS=(0 0)
 NET_PROBE_URL="https://probe.test"
-OLD_GUARDIAN_HELPER="$SN_T/libexec/old/helper"
-OLD_GUARDIAN_CHECK_HELPER="$SN_T/libexec/old/check-helper"
-OLD_GUARDIAN_POLICY="$SN_T/polkit/old.policy"
 GUARDIAN_HELPER="$SN_T/libexec/nv-guardian/helper"
 GUARDIAN_CHECK_HELPER="$SN_T/libexec/nv-guardian/check-helper"
 GUARDIAN_POLICY="$SN_T/polkit/org.katahdin.nv-guardian.policy"
-SELF_PATH="$SN_T/self/signed-nvidia"
+SELF_PATH="$SN_T/self/nv-guardian-cli"
 SELF_DIRS="$SN_T/self"
 uname() {
   case ${1:-} in
@@ -150,7 +147,7 @@ sn - status --bogus;      expect "unknown option exits 2" test "$RC" = 2
 sn - update --json;       expect "--json on update exits 2" test "$RC" = 2
 sn - status --password-stdin; expect "--password-stdin on status exits 2" test "$RC" = 2
 sn - mok-cleanup --password-stdin; expect "mok-cleanup --password-stdin needs --yes" test "$RC" = 2
-sn - version;             expect "version prints" grep -q '^signed-nvidia [0-9]' <<<"$OUT"
+sn - version;             expect "version prints" grep -q '^nv-guardian-cli [0-9]' <<<"$OUT"
 
 # ---------------------------------------------------------------------------
 echo "# TEST_NO_GPU override"
@@ -320,7 +317,7 @@ sn "$T/cu-busy.sh" check-update --json
 wait "$HOLDER"
 expect "other run takes too long: exit 50" test "$RC" = 50
 expect "other run takes too long: nothing checked or written" test ! -e "$AV" -a "$(resolves)" = "$calls" -a -z "$OUT"
-expect "the daily check treats 50 as fine" grep -qx 'SuccessExitStatus=10 50' "$HERE/../systemd/signed-nvidia-check.service"
+expect "the daily check treats 50 as fine" grep -qx 'SuccessExitStatus=10 50' "$HERE/../systemd/nv-guardian-check.service"
 
 # ---------------------------------------------------------------------------
 echo "# setup --password-stdin"
@@ -343,7 +340,7 @@ SN_STDIN="$T/pw" sn "$T/setup.sh" setup --dry-run --password-stdin
 expect "setup dry-run: exit 0" test "$RC" = 0
 expect "setup dry-run: would import with a hash file" grep -q -- '\[dry-run\] mokutil --import .* --hash-file ' <<<"$OUT"
 expect "setup: password never printed" bash -c '! grep -qF "$1" <<<"$2$3"' _ "$PW" "$OUT" "$ERR"
-expect "setup: hash file wiped" bash -c '! ls "$1"/signed-nvidia-hash.* >/dev/null 2>&1' _ "$T"
+expect "setup: hash file wiped" bash -c '! ls "$1"/nv-guardian-hash.* >/dev/null 2>&1' _ "$T"
 
 SN_STDIN="$T/pw" sn "$T/setup.sh" setup --password-stdin
 expect "setup: exit 20 (reboot to enroll)" test "$RC" = 20
@@ -602,13 +599,13 @@ expect "adopt: fortnite override moved aside" test ! -e "$T/override.repo" -a -e
 expect "adopt: packages held in dnf.conf" grep -q 'managed block' "$T/dnf.conf"
 expect "adopt: state records the installed kernel" grep -qx 'KVER=7.3.6-300.fc45.x86_64' "$T/state/state"
 expect "adopt: state records the installed driver" grep -qx 'DRIVER_VER=620.85.02' "$T/state/state"
-expect "adopt: daily check turned on" grep -q 'enable --now signed-nvidia-check.timer' <<<"$(calls)"
+expect "adopt: daily check turned on" grep -q 'enable --now nv-guardian-check.timer' <<<"$(calls)"
 
 adopt_reset enabled
 sn "$T/adopt.sh" adopt --no-timer
 expect "adopt --no-timer: exit 0" test "$RC" = 0
-expect "adopt --no-timer: daily check turned off" grep -q 'disable --now signed-nvidia-check.timer' <<<"$(calls)"
-expect "adopt --no-timer: never enables it" bash -c '! grep -q "enable --now signed-nvidia-check" <<<"$1"' _ "$(calls)"
+expect "adopt --no-timer: daily check turned off" grep -q 'disable --now nv-guardian-check.timer' <<<"$(calls)"
+expect "adopt --no-timer: never enables it" bash -c '! grep -q "enable --now nv-guardian-check" <<<"$1"' _ "$(calls)"
 
 adopt_reset "not installed"
 sn "$T/adopt.sh" adopt
@@ -640,7 +637,7 @@ printf 'TEST_NO_GPU=1\n' > "$T/adopt-nogpu.sh"; cat "$T/adopt.sh" >> "$T/adopt-n
 printf 'nvidia_gpu_present() { return 1; }\n' >> "$T/adopt-nogpu.sh"
 sn "$T/adopt-nogpu.sh" adopt
 expect "adopt without a card (TEST_NO_GPU): exit 0" test "$RC" = 0
-expect "adopt without a card (TEST_NO_GPU): daily check turned on" grep -q 'enable --now signed-nvidia-check.timer' <<<"$(calls)"
+expect "adopt without a card (TEST_NO_GPU): daily check turned on" grep -q 'enable --now nv-guardian-check.timer' <<<"$(calls)"
 sn - status --no-timer
 expect "--no-timer is only for adopt" test "$RC" = 2
 
@@ -709,7 +706,7 @@ sn "$T/excl.sh" remove_excludes
 expect "several lines: restore is byte-exact" cmp -s "$T/dnf.conf" "$T/dnf.orig"
 
 # 5. An existing managed block from an earlier version (no saved state).
-excl_case oldblock '[main]\n# >>> signed-nvidia managed block (do not edit) >>>\nexcludepkgs=kernel kernel-core\n# <<< signed-nvidia managed block <<<\ngpgcheck=True\n'
+excl_case oldblock '[main]\n# >>> nv-guardian managed block (do not edit) >>>\nexcludepkgs=kernel kernel-core\n# <<< nv-guardian managed block <<<\ngpgcheck=True\n'
 sn "$T/excl.sh" write_excludes
 expect "old block: rewritten in place, full list" bash -c '[[ $(grep -E "^excludepkgs=" "$1") == "excludepkgs=kernel kernel-core kernel-modules "* ]]' _ "$T/dnf.conf"
 expect "old block: still one block" test "$(grep -c 'managed block (do not edit)' "$T/dnf.conf")" = 1
@@ -1007,8 +1004,8 @@ expect "rpmfusion: container tools stay" grep -q '^libnvidia-container1 ' "$R/pk
 expect "rpmfusion: hold, protection and state go at the end" eval 'cmp -s "$R/dnf.conf" "$R/dnf.orig" && [[ ! -e $T/protected.d/nv-guardian.conf && ! -e $T/state/state ]]'
 expect "restore: akmods key queued with a hash file (no prompt)" grep -q -- 'mokutil --import .*akmods-key.der --hash-file ' "$R/log"
 expect "restore: password never printed" bash -c '! grep -qF "$1" <<<"$2$3"' _ "$PW" "$OUT" "$ERR"
-expect "restore: hash file wiped" bash -c '! ls "$1"/signed-nvidia-hash.* >/dev/null 2>&1' _ "$T"
-expect "rpmfusion: no build or work folder left" bash -c '! ls -d "$1"/tmp/signed-nvidia* >/dev/null 2>&1' _ "$T"
+expect "restore: hash file wiped" bash -c '! ls "$1"/nv-guardian-hash.* >/dev/null 2>&1' _ "$T"
+expect "rpmfusion: no build or work folder left" bash -c '! ls -d "$1"/tmp/nv-guardian* >/dev/null 2>&1' _ "$T"
 
 # Stopped by the checks: nothing was touched.
 while read -r what code; do
@@ -1038,7 +1035,7 @@ done
 # Failed after it: the hold stays, and the state is spelled out.
 for what in swap-stops dracut-fails nouveau-on; do
   rf_reset "$what"; rf_run
-  expect "rpmfusion, $what: exit 44, hold stays, says how it is" eval '[[ $RC = 44 && $OUT == *"@@LEFT 5 of the 5 packages of the signed driver were removed."* && $OUT == *"@@LEFT Updates for the kernel and the driver are still on hold."* && $OUT$ERR == *"signed-nvidia update"* ]] && rf_held'
+  expect "rpmfusion, $what: exit 44, hold stays, says how it is" eval '[[ $RC = 44 && $OUT == *"@@LEFT 5 of the 5 packages of the signed driver were removed."* && $OUT == *"@@LEFT Updates for the kernel and the driver are still on hold."* && $OUT$ERR == *"nv-guardian-cli update"* ]] && rf_held'
 done
 rf_reset swap-stops; rf_run
 expect "rpmfusion, stopped half way: says there's no driver" eval '[[ $OUT == *"@@LEFT RPM Fusion"*"completely installed."* && $OUT == *"@@LEFT There is no NVIDIA driver"* ]]'
@@ -1408,12 +1405,12 @@ expect "nouveau: protection removed after the restore" test ! -e "$T/protected.d
 expect "nouveau: state forgotten" test ! -e "$T/state/state"
 expect "nouveau: rpm's test run comes before the removal" eval '[[ $(grep -m1 "^dnf" "$T/calls") == *tsflags=test* ]]'
 # The hold and the driver stay until nouveau is known to work.
-nv_held() { nouveau_reset; sn "$T/hold.sh"; grep -q '>>> signed-nvidia' "$T/dnf.conf"; }
+nv_held() { nouveau_reset; sn "$T/hold.sh"; grep -q '>>> nv-guardian managed' "$T/dnf.conf"; }
 printf 'source "$SN_T/common.sh"\nmain() { write_excludes; }\n' > "$T/hold.sh"
 expect "(the hold is set for the next tests)" nv_held
 sn "$T/nouveau.sh" restore --to nouveau --yes
-expect "nouveau: the hold is only released at the end" eval '[[ $RC = 0 ]] && grep -q "held during" "$T/calls" && ! grep -q ">>> signed-nvidia" "$T/dnf.conf"'
-nv_kept() { grep -q '>>> signed-nvidia' "$T/dnf.conf" && [[ -e $T/protected.d/nv-guardian.conf && -e $T/state/state ]]; }
+expect "nouveau: the hold is only released at the end" eval '[[ $RC = 0 ]] && grep -q "held during" "$T/calls" && ! grep -q ">>> nv-guardian-cli" "$T/dnf.conf"'
+nv_kept() { grep -q '>>> nv-guardian managed' "$T/dnf.conf" && [[ -e $T/protected.d/nv-guardian.conf && -e $T/state/state ]]; }
 nv_held; rm -f "${M:?}/lib-modules/7.3.6-300.fc45.x86_64/nouveau.ko.xz"; sn "$T/nouveau.sh" restore --to nouveau --yes
 expect "kernel without nouveau: exit 47, nothing touched" eval '[[ $RC = 47 && ! -e $T/calls ]] && nv_kept'
 nv_held; : > "$T/test_fails"; sn "$T/nouveau.sh" restore --to nouveau --yes
@@ -1514,10 +1511,10 @@ sn "$T/tk.sh" key_enrolled; expect "key not enrolled (exit 0): key_enrolled says
 purge_reset() {
   nouveau_reset; rm -rf "$T/protected.d" "$T/units" "$T/libexec" "$T/polkit" "$T/self" "$T/pki"
   mkdir -p "$T/units" "$T/libexec/nv-guardian" "$T/polkit" "$T/self" "$T/pki"
-  for u in signed-nvidia-check.timer signed-nvidia-check.service signed-nvidia-flatpak.service; do echo "[Unit]" > "$T/units/$u"; done
+  for u in nv-guardian-check.timer nv-guardian-check.service nv-guardian-flatpak.service; do echo "[Unit]" > "$T/units/$u"; done
   echo "[Unit]" > "$T/units/other.service"
   echo helper > "$T/libexec/nv-guardian/helper"; echo check > "$T/libexec/nv-guardian/check-helper"; echo policy > "$T/polkit/org.katahdin.nv-guardian.policy"
-  echo script > "$T/self/signed-nvidia"
+  echo script > "$T/self/nv-guardian-cli"
   echo "[x]" > "$T/state/80-fortnite-on-linux.repo.bak"
   echo "[hook]" > "$T/state/nvidia-flatpak-sync.actions.bak"
   printf '%s\n' lockdown=integrity > "$T/state/kargs-added"
@@ -1531,19 +1528,19 @@ EOF
 purge_reset; mkdir -p "$T/protected.d"; echo x > "$T/protected.d/nv-guardian.conf"
 sn "$T/purge.sh" purge --yes
 expect "purge before a finished restore: refused" test "$RC" = 1 -a -e "$T/state/state"
-purge_reset; printf '[main]\n# >>> signed-nvidia managed block (do not edit) >>>\nexcludepkgs=kernel\n# <<< signed-nvidia managed block <<<\n' > "$T/dnf.conf"
+purge_reset; printf '[main]\n# >>> nv-guardian managed block (do not edit) >>>\nexcludepkgs=kernel\n# <<< nv-guardian managed block <<<\n' > "$T/dnf.conf"
 sn "$T/purge.sh" purge --yes
 expect "purge with the hold still in dnf.conf: refused" test "$RC" = 1 -a -e "$T/state/state"
 purge_reset
 sn "$T/purge.sh" purge --yes
 expect "purge: exit 0" test "$RC" = 0
-expect "purge: our units removed, others kept" test ! -e "$T/units/signed-nvidia-check.timer" -a ! -e "$T/units/signed-nvidia-flatpak.service" -a -e "$T/units/other.service"
+expect "purge: our units removed, others kept" test ! -e "$T/units/nv-guardian-check.timer" -a ! -e "$T/units/nv-guardian-flatpak.service" -a -e "$T/units/other.service"
 expect "purge: both helpers and the polkit policy removed" test ! -e "$T/libexec/nv-guardian" -a ! -e "$T/polkit/org.katahdin.nv-guardian.policy"
 expect "purge: state dir (with the old tools' backups) removed" test ! -e "$T/state"
 expect "purge: key copy removed" test ! -e "$T/pki"
 expect "purge: only the kernel arguments it added removed" test "$(cat "$T/grub")" = 'GRUB_CMDLINE_LINUX="rhgb quiet"'
-expect "purge: the script itself removed last" test ! -e "$T/self/signed-nvidia"
-expect "purge: lists what it removed" grep -q "removed: $T/units/signed-nvidia-check.timer" <<<"$OUT"
+expect "purge: the script itself removed last" test ! -e "$T/self/nv-guardian-cli"
+expect "purge: lists what it removed" grep -q "removed: $T/units/nv-guardian-check.timer" <<<"$OUT"
 purge_reset; mkdir -p "$T/old/actions.d"
 sn "$T/purge.sh" purge --yes --put-back-old-tools
 expect "purge --put-back-old-tools: fortnite-on-linux's override back" test "$(cat "$T/override.repo")" = "[x]"
@@ -1802,9 +1799,9 @@ dnf() {
   fi
   # The driver install. Like dnf5: caches the repo, imports its key.
   [[ " $* " == *" --setopt=install_weak_deps=False "* ]] || echo "recommended packages wanted" >> "$U/log"
-  k=$(grep -o 'signed-nvidia-negativo17.gpgkey=file://[^ ]*' <<<"$*"); k=${k#*file://}
+  k=$(grep -o 'nv-guardian-negativo17.gpgkey=file://[^ ]*' <<<"$*"); k=${k#*file://}
   [[ $(cat "$k") == negativo17 ]] || echo "no key file for dnf" >> "$U/log"
-  mkdir -p "$DNF_CACHE/signed-nvidia-negativo17-759167a0c108b699/repodata"
+  mkdir -p "$DNF_CACHE/nv-guardian-negativo17-759167a0c108b699/repodata"
   if [[ $store ]]; then
     { for a in "${files[@]}"; do a=${a##*/}; echo "Install @commandline ${a%.rpm}"; done
       echo "Install updates libX11-1.8.13-3.fc45.i686"
@@ -1873,7 +1870,7 @@ machine_state() {
 }
 as_before() { machine_state | diff "$U/before" - >&2; }
 untouched() { cmp -s "$T/dnf.conf" "$U/dnf.conf.before" && [[ ! -s $U/log && ! -e $T/state/state && ! -e $U/protected.conf ]]; }
-held() { grep -q 'signed-nvidia managed block' "$T/dnf.conf"; }
+held() { grep -q 'nv-guardian managed block' "$T/dnf.conf"; }
 update() { sn "$T/up.sh" update --yes --progress; }
 
 for src in koji archive repos; do
@@ -1909,13 +1906,13 @@ expect "kernel already installed: no kernel download" test "$RC $(cat "$U/fetche
 NEG=0c5d0f470484ae2fc40a9b6597f3008993e8909b FED=4f50a6114cd5c6976a7f1179655a4b02f577861e
 OTHER=$(printf '1%.0s' {1..40})
 MARK="$T/state/negativo17-key-added"
-only_ours_gone() { [[ ! -e $T/dnf-cache/signed-nvidia-negativo17-759167a0c108b699 && -d $T/dnf-cache/fedora-0123456789abcdef && ! -e $MARK ]]; }
+only_ours_gone() { [[ ! -e $T/dnf-cache/nv-guardian-negativo17-759167a0c108b699 && -d $T/dnf-cache/fedora-0123456789abcdef && ! -e $MARK ]]; }
 keys_are() { [[ $(sort "$U/keystore") == "$(printf '%s\n' "$@" | sort)" ]]; }
 new_machine; offer koji fedora; echo "$OTHER" > "$U/keystore"
-mkdir -p "$T/dnf-cache/signed-nvidia-negativo17-mine" "$T/dnf-cache/negativo17-nvidia-759167a0c108b699"; update
+mkdir -p "$T/dnf-cache/nv-guardian-negativo17-mine" "$T/dnf-cache/negativo17-nvidia-759167a0c108b699"; update
 expect "we added negativo17's key: removed after the install" eval '[[ $RC = 20 ]] && keys_are "$OTHER" "$FED"'
 expect "we added it: nothing else deleted" test "$(cat "$U/deleted-keys")" = "$NEG"
-expect "our cache removed, every other one kept" eval 'only_ours_gone && [[ -d $T/dnf-cache/signed-nvidia-negativo17-mine && -d $T/dnf-cache/negativo17-nvidia-759167a0c108b699 ]]'
+expect "our cache removed, every other one kept" eval 'only_ours_gone && [[ -d $T/dnf-cache/nv-guardian-negativo17-mine && -d $T/dnf-cache/negativo17-nvidia-759167a0c108b699 ]]'
 new_machine; offer koji fedora; printf '%s\n' "$NEG" "$OTHER" > "$U/keystore"; update
 expect "negativo17's key was there before: stays" eval '[[ $RC = 20 ]] && keys_are "$NEG" "$OTHER" "$FED"'
 expect "key was there before: no delete tried, cache still cleaned" eval '[[ ! -e $U/deleted-keys ]] && only_ours_gone'
@@ -1925,7 +1922,7 @@ new_machine; offer koji fedora; touch "$U/install-fails"; echo "$NEG" > "$U/keys
 expect "failed install, key was there before: stays" eval '[[ $RC = 43 ]] && keys_are "$NEG" "$FED" && only_ours_gone'
 new_machine; offer koji fedora; touch "$U/killed"; update 2>/dev/null
 expect "cut off in the middle: the key is left, and noted as ours" eval 'grep -qxF "$NEG" "$U/keystore" && [[ $(cat "$MARK") = "$NEG" ]]'
-rm -rf "${T:?}"/tmp/signed-nvidia.*   # a killed run can't remove its work folder
+rm -rf "${T:?}"/tmp/nv-guardian.*   # a killed run can't remove its work folder
 rm "$U/killed"; update
 expect "next update: removes the key the cut-off run left" eval '[[ $RC = 20 ]] && keys_are "$FED" && only_ours_gone'
 new_machine; offer koji fedora; touch "$U/delete-fails"; update
@@ -1936,7 +1933,7 @@ new_machine; offer koji fedora; touch "$U/no-negativo"; update
 expect "negativo17's key can't be downloaded: exit 42, nothing changed" eval '[[ $RC = 42 ]] && untouched'
 # Uninstall: the same rule.
 uninstall_with_key() {  # [1: noted as ours]
-  purge_reset; new_machine; mkdir -p "$T/dnf-cache/signed-nvidia-negativo17-759167a0c108b699"
+  purge_reset; new_machine; mkdir -p "$T/dnf-cache/nv-guardian-negativo17-759167a0c108b699"
   printf '[main]\n' > "$T/dnf.conf"; printf '%s\n' "$NEG" "$OTHER" > "$U/keystore"
   if [[ ${1:-} ]]; then echo "$NEG" > "$MARK"; fi
   sn "$T/up.sh" purge --yes
@@ -1969,7 +1966,7 @@ expect "check, driver module signed by someone else: exit 41" test "$RC $(jqv .u
 new_machine; offer koji fedora; hold_lock 1; update; wait "$HOLDER"
 expect "update during a check: waits, then installs" eval '[[ $RC = 20 ]] && held'
 expect "update during a check: says so in the progress" test "$(grep -m1 @@PROGRESS <<<"$OUT")" = "@@PROGRESS 1 11 Waiting for another check or update to finish"
-expect "update waits as long as the daily check may take" eval 'grep -q "waiting up to 1800 seconds" <<<"$ERR" && grep -qx TimeoutStartSec=30min "$HERE/../systemd/signed-nvidia-check.service"'
+expect "update waits as long as the daily check may take" eval 'grep -q "waiting up to 1800 seconds" <<<"$ERR" && grep -qx TimeoutStartSec=30min "$HERE/../systemd/nv-guardian-check.service"'
 new_machine; offer koji fedora; printf 'UPDATE_LOCK_WAIT=0.2\n' | cat "$T/up.sh" - > "$T/up-busy.sh"
 hold_lock 3; sn "$T/up-busy.sh" update --yes; wait "$HOLDER"
 expect "the other run never ends: exit 50, nothing changed" eval '[[ $RC = 50 && ! -s $U/fetched ]] && untouched'
@@ -2008,7 +2005,7 @@ touch "$U/install-fails"; update
 expect "failed switch from RPM Fusion: its package is put back" eval '[[ $RC = 43 ]] && as_before'
 
 # Cut off in the middle.
-cut_off() { new_machine; offer koji fedora; touch "$U/killed"; update 2>/dev/null; rm -rf "${T:?}"/tmp/signed-nvidia.* "$U/killed"; touch "$U/resolve-fails"; }
+cut_off() { new_machine; offer koji fedora; touch "$U/killed"; update 2>/dev/null; rm -rf "${T:?}"/tmp/nv-guardian.* "$U/killed"; touch "$U/resolve-fails"; }
 cut_off
 expect "cut off: nouveau is off and the record is there" test -e "$M/usr-modprobe.d/nvidia.conf" -a -e "$T/state/undo/alive"
 update
@@ -2079,7 +2076,7 @@ working_machine() {  # driver 610.1 on kernel 7.2.11, held, with its copy
   printf '%s\n' "kmod-nvidia-$OK_-610.1-1.fc45.x86_64" nvidia-driver-610.1-1.fc45.x86_64 >> "$U/pkgs"; sort -o "$U/pkgs" "$U/pkgs"
   echo "$OK_" > "$U/working"; echo old > "$M/lib-modules/$OK_/nvidia.ko.xz"; echo "image $OK_" > "$M/boot/initramfs-$OK_.img"
   echo "blacklist nouveau" > "$M/usr-modprobe.d/nvidia.conf"
-  printf '[main]\n# mine\nexclude = foo\n# >>> signed-nvidia managed block (do not edit) >>>\nexcludepkgs=foo,kernel*\n# <<< signed-nvidia managed block <<<\n' > "$T/dnf.conf"; cp "$T/dnf.conf" "$U/dnf.conf.before"
+  printf '[main]\n# mine\nexclude = foo\n# >>> nv-guardian managed block (do not edit) >>>\nexcludepkgs=foo,kernel*\n# <<< nv-guardian managed block <<<\n' > "$T/dnf.conf"; cp "$T/dnf.conf" "$U/dnf.conf.before"
   printf 'KVER=%s\nDRIVER_VER=610.1\nIMG_DIGEST=sha256:%s\n' "$OK_" "$(printf 'd%.0s' {1..64})" > "$T/state/state"; cp "$T/state/state" "$U/state.before"
   echo protected > "$U/protected.conf"; make_copy; machine_state > "$U/before"
 }
@@ -2087,13 +2084,13 @@ working_machine() {  # driver 610.1 on kernel 7.2.11, held, with its copy
 # shellcheck disable=SC2012  # plain file names
 all_back() { as_before && cmp "$T/dnf.conf" "$U/dnf.conf.before" && cmp "$T/state/state" "$U/state.before" && [[ -e $U/protected.conf && ! -e $T/state/undo && $(ls "$COPY/rpms" | wc -l) = 2 ]]; }
 not_started() { all_back && [[ ! -s $U/log ]]; }
-service_is() { [[ $(grep recover "$U/units" | tail -n1) == "$1 signed-nvidia-recover.service" ]]; }
+service_is() { [[ $(grep recover "$U/units" | tail -n1) == "$1 nv-guardian-recover.service" ]]; }
 recover() { sn "$T/up.sh" recover; }
 
 working_machine; update
 expect "update: exit 20, the new driver is in and its copy saved" eval '[[ $RC = 20 ]] && ls "$COPY/rpms" | grep -q 620.85.02 && ! ls "$COPY/rpms" | grep -q 610.1 && grep -q "^DRIVER_VER=620.85.02" "$T/state/state"'
 expect "update: the kernel goes in first, the old one stays the default until the end" eval '[[ $(grep -E "^(kernel first|default-was)" "$U/log" | paste -sd";") == "kernel first 4;default-was $OK_" ]] && grep -q "saved_entry=id-$UK" "$M/boot/grub2/grubenv"'
-expect "update: the service was on during it, and is off again" eval 'grep -qx "enable signed-nvidia-recover.service" "$U/units" && service_is disable && [[ ! -e $T/state/undo && ! -e $T/state/undo.done ]]'
+expect "update: the service was on during it, and is off again" eval 'grep -qx "enable nv-guardian-recover.service" "$U/units" && service_is disable && [[ ! -e $T/state/undo && ! -e $T/state/undo.done ]]'
 expect "update: the kernel and the swap are steps of their own" eval '[[ $(grep -oE "^@@PROGRESS[A-Z-]* [67] .*" <<<"$OUT" | paste -sd"|") == "@@PROGRESS 6 11 Installing the new kernel|@@PROGRESS 7 11 Replacing the old driver" ]]'
 expect "update: step 4 is the copy" grep -qx '@@PROGRESS 4 11 Saving a copy of your current driver' <<<"$OUT"
 expect "update: only one image downloaded" test "$(grep -c image "$U/fetched")" = 1
@@ -2130,7 +2127,7 @@ for why in cut-at-kernel killed cut-at-image; do
   expect "power cut ($why): the service is on" eval 'service_is enable && [[ -s $T/state/undo/update ]]'
   rm "${U:?}/${why:?}"; touch "$U/offline" "$U/offline-fedora" "$U/no-net"; recover
   expect "power cut ($why), next start, offline: everything as before, service off" eval '[[ $RC = 0 ]] && all_back && service_is disable && grep -qx RESULT=restored "$T/state/recovery"'
-  expect "power cut ($why): the cut-off run's work folder is gone" test -z "$(ls -d "$T"/tmp/signed-nvidia.* 2>/dev/null)"
+  expect "power cut ($why): the cut-off run's work folder is gone" test -z "$(ls -d "$T"/tmp/nv-guardian.* 2>/dev/null)"
 done
 sn "$T/up.sh" status --json
 expect "status tells the app about it" test "$(jqv '.recovery | "\(.result) \(.left | length) \(.at | length > 9)"')" = "restored 0 true"
@@ -2147,7 +2144,7 @@ expect "an update by hand puts it right, also if it then stops" eval '[[ $RC = 4
 working_machine; touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-image"; touch "$U/back-fails"; recover
 expect "the recovery fails: exit 44, 'incomplete' with what's missing, one try only" eval '[[ $RC = 44 ]] && grep -qx RESULT=incomplete "$T/state/recovery" && grep -q "^LEFT=The package" "$T/state/recovery" && service_is disable && [[ -e $T/state/undo/tried ]]'
 # shellcheck disable=SC2034  # used inside eval
-UNIT="$HERE/../systemd/signed-nvidia-recover.service"
+UNIT="$HERE/../systemd/nv-guardian-recover.service"
 # The message on the startup screen.
 cut_for_recovery() { working_machine; touch "$U/cut-at-image"; update 2>/dev/null; rm "${U:?}/cut-at-image"; }
 MSG="--text=NV Guardian is restoring your previous driver. Don't turn off your computer."
@@ -2167,11 +2164,11 @@ printf 'sleep() { :; }\nnetwork_works() { echo x >> "$U/asked"; (( $(wc -l < "$U
 cut_for_recovery; touch "$U/old-image"; echo x >> "$COPY/rpms/nvidia-driver-610.1-1.fc45.x86_64.rpm"; sn "$T/up-slownet.sh" recover
 expect "startup: waits a moment for the network" eval '[[ $RC = 0 && $(wc -l < "$U/asked") = 3 ]] && all_back'
 expect "the service keeps the startup screen until it's done" eval 'grep -qx "Before=display-manager.service plymouth-quit.service plymouth-quit-wait.service" "$UNIT" && grep -q "^After=.*plymouth-start.service" "$UNIT"'
-expect "the service: only after a cut-off update, one try, can't hold up startup for good" eval 'grep -qx "ConditionPathExists=/var/lib/signed-nvidia/undo/update" "$UNIT" && grep -qx "ConditionPathExists=!/var/lib/signed-nvidia/undo/tried" "$UNIT" && grep -qx Restart=no "$UNIT" && grep -qx TimeoutStartSec=10min "$UNIT" && ! grep -qE "^(Requires|RequiredBy|FailureAction)=" "$UNIT"'
+expect "the service: only after a cut-off update, one try, can't hold up startup for good" eval 'grep -qx "ConditionPathExists=/var/lib/nv-guardian/undo/update" "$UNIT" && grep -qx "ConditionPathExists=!/var/lib/nv-guardian/undo/tried" "$UNIT" && grep -qx Restart=no "$UNIT" && grep -qx TimeoutStartSec=10min "$UNIT" && ! grep -qE "^(Requires|RequiredBy|FailureAction)=" "$UNIT"'
 working_machine; touch "$U/enable-fails"; update
 expect "the service can't be turned on: nothing changed" eval '[[ $RC = 42 ]] && not_started'
-working_machine; mkdir -p "$T/state/undo.done" "$COPY.new" "$T/tmp/signed-nvidia.abcd1234"; update
-expect "leftovers of a run cut off right at the end are cleaned up" eval '[[ $RC = 20 && ! -e $T/state/undo.done && ! -e $COPY.new && ! -e $T/tmp/signed-nvidia.abcd1234 ]]'
+working_machine; mkdir -p "$T/state/undo.done" "$COPY.new" "$T/tmp/nv-guardian.abcd1234"; update
+expect "leftovers of a run cut off right at the end are cleaned up" eval '[[ $RC = 20 && ! -e $T/state/undo.done && ! -e $COPY.new && ! -e $T/tmp/nv-guardian.abcd1234 ]]'
 
 # The copy itself.
 NVD="$COPY/rpms/nvidia-driver-610.1-1.fc45.x86_64.rpm"
@@ -2210,7 +2207,7 @@ expect "rpm wouldn't take the copy, confirmed: that step ends as skipped" eval '
 working_machine; sn "$T/up.sh" update --yes --progress --without-copy
 expect "a good copy: that step isn't skipped" eval '[[ $RC = 20 ]] && grep -q "^@@PROGRESS 4 " <<<"$OUT" && ! grep -q "^@@PROGRESS-SKIP 4 " <<<"$OUT"'
 working_machine; sn "$T/up.sh" update --yes --without-copy
-expect "--without-copy with a good copy: still uses it" eval '[[ $RC = 20 && ! -e $U/syslog ]] && grep -q "enable signed-nvidia-recover" "$U/units"'
+expect "--without-copy with a good copy: still uses it" eval '[[ $RC = 20 && ! -e $U/syslog ]] && grep -q "enable nv-guardian-recover" "$U/units"'
 working_machine; printf '%s\n' "${KP[@]/%/-$UK}" >> "$U/installed"; echo kernel > "$M/boot/vmlinuz-$UK"; echo "image $UK" > "$M/boot/initramfs-$UK.img"; echo "options ro" > "$M/boot/loader/entries/id-$UK.conf"; update
 expect "update, kernel already there: that step is skipped, not the swap" eval '[[ $RC = 20 ]] && grep -qx "@@PROGRESS-SKIP 6 11 Installing the new kernel" <<<"$OUT" && grep -qx "@@PROGRESS 7 11 Replacing the old driver" <<<"$OUT"'
 for args in "update --auto --without-copy" "status --without-copy"; do
@@ -2271,10 +2268,10 @@ for why in bad-signature unsigned-image; do
   expect "image check fails ($why): refused (exit 41), nothing changed" eval '[[ $RC = 41 ]] && untouched'
 done
 for conf in "VERIFY_IMAGE=off" "TEST_NO_GPU=1"; do
-  echo "$conf" > "$M/signed-nvidia.conf"; new_machine; offer koji fedora; touch "$U/bad-signature"; update
+  echo "$conf" > "$M/nv-guardian.conf"; new_machine; offer koji fedora; touch "$U/bad-signature"; update
   expect "$conf doesn't skip the image check" eval '[[ $RC = 41 ]] && untouched'
 done
-rm -f "$M/signed-nvidia.conf"
+rm -f "$M/nv-guardian.conf"
 sed 's/^skopeo() {/unused_skopeo() {/' "$T/up.sh" > "$T/up-noskopeo.sh"
 new_machine; offer koji fedora; sn "$T/up-noskopeo.sh" update --yes
 expect "checking tool missing: refused (exit 41), nothing changed" eval '[[ $RC = 41 ]] && untouched'
@@ -2288,7 +2285,7 @@ expect "can-install: no (exit 40)" test "$RC $(jqv .can_install)" = "40 false"
 new_machine; touch "$U/offline-fedora"; sn "$T/up.sh" can-install --json
 expect "can-install: unknown when offline" test "$RC $(jqv .can_install)" = "1 null"
 expect "can-install changes nothing" untouched
-expect "no work folders left behind" test -z "$(ls -d "$T"/tmp/signed-nvidia.* 2>/dev/null)"
+expect "no work folders left behind" test -z "$(ls -d "$T"/tmp/nv-guardian.* 2>/dev/null)"
 
 # ---------------------------------------------------------------------------
 echo "# check and status on a fake machine"
@@ -2364,7 +2361,7 @@ printf 'ENROLL=boot-G\nENROLL_AKMODS=boot-H\n' > "$T/state/requests"
 sn "$T/hidden.sh" status --json
 expect "no root, only the akmods key queued in this boot: unknown" test "$(pend)" = "null,null"
 rm -rf "$M/efi/efivars" "$T/state/requests"
-printf 'TEST_NO_GPU=1\n' > "$M/signed-nvidia.conf"
+printf 'TEST_NO_GPU=1\n' > "$M/nv-guardian.conf"
 sn "$T/healthy.sh" status --json
 expect "settings file comes from the fake machine" test "$(jqv .test_no_gpu)" = true
 printf 'source "$SN_T/healthy.sh"\nNVIDIA_VERSION_FILE="$SN_T/smi_version"\nnvidia-smi() { return 9; }\n' > "$T/smi.sh"
@@ -2372,7 +2369,7 @@ rm -f "$T/smi_version"; sn "$T/smi.sh" status --json
 expect "no driver loaded: not a driver/library mismatch" test "$(jqv .driver_library_mismatch)" = false
 echo 620.85.02 > "$T/smi_version"; sn "$T/smi.sh" status --json
 expect "driver loaded, nvidia-smi fails: mismatch" test "$(jqv .driver_library_mismatch)" = true
-rm -f "$M/signed-nvidia.conf"
+rm -f "$M/nv-guardian.conf"
 sn - kargs --json
 expect "kargs --json on the fake machine: all present" test "$(jqv '.running_missing|length')" = 0
 

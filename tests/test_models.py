@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Parsing signed-nvidia JSON, including broken and offline cases."""
+"""Parsing nv-guardian-cli JSON, including broken and offline cases."""
 
 import json
 
 from conftest import FIXTURES
-from nvidia_guardian.models import (
+from nv_guardian.models import (
     AvailableInfo,
     CheckResult,
     StatusInfo,
@@ -67,7 +67,7 @@ def test_check_parsing_and_failures():
     ck = CheckResult.from_dict(json.loads((FIXTURES / "setup-incomplete" / "check.json").read_text()))
     assert ck.overall == "fail"
     assert [i.id for i in ck.failures] == ["foreign_mok", "kargs"]
-    assert ck.failures[1].fix_hint == "sudo signed-nvidia kargs --apply"
+    assert ck.failures[1].fix_hint == "sudo nv-guardian-cli kargs --apply"
 
 
 def test_check_ignores_malformed_items():

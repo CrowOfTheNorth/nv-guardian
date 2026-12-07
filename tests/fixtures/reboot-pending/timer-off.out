@@ -1,1 +1,1 @@
-Removed '/etc/systemd/system/timers.target.wants/signed-nvidia-check.timer'.
+Removed '/etc/systemd/system/timers.target.wants/nv-guardian-check.timer'.

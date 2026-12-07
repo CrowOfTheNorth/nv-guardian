@@ -15,16 +15,16 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.gui-scripts]
-nv-guardian = "nvidia_guardian.app:main"
+nv-guardian = "nv_guardian.app:main"
 
 [tool.setuptools.dynamic]
-version = { attr = "nvidia_guardian.__version__" }
+version = { attr = "nv_guardian.__version__" }
 
 [tool.setuptools.packages.find]
-include = ["nvidia_guardian*"]
+include = ["nv_guardian*"]
 
 [tool.setuptools.package-data]
-nvidia_guardian = ["assets/nv-guardian-[0-9]*.png", "assets/mok/*.svg"]  # not the -source.png master
+nv_guardian = ["assets/nv-guardian-[0-9]*.png", "assets/mok/*.svg"]  # not the -source.png master
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

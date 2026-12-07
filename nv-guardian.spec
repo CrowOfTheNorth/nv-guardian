@@ -4,10 +4,8 @@
 # The test suite runs offscreen (no display needed); --without tests skips it.
 %bcond tests 1
 
-# nvidia_guardian.__version__ is 0.2.0.dev0; RPM spells a pre-release ~dev0.
+# nv_guardian.__version__ is 0.2.0.dev0; RPM spells a pre-release ~dev0.
 %global pyversion 0.2.0.dev0
-# signed-nvidia is its own source repo, built into this package.
-%global sn_version 0.5.0
 # Never a name starting with "nvidia" in /usr/bin: SELinux would run it as the X server.
 %global app_id nv-guardian
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
@@ -21,7 +19,6 @@ URL:            https://github.com/CrowOfTheNorth/nv-guardian
 Vendor:         CrowOfTheNorth
 Packager:       CrowOfTheNorth <https://github.com/CrowOfTheNorth>
 Source0:        %{name}-%{pyversion}.tar.gz
-Source1:        signed-nvidia-%{sn_version}.tar.gz
 BuildArch:      noarch
 
 BuildRequires:  python3-devel
@@ -37,7 +34,7 @@ BuildRequires:  python3-pytest
 BuildRequires:  python3-pyside6
 BuildRequires:  python3-qrcode
 BuildRequires:  qt6-qtsvg
-# signed-nvidia's tests: the only real programs they use (REAL_TOOLS in
+# nv-guardian-cli's tests: the only real programs they use (REAL_TOOLS in
 # its tests/run.sh), plus dnf5.
 BuildRequires:  bash
 BuildRequires:  coreutils
@@ -62,7 +59,7 @@ Requires:       polkit
 # notify-send: popups with buttons, and every other notification.
 Requires:       libnotify
 Requires:       hicolor-icon-theme
-# ---- signed-nvidia (the backend, built in) ----
+# ---- nv-guardian-cli (the backend, built in) ----
 Requires:       bash
 Requires:       coreutils
 Requires:       util-linux-core
@@ -93,16 +90,12 @@ Requires:       sudo
 Requires:       systemd
 %{?systemd_requires}
 
-# The first test builds had signed-nvidia as a package of its own.
-Provides:       signed-nvidia = %{sn_version}
-Obsoletes:      signed-nvidia < 0.4.1
-
 %description
 NV Guardian sets up and updates the NVIDIA driver built and signed by
 Universal Blue, so Secure Boot stays on and anti-cheat games such as Fortnite
 can start on Fedora KDE. It sits in the system tray, checks for new drivers,
 asks before installing anything and walks you through setup. It includes
-signed-nvidia, the command-line tool that does the work. Installing this
+nv-guardian-cli, the command-line tool that does the work. Installing this
 package changes nothing on its own; the driver switch only happens in setup.
 
 Open NV Guardian from your app menu. To remove it completely and put another
@@ -110,7 +103,7 @@ driver back, use "Uninstall NV Guardian" in the app menu. While the signed
 driver is installed, dnf and Discover refuse to remove this package.
 
 %prep
-%autosetup -n %{name}-%{pyversion} -a 1
+%autosetup -n %{name}-%{pyversion}
 
 %generate_buildrequires
 %pyproject_buildrequires
@@ -120,13 +113,13 @@ driver is installed, dnf and Discover refuse to remove this package.
 
 %install
 %pyproject_install
-%pyproject_save_files nvidia_guardian
+%pyproject_save_files nv_guardian
 
-# signed-nvidia: the script, the daily check timer, the Flatpak oneshot.
-%make_install -C signed-nvidia-%{sn_version} PREFIX=%{_prefix} SBINDIR=%{_sbindir} UNITDIR=%{_unitdir}
-install -Dpm0644 signed-nvidia-%{sn_version}/packaging/80-signed-nvidia.preset \
-  %{buildroot}%{_presetdir}/80-signed-nvidia.preset
-cp -p signed-nvidia-%{sn_version}/README.md README.signed-nvidia.md
+# nv-guardian-cli: the script, the daily check timer, the Flatpak oneshot.
+%make_install -C backend PREFIX=%{_prefix} SBINDIR=%{_sbindir} UNITDIR=%{_unitdir}
+install -Dpm0644 backend/packaging/80-nv-guardian.preset \
+  %{buildroot}%{_presetdir}/80-nv-guardian.preset
+cp -p backend/README.md README.nv-guardian-cli.md
 
 # The root helpers and their polkit policy (the policy names these exact paths).
 install -Dpm0755 helper/nv-guardian-helper %{buildroot}%{_libexecdir}/%{app_id}/helper
@@ -144,7 +137,7 @@ install -Dpm0644 data/%{metainfo_id}.metainfo.xml \
 
 # The icon in the hicolor theme, named after the app id.
 for size in 16 22 24 32 48 64 128 256 512; do
-  install -Dpm0644 nvidia_guardian/assets/nv-guardian-${size}.png \
+  install -Dpm0644 nv_guardian/assets/nv-guardian-${size}.png \
     %{buildroot}%{_datadir}/icons/hicolor/${size}x${size}/apps/%{app_id}.png
 done
 
@@ -158,7 +151,7 @@ bash tools/check_labels.sh %{buildroot}
 %if %{with tests}
 export QT_QPA_PLATFORM=offscreen
 %pytest -q tests
-make -C signed-nvidia-%{sn_version} test
+make -C backend test
 %endif
 
 # The scriptlets only handle systemd units. Installing or removing the package
@@ -166,11 +159,11 @@ make -C signed-nvidia-%{sn_version} test
 # the guided uninstall's job. The autostart entry is written per user by the
 # app itself (Settings / setup).
 %post
-%systemd_post signed-nvidia-check.timer signed-nvidia-flatpak.service signed-nvidia-recover.service
+%systemd_post nv-guardian-check.timer nv-guardian-flatpak.service nv-guardian-recover.service
 
 %preun
 # Only reached by a forced removal: dnf refuses while protected.d names us.
-if [ "$1" -eq 0 ] && [ -e /var/lib/signed-nvidia/state ]; then
+if [ "$1" -eq 0 ] && [ -e /var/lib/nv-guardian/state ]; then
   cat >&2 <<'MSG' || :
 NV Guardian is being removed while it still manages your NVIDIA driver.
 The hold on kernel and driver updates in /etc/dnf/dnf.conf stays in place,
@@ -178,10 +171,10 @@ so a kernel update can't arrive without a matching signed driver.
 To finish properly, install NV Guardian again and use "Uninstall NV Guardian".
 MSG
 fi
-%systemd_preun signed-nvidia-check.timer signed-nvidia-check.service signed-nvidia-flatpak.service signed-nvidia-recover.service
+%systemd_preun nv-guardian-check.timer nv-guardian-check.service nv-guardian-flatpak.service nv-guardian-recover.service
 
 %postun
-%systemd_postun signed-nvidia-check.timer signed-nvidia-flatpak.service signed-nvidia-recover.service
+%systemd_postun nv-guardian-check.timer nv-guardian-flatpak.service nv-guardian-recover.service
 # The protection only names this package; once it's gone, so is its reason.
 if [ "$1" -eq 0 ]; then
   rm -f /etc/dnf/protected.d/nv-guardian.conf || :
@@ -189,7 +182,7 @@ fi
 
 %files -f %{pyproject_files}
 %license LICENSE
-%doc README.md README.signed-nvidia.md
+%doc README.md README.nv-guardian-cli.md
 %{_bindir}/%{app_id}
 %{_libexecdir}/%{app_id}/
 %{_datadir}/polkit-1/actions/org.katahdin.nv-guardian.policy
@@ -197,12 +190,12 @@ fi
 %{_datadir}/applications/uninstall-%{app_id}.desktop
 %{_metainfodir}/%{metainfo_id}.metainfo.xml
 %{_datadir}/icons/hicolor/*/apps/%{app_id}.png
-%{_sbindir}/signed-nvidia
-%{_unitdir}/signed-nvidia-check.service
-%{_unitdir}/signed-nvidia-check.timer
-%{_unitdir}/signed-nvidia-flatpak.service
-%{_unitdir}/signed-nvidia-recover.service
-%{_presetdir}/80-signed-nvidia.preset
+%{_sbindir}/nv-guardian-cli
+%{_unitdir}/nv-guardian-check.service
+%{_unitdir}/nv-guardian-check.timer
+%{_unitdir}/nv-guardian-flatpak.service
+%{_unitdir}/nv-guardian-recover.service
+%{_presetdir}/80-nv-guardian.preset
 
 %changelog
 * Sun Dec 06 2026 CrowOfTheNorth - 0.2.0~dev0-11

@@ -3,7 +3,7 @@
 
 import pytest
 
-from nvidia_guardian.versions import (
+from nv_guardian.versions import (
     bump_version,
     compare_versions,
     is_known_version,

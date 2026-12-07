@@ -5,7 +5,7 @@
 
 from datetime import datetime, timedelta, timezone
 
-from nvidia_guardian.settings import (
+from nv_guardian.settings import (
     Settings,
     autostart_enabled,
     autostart_path,
@@ -110,4 +110,4 @@ def test_autostart_default_command_runs_this_checkout(tmp_path, monkeypatch):
     path = tmp_path / "a.desktop"
     set_autostart(True, path)
     exec_line = next(l for l in path.read_text().splitlines() if l.startswith("Exec="))
-    assert "-m nvidia_guardian" in exec_line and "PYTHONPATH=" in exec_line
+    assert "-m nv_guardian" in exec_line and "PYTHONPATH=" in exec_line

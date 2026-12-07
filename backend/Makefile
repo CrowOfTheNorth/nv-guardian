@@ -5,66 +5,47 @@ PREFIX ?= /usr/local
 SBINDIR ?= $(PREFIX)/sbin
 UNITDIR ?= /etc/systemd/system
 
-VERSION := $(shell sed -n 's/^readonly PROG_VERSION="\(.*\)"/\1/p' signed-nvidia)
-DIST ?= $(CURDIR)/dist
-TARBALL := $(DIST)/signed-nvidia-$(VERSION).tar.gz
-TARBALL_REF ?= HEAD
-
 # The units name the installed script: /usr/local/sbin for "make install",
 # the RPM's %{_sbindir} (/usr/bin on Fedora 45) for the package.
-UNIT_SED := sed 's|/usr/local/sbin/signed-nvidia|$(SBINDIR)/signed-nvidia|'
+UNIT_SED := sed 's|/usr/local/sbin/nv-guardian-cli|$(SBINDIR)/nv-guardian-cli|'
 
-.PHONY: install install-auto-update uninstall lint test tarball version clean
+.PHONY: install install-auto-update uninstall lint test
 
 # Installs the tool and the daily *check* timer (never installs drivers).
-# Enable the timer with: sudo signed-nvidia timer on
+# Enable the timer with: sudo nv-guardian-cli timer on
 install:
-	install -Dm0755 signed-nvidia $(DESTDIR)$(SBINDIR)/signed-nvidia
+	install -Dm0755 nv-guardian-cli $(DESTDIR)$(SBINDIR)/nv-guardian-cli
 	install -d $(DESTDIR)$(UNITDIR)
-	$(UNIT_SED) systemd/signed-nvidia-check.service > $(DESTDIR)$(UNITDIR)/signed-nvidia-check.service
-	install -m0644 systemd/signed-nvidia-check.timer $(DESTDIR)$(UNITDIR)/signed-nvidia-check.timer
-	$(UNIT_SED) systemd/signed-nvidia-flatpak.service > $(DESTDIR)$(UNITDIR)/signed-nvidia-flatpak.service
-	$(UNIT_SED) systemd/signed-nvidia-recover.service > $(DESTDIR)$(UNITDIR)/signed-nvidia-recover.service
-	chmod 0644 $(DESTDIR)$(UNITDIR)/signed-nvidia-check.service $(DESTDIR)$(UNITDIR)/signed-nvidia-flatpak.service $(DESTDIR)$(UNITDIR)/signed-nvidia-recover.service
-	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload; systemctl enable signed-nvidia-flatpak.service; fi
-	@echo "Installed. Next: signed-nvidia check"
+	$(UNIT_SED) systemd/nv-guardian-check.service > $(DESTDIR)$(UNITDIR)/nv-guardian-check.service
+	install -m0644 systemd/nv-guardian-check.timer $(DESTDIR)$(UNITDIR)/nv-guardian-check.timer
+	$(UNIT_SED) systemd/nv-guardian-flatpak.service > $(DESTDIR)$(UNITDIR)/nv-guardian-flatpak.service
+	$(UNIT_SED) systemd/nv-guardian-recover.service > $(DESTDIR)$(UNITDIR)/nv-guardian-recover.service
+	chmod 0644 $(DESTDIR)$(UNITDIR)/nv-guardian-check.service $(DESTDIR)$(UNITDIR)/nv-guardian-flatpak.service $(DESTDIR)$(UNITDIR)/nv-guardian-recover.service
+	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload; systemctl enable nv-guardian-flatpak.service; fi
+	@echo "Installed. Next: nv-guardian-cli check"
 
 # Optional: unattended installs. Not installed by default.
 install-auto-update:
 	install -d $(DESTDIR)$(UNITDIR)
-	$(UNIT_SED) systemd/signed-nvidia-update.service > $(DESTDIR)$(UNITDIR)/signed-nvidia-update.service
-	chmod 0644 $(DESTDIR)$(UNITDIR)/signed-nvidia-update.service
-	install -Dm0644 systemd/signed-nvidia-update.timer $(DESTDIR)$(UNITDIR)/signed-nvidia-update.timer
+	$(UNIT_SED) systemd/nv-guardian-update.service > $(DESTDIR)$(UNITDIR)/nv-guardian-update.service
+	chmod 0644 $(DESTDIR)$(UNITDIR)/nv-guardian-update.service
+	install -Dm0644 systemd/nv-guardian-update.timer $(DESTDIR)$(UNITDIR)/nv-guardian-update.timer
 	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload; fi
-	@echo "Installed. Enable with: sudo systemctl enable --now signed-nvidia-update.timer"
+	@echo "Installed. Enable with: sudo systemctl enable --now nv-guardian-update.timer"
 
 uninstall:
-	-systemctl disable --now signed-nvidia-check.timer signed-nvidia-update.timer signed-nvidia-flatpak.service signed-nvidia-recover.service
-	rm -f $(DESTDIR)$(SBINDIR)/signed-nvidia
-	rm -f $(DESTDIR)$(UNITDIR)/signed-nvidia-check.service $(DESTDIR)$(UNITDIR)/signed-nvidia-check.timer
-	rm -f $(DESTDIR)$(UNITDIR)/signed-nvidia-update.service $(DESTDIR)$(UNITDIR)/signed-nvidia-update.timer
-	rm -f $(DESTDIR)$(UNITDIR)/signed-nvidia-flatpak.service $(DESTDIR)$(UNITDIR)/signed-nvidia-recover.service
+	-systemctl disable --now nv-guardian-check.timer nv-guardian-update.timer nv-guardian-flatpak.service nv-guardian-recover.service
+	rm -f $(DESTDIR)$(SBINDIR)/nv-guardian-cli
+	rm -f $(DESTDIR)$(UNITDIR)/nv-guardian-check.service $(DESTDIR)$(UNITDIR)/nv-guardian-check.timer
+	rm -f $(DESTDIR)$(UNITDIR)/nv-guardian-update.service $(DESTDIR)$(UNITDIR)/nv-guardian-update.timer
+	rm -f $(DESTDIR)$(UNITDIR)/nv-guardian-flatpak.service $(DESTDIR)$(UNITDIR)/nv-guardian-recover.service
 	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload; fi
-	@echo "Removed the tool. Your driver and the dnf hold are untouched; run 'sudo signed-nvidia restore' first if you want RPM Fusion back."
+	@echo "Removed the tool. Your driver and the dnf hold are untouched; run 'sudo nv-guardian-cli restore' first if you want RPM Fusion back."
 
 lint:
-	shellcheck signed-nvidia tests/run.sh tests/harness.sh
-	bash -n signed-nvidia
+	shellcheck nv-guardian-cli tests/run.sh tests/harness.sh
+	bash -n nv-guardian-cli
 
 # Offline: no root, no network, no system changes.
 test:
 	bash tests/run.sh
-
-# ---- Source tarball for NV Guardian's RPM --------------------------------------
-# signed-nvidia has no package of its own: nv-guardian.spec (in the nv-guardian
-# repo) builds it in. Made from the last commit, never from uncommitted files.
-tarball:
-	@git diff --quiet HEAD || echo "warning: uncommitted signed-nvidia changes are NOT in the tarball (it's made from $(TARBALL_REF))"
-	mkdir -p $(DIST)
-	git archive --format=tar.gz --prefix=signed-nvidia-$(VERSION)/ -o $(TARBALL) $(TARBALL_REF)
-
-version:
-	@echo $(VERSION)
-
-clean:
-	rm -rf $(DIST)

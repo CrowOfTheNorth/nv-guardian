@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 from conftest import FIXTURES, wait_until
-from nvidia_guardian.backend import parse_progress
-from nvidia_guardian.constants import (
+from nv_guardian.backend import parse_progress
+from nv_guardian.constants import (
     EXIT_NO_COPY,
     NO_COPY_ANYWAY,
     NO_COPY_QUESTION,
@@ -20,9 +20,9 @@ from nvidia_guardian.constants import (
     NO_COPY_REPAIR_STOPPED,
     NO_COPY_SHORT,
 )
-from nvidia_guardian.ui.notifications import NotificationManager, action_args
-from nvidia_guardian.ui.progress import STEP_COMPLETED, STEP_IN_PROGRESS, STEP_PAUSED, STEP_SKIPPED, WAITING_TEXT, ProgressPanel
-from nvidia_guardian.ui.update_page import (
+from nv_guardian.ui.notifications import NotificationManager, action_args
+from nv_guardian.ui.progress import STEP_COMPLETED, STEP_IN_PROGRESS, STEP_PAUSED, STEP_SKIPPED, WAITING_TEXT, ProgressPanel
+from nv_guardian.ui.update_page import (
     END_FAILED,
     END_REBOOT,
     END_WAITING,
@@ -266,7 +266,7 @@ def test_summary_is_the_status_not_the_offer(qapp, app_env):  # noqa: F811
 # ---- notifications --------------------------------------------------------------
 
 def test_restored_offers_the_update_once(qapp, app_env):  # noqa: F811
-    from nvidia_guardian.snapshot import RECOVERED
+    from nv_guardian.snapshot import RECOVERED
     from test_update_rollback import AT, set_status
 
     ctl, _, notes, _, messages, d = app_env("up-to-date")
@@ -318,7 +318,7 @@ def test_no_reboot_in_what_users_read():
     import ast
 
     found = []
-    for path in (Path(__file__).resolve().parent.parent / "nvidia_guardian").rglob("*.py"):
+    for path in (Path(__file__).resolve().parent.parent / "nv_guardian").rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         skip = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}  # docstrings
         for n in ast.walk(tree):

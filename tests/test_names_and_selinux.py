@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from nvidia_guardian import app, selinux, settings
-from nvidia_guardian.constants import APP_ID, CHECK_HELPER_PATH, HELPER_PATH
+from nv_guardian import app, selinux, settings
+from nv_guardian.constants import APP_ID, CHECK_HELPER_PATH, HELPER_PATH
 
 REPO = Path(__file__).resolve().parents[1]
 XSERVER = "unconfined_u:unconfined_r:xserver_t:s0-s0:c0.c1023"
@@ -35,46 +35,58 @@ def test_nothing_is_installed_under_an_nvidia_name():
     assert APP_ID == "nv-guardian"
     assert HELPER_PATH == Path("/usr/libexec/nv-guardian/helper")
     assert CHECK_HELPER_PATH == Path("/usr/libexec/nv-guardian/check-helper")
-    assert re.search(r'^nv-guardian = "nvidia_guardian.app:main"$', (REPO / "pyproject.toml").read_text(), re.M)
+    assert re.search(r'^nv-guardian = "nv_guardian.app:main"$', (REPO / "pyproject.toml").read_text(), re.M)
     for name in ("nv-guardian.desktop", "uninstall-nv-guardian.desktop"):
         assert re.search(r"^Exec=nv-guardian --", (REPO / "data" / name).read_text(), re.M)
     policy = (REPO / "helper/org.katahdin.nv-guardian.policy").read_text()
     assert re.findall(r'action id="([^"]+)"', policy) == ["org.katahdin.nv-guardian.helper",
                                                          "org.katahdin.nv-guardian.check"]
-    for text in (policy, (REPO / "Makefile").read_text()):
-        assert "nvidia-guardian" not in text
     spec = (REPO / "nv-guardian.spec").read_text()
-    assert "nvidia-guardian" not in spec.split("%changelog")[0]
     assert "tools/check_labels.sh %{buildroot}" in spec
 
 
-def test_old_files_move_to_the_new_name(fake_machine):
-    config, state, cache = (Path(os.environ[f"XDG_{k}_HOME"]) for k in ("CONFIG", "STATE", "CACHE"))
-    for base, name in ((config, "settings.json"), (state, "guardian.log"), (cache, "x")):
-        (base / "nvidia-guardian").mkdir()
-        (base / "nvidia-guardian" / name).write_text('{"default_snooze_days": 7, "setup_complete": true}')
-    old = config / "autostart/nvidia-guardian.desktop"
-    old.parent.mkdir()
-    old.write_text("[Desktop Entry]\nExec=/usr/bin/nvidia-guardian\n")
-    launcher = Path(os.environ["PATH"]) / "nv-guardian"
-    launcher.write_text("#!/bin/sh\n")
-    launcher.chmod(0o755)
-    assert len(settings.take_over_old_files()) == 4
-    s = settings.load_settings()
-    assert s.default_snooze_days == 7 and s.setup_complete
-    assert (state / "nv-guardian/guardian.log").is_file() and (cache / "nv-guardian/x").is_file()
-    assert not old.exists() and f"Exec={launcher}\n" in settings.autostart_path().read_text()
-    assert settings.take_over_old_files() == []  # only once
+# The names used before everything became nv-guardian, spelled so that this file passes.
+OLD_NAMES = re.compile("signed" + r"[-_]nvidia|nvidia" + r"[-_]guardian")
+HISTORY = {"docs/CURRENT_STATE.md", "docs/REBUILD_PLAN.md"}  # what there was before the rebuild, and the plan for it
 
 
-def test_old_files_never_replace_new_ones(fake_machine):
-    config = Path(os.environ["XDG_CONFIG_HOME"])
-    for name, days in (("nvidia-guardian", 7), ("nv-guardian", 3)):
-        (config / name).mkdir()
-        (config / name / "settings.json").write_text(f'{{"default_snooze_days": {days}}}')
-    settings.take_over_old_files()
-    assert settings.load_settings().default_snooze_days == 3
-    assert not settings.autostart_enabled()  # it was off, so it stays off
+def project_files():
+    """Everything that's in git; in a source tarball (the RPM build), every file."""
+    if (REPO / ".git").exists() and shutil.which("git", path="/usr/bin"):
+        out = subprocess.run(["/usr/bin/git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, check=True)
+        return [n for n in out.stdout.decode().split("\0") if n and (REPO / n).is_file()]
+    top = ("backend", "data", "docs", "helper", "nv_guardian", "tests", "tools")
+    return [str(p.relative_to(REPO)) for p in [*REPO.glob("*.*"), REPO / "Makefile",
+                                               *(p for d in top for p in (REPO / d).rglob("*"))]
+            if p.is_file() and "__pycache__" not in p.parts]
+
+
+def test_the_old_names_are_gone():
+    found = []
+    for name in project_files():
+        if OLD_NAMES.search(name):
+            found.append(name)
+        if name in HISTORY:
+            continue
+        text = (REPO / name).read_bytes().decode("utf-8", "replace")
+        if name == "nv-guardian.spec":
+            text = text.split("%changelog")[0]
+        found += [f"{name}:{n}: {line[:120]}" for n, line in enumerate(text.splitlines(), 1) if OLD_NAMES.search(line.lower())]
+    assert found == []
+
+
+def test_private_notes_are_not_in_git():
+    assert [n for n in project_files() if Path(n).name in ("CLAUDE.md", "STATUS.md")] == [] or not (REPO / ".git").exists()
+    ignored = (REPO / ".gitignore").read_text().splitlines()
+    assert {"CLAUDE.md", "STATUS.md"} <= set(ignored)
+
+
+def test_one_version_number():
+    from nv_guardian import __version__
+
+    cli = (REPO / "backend/nv-guardian-cli").read_text()
+    assert re.search(r'^readonly PROG_VERSION="([^"]+)"', cli, re.M).group(1) == __version__
+    assert re.search(r"^%global pyversion (\S+)$", (REPO / "nv-guardian.spec").read_text(), re.M).group(1) == __version__
 
 
 # ---- the app --------------------------------------------------------------------------
@@ -97,7 +109,7 @@ def test_context_check(fake_machine):
 def test_app_stops_with_an_error_in_the_wrong_context(fake_machine, qapp, monkeypatch):
     from PySide6 import QtWidgets
 
-    from nvidia_guardian import backend
+    from nv_guardian import backend
 
     shown = []
     monkeypatch.setattr(QtWidgets, "QApplication", lambda argv: qapp)
@@ -158,8 +170,8 @@ def test_label_check_catches_a_special_label(tmp_path):
                               capture_output=True, text=True)
 
     assert check().returncode == 0
-    (root / "usr/bin/nvidia-guardian").write_text("")
+    (root / "usr/bin/nvidia-tool").write_text("")
     r = check()
-    assert r.returncode == 1 and "/usr/bin/nvidia-guardian would get xserver_exec_t" in r.stderr
+    assert r.returncode == 1 and "/usr/bin/nvidia-tool would get xserver_exec_t" in r.stderr
     rules.unlink()
     assert check().returncode == 2  # never passes without the rules

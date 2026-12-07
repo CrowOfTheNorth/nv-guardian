@@ -12,10 +12,10 @@ from test_phase4 import PW, app_env, open_restore, settle, started  # noqa: F401
 from test_release9 import to_summary
 
 from conftest import wait_until
-from nvidia_guardian import uninstall as un
-from nvidia_guardian.constants import NOTHING_CHANGED_TEXT
-from nvidia_guardian.ui import preview_card as pc
-from nvidia_guardian.uninstall import DRIVER_NOUVEAU, DRIVER_RPMFUSION, Preview, Program
+from nv_guardian import uninstall as un
+from nv_guardian.constants import NOTHING_CHANGED_TEXT
+from nv_guardian.ui import preview_card as pc
+from nv_guardian.uninstall import DRIVER_NOUVEAU, DRIVER_RPMFUSION, Preview, Program
 
 LEFT = ["18 of the 18 packages of the signed driver were removed.",
         "Updates for the kernel and the driver are still on hold."]
@@ -121,7 +121,7 @@ def test_both_pages_get_their_answer(qapp, started, monkeypatch):  # noqa: F811
 
 
 def test_steps_are_shown_while_it_runs(qapp, started):  # noqa: F811
-    from nvidia_guardian.backend import parse_progress
+    from nv_guardian.backend import parse_progress
 
     ctl, _ = started("uninstall")
     step = parse_progress("@@PROGRESS 2 5 Building the driver for this computer")

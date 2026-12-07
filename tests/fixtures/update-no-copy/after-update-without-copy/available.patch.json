@@ -10,6 +10,6 @@
   "image": "ghcr.io/ublue-os/akmods-nvidia-open:main-45",
   "held_since": null,
   "held_days": null,
-  "note": "installed by signed-nvidia update",
+  "note": "installed by nv-guardian-cli update",
   "error": null
 }

@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from conftest import FIXTURES, wait_until
-from nvidia_guardian.backend import (
+from nv_guardian.backend import (
     CHECK_ACTION,
     DEV_CHECK_HELPER,
     DEV_HELPER,
@@ -57,8 +57,8 @@ def test_parse_progress_rejects(line):
 # ---- backend objects ------------------------------------------------------------
 
 def test_real_backend_commands(tmp_path):
-    b = RealBackend(Path("/usr/local/sbin/signed-nvidia"), Path("/usr/libexec/nv-guardian/helper"))
-    assert b.read_command("status") == Command("/usr/local/sbin/signed-nvidia", ("status", "--json"))
+    b = RealBackend(Path("/usr/local/sbin/nv-guardian-cli"), Path("/usr/libexec/nv-guardian/helper"))
+    assert b.read_command("status") == Command("/usr/local/sbin/nv-guardian-cli", ("status", "--json"))
     assert b.action_command("update") == Command("pkexec", ("/usr/libexec/nv-guardian/helper", "update"))
     with pytest.raises(ValueError):
         b.action_command("rm -rf /")
@@ -75,7 +75,7 @@ def test_fake_backend_reads_fixtures():
     assert '"reboot_required": false' in b.read_fixture("status")
     assert b.read_fixture("nope") is None
     cmd = b.action_command("update")
-    assert cmd.args[:2] == ("-m", "nvidia_guardian.fake_helper")
+    assert cmd.args[:2] == ("-m", "nv_guardian.fake_helper")
     with pytest.raises(ValueError):
         b.action_command("self-update")
 
@@ -83,7 +83,7 @@ def test_fake_backend_reads_fixtures():
 def test_fake_helper_replays(tmp_path):
     (tmp_path / "update.out").write_text("@@PROGRESS 1 1 one\nhello\n")
     (tmp_path / "update.exit").write_text("20\n")
-    r = subprocess.run([sys.executable, "-m", "nvidia_guardian.fake_helper", str(tmp_path), "update"],
+    r = subprocess.run([sys.executable, "-m", "nv_guardian.fake_helper", str(tmp_path), "update"],
                        cwd=ROOT, capture_output=True, text=True, timeout=30,
                        env={**os.environ, "NG_FAKE_DELAY": "0"})
     assert r.returncode == 20
@@ -100,8 +100,8 @@ def test_helper_allowlist_matches_gui():
 
 def test_helper_maps_actions_to_fixed_argv():
     h = load_helper()
-    find = lambda: "/usr/local/sbin/signed-nvidia"  # noqa: E731
-    assert h.build_argv(["update"], find) == (None, ["/usr/local/sbin/signed-nvidia", "update", "--yes", "--progress"])
+    find = lambda: "/usr/local/sbin/nv-guardian-cli"  # noqa: E731
+    assert h.build_argv(["update"], find) == (None, ["/usr/local/sbin/nv-guardian-cli", "update", "--yes", "--progress"])
     assert h.build_argv(["setup"], find)[1][1:] == ["setup", "--password-stdin"]
     assert h.build_argv(["mok-cleanup"], find)[1][1:] == ["mok-cleanup", "--password-stdin", "--yes", "--progress"]
     assert h.build_argv(["kargs"], find)[1][1:] == ["kargs", "--apply"]
@@ -120,7 +120,7 @@ def test_helper_maps_actions_to_fixed_argv():
 ])
 def test_helper_refuses(argv):
     h = load_helper()
-    code, cmd = h.build_argv(argv, lambda: "/usr/local/sbin/signed-nvidia")
+    code, cmd = h.build_argv(argv, lambda: "/usr/local/sbin/nv-guardian-cli")
     assert code == h.EX_USAGE and cmd is None
 
 
@@ -138,34 +138,34 @@ def test_helper_no_backend():
 
 def test_helper_requires_root_owned_backend(tmp_path):
     h = load_helper()
-    mine = tmp_path / "signed-nvidia"
+    mine = tmp_path / "nv-guardian-cli"
     mine.write_text("#!/bin/sh\n")
     mine.chmod(0o755)
     # A file owned by the test user is never "safe", whatever its mode.
     assert not h.is_safe_root_file(str(mine))
     # Root-owned, in a root-owned dir: faked, so it never depends on this machine.
     def root_stat(path):
-        st = os.stat(mine if path.endswith("signed-nvidia") else tmp_path)
+        st = os.stat(mine if path.endswith("nv-guardian-cli") else tmp_path)
         return os.stat_result((st.st_mode & ~0o022,) + (st.st_ino, st.st_dev, st.st_nlink, 0)
                               + tuple(st)[5:])
     assert h.is_safe_root_file(str(mine), stat_fn=root_stat)
     group_writable = lambda p: os.stat_result((root_stat(p).st_mode | 0o020,) + tuple(root_stat(p))[1:])  # noqa: E731
     assert not h.is_safe_root_file(str(mine), stat_fn=group_writable)
     # Installed copy: no dev fallback.
-    assert h.find_signed_nvidia(h.INSTALLED_HELPER, candidates=(str(mine),)) is None
+    assert h.find_cli(h.INSTALLED_HELPER, candidates=(str(mine),)) is None
 
 
 def test_helper_dev_fallback_warns(tmp_path, capsys):
     h = load_helper()
-    repo = tmp_path / "nvidia-guardian-v2"
+    repo = tmp_path / "nv-guardian"
     (repo / "helper").mkdir(parents=True)
     helper = repo / "helper" / "nv-guardian-helper"
     helper.write_text("")
-    dev = tmp_path / "signed-nvidia" / "signed-nvidia"
+    dev = repo / "backend" / "nv-guardian-cli"
     dev.parent.mkdir()
     dev.write_text("#!/bin/sh\n")
     dev.chmod(0o755)
-    assert h.find_signed_nvidia(str(helper), candidates=()) == str(dev)
+    assert h.find_cli(str(helper), candidates=()) == str(dev)
     assert "WARNING" in capsys.readouterr().err
 
 
@@ -213,7 +213,7 @@ def test_polkit_policy():
 
 # ---- check helper (no password) -----------------------------------------------------
 
-# Runs the real check helper file as if it were root and signed-nvidia were
+# Runs the real check helper file as if it were root and nv-guardian-cli were
 # installed, with a stand-in that records how it was started.
 RUN_CHECK_HELPER = """
 import os, runpy, sys
@@ -221,11 +221,11 @@ helper, stub = sys.argv[1:3]
 sys.argv = [helper, *sys.argv[3:]]
 real_stat, real_execve = os.stat, os.execve
 def as_root(path, **kw):
-    st = list(real_stat(stub if path == "/usr/bin/signed-nvidia" else path, **kw))
+    st = list(real_stat(stub if path == "/usr/bin/nv-guardian-cli" else path, **kw))
     st[0] &= ~0o022; st[4] = 0
     return os.stat_result(st)
 def execve(path, argv, env):
-    assert path == argv[0] == "/usr/bin/signed-nvidia", (path, argv)
+    assert path == argv[0] == "/usr/bin/nv-guardian-cli", (path, argv)
     real_execve(stub, argv, env)
 os.geteuid = lambda: 0
 os.stat, os.access, os.execve = as_root, lambda *a: True, execve
@@ -273,7 +273,7 @@ def test_check_helper_can_only_check():
     h = load_helper(DEV_CHECK_HELPER)
     assert h.COMMAND == ("check-update", "--json")
     main = load_helper()
-    assert h.SIGNED_NVIDIA_PATHS == main.SIGNED_NVIDIA_PATHS and h.CLEAN_ENV == main.CLEAN_ENV
+    assert h.CLI_PATHS == main.CLI_PATHS and h.CLEAN_ENV == main.CLEAN_ENV
 
 
 def test_check_helper_needs_root_and_a_root_owned_backend(tmp_path, monkeypatch, capsys):
@@ -282,11 +282,11 @@ def test_check_helper_needs_root_and_a_root_owned_backend(tmp_path, monkeypatch,
     monkeypatch.setattr(h.os, "execve", lambda *a: started.append(a))
     monkeypatch.setattr(h.os, "geteuid", lambda: 1000)
     assert h.main() == h.EX_USAGE
-    mine = tmp_path / "signed-nvidia"
+    mine = tmp_path / "nv-guardian-cli"
     mine.write_text("#!/bin/sh\n")
     mine.chmod(0o777)  # not safe, whoever owns it
     monkeypatch.setattr(h.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(h, "SIGNED_NVIDIA_PATHS", (str(mine), str(tmp_path / "missing")))
+    monkeypatch.setattr(h, "CLI_PATHS", (str(mine), str(tmp_path / "missing")))
     assert h.main() == h.EX_BACKEND
     assert not started and "not found as a root-owned file" in capsys.readouterr().err
 
@@ -305,7 +305,7 @@ def test_check_goes_to_the_check_helper_and_nothing_else():
 # ---- QProcess runners ---------------------------------------------------------------
 
 def _run_action(qapp, backend, action):
-    from nvidia_guardian.ui.processes import ActionRunner
+    from nv_guardian.ui.processes import ActionRunner
 
     runner = ActionRunner()
     lines, progress, done = [], [], []
@@ -339,7 +339,7 @@ def test_action_runner_failure_exit(qapp, scenario):
 
 
 def test_action_runner_missing_program(qapp):
-    from nvidia_guardian.ui.processes import EXIT_NOT_STARTED, ActionRunner
+    from nv_guardian.ui.processes import EXIT_NOT_STARTED, ActionRunner
 
     runner = ActionRunner()
     done = []
@@ -351,7 +351,7 @@ def test_action_runner_missing_program(qapp):
 
 
 def test_action_runner_passes_stdin(qapp, tmp_path):
-    from nvidia_guardian.ui.processes import ActionRunner
+    from nv_guardian.ui.processes import ActionRunner
 
     runner = ActionRunner()
     lines, done = [], []
@@ -362,7 +362,7 @@ def test_action_runner_passes_stdin(qapp, tmp_path):
 
 
 def test_snapshot_loader_fake(qapp, scenario):
-    from nvidia_guardian.ui.processes import SnapshotLoader
+    from nv_guardian.ui.processes import SnapshotLoader
 
     loader = SnapshotLoader(FakeBackend(scenario("reboot-pending")))
     got = []
@@ -370,14 +370,14 @@ def test_snapshot_loader_fake(qapp, scenario):
     loader.load()
     assert wait_until(qapp, lambda: got)
     assert got[0].status.reboot_required is True and got[0].check.overall == "pass"
-    assert got[0].available.note == "installed by signed-nvidia update"
+    assert got[0].available.note == "installed by nv-guardian-cli update"
 
 
 def test_snapshot_loader_runs_commands(qapp, tmp_path):
-    """Real backend path, with a stub signed-nvidia (status exits 20, check prints junk)."""
-    from nvidia_guardian.ui.processes import SnapshotLoader
+    """Real backend path, with a stub nv-guardian-cli (status exits 20, check prints junk)."""
+    from nv_guardian.ui.processes import SnapshotLoader
 
-    stub = tmp_path / "signed-nvidia"
+    stub = tmp_path / "nv-guardian-cli"
     stub.write_text('#!/bin/sh\nif [ "$1" = status ]; then echo \'{"reboot_required": true}\'; exit 20; fi\n'
                     'echo "not json"; exit 30\n')
     stub.chmod(0o755)

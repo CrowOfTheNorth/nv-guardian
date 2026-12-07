@@ -9,8 +9,8 @@ import json
 import pytest
 
 from conftest import wait_until
-from nvidia_guardian.backend import HELPER_ACTIONS
-from nvidia_guardian.constants import (
+from nv_guardian.backend import HELPER_ACTIONS
+from nv_guardian.constants import (
     EXIT_NO_COPY,
     EXIT_NO_SPACE,
     NO_COPY_ANYWAY,
@@ -19,10 +19,10 @@ from nvidia_guardian.constants import (
     NOTHING_CHANGED_TEXT,
     update_failed_text,
 )
-from nvidia_guardian.models import StatusInfo
-from nvidia_guardian.settings import load_settings
-from nvidia_guardian.snapshot import NOT_RECOVERED, RECOVERED, TRAY_WARNING, recovery_text
-from nvidia_guardian.ui.update_page import END_REBOOT, END_WAITING
+from nv_guardian.models import StatusInfo
+from nv_guardian.settings import load_settings
+from nv_guardian.snapshot import NOT_RECOVERED, RECOVERED, TRAY_WARNING, recovery_text
+from nv_guardian.ui.update_page import END_REBOOT, END_WAITING
 from test_controller import FORBIDDEN, app_env, run_update  # noqa: F401  (app_env is a fixture)
 
 AT = "2026-12-07T03:21:14+01:00"
@@ -140,7 +140,7 @@ def test_recovery_did_not_work(qapp, app_env, result):  # noqa: F811
 
 
 def test_repair_comes_before_restart():
-    from nvidia_guardian.snapshot import Snapshot, derive_tray_state
+    from nv_guardian.snapshot import Snapshot, derive_tray_state
 
     st = StatusInfo.from_dict({"reboot_required": True, "recovery": {"result": "incomplete", "at": AT}})
     assert derive_tray_state(Snapshot(status=st, check=None, available=None)).kind == TRAY_WARNING

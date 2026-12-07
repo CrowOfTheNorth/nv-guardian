@@ -14,9 +14,9 @@ from pathlib import Path
 import pytest
 
 from conftest import wait_until
-from nvidia_guardian import links
-from nvidia_guardian import uninstall as un
-from nvidia_guardian.models import AvailableInfo, StatusInfo
+from nv_guardian import links
+from nv_guardian import uninstall as un
+from nv_guardian.models import AvailableInfo, StatusInfo
 from test_controller import FORBIDDEN, visible_page_texts  # noqa: F401
 from test_phase4 import PW, runs, settle, started  # noqa: F401 (started is a fixture)
 
@@ -46,12 +46,12 @@ def load_helper():
 ])
 def test_helper_maps_new_actions(action, argv):
     h = load_helper()
-    code, cmd = h.build_argv([action], find=lambda: "/usr/local/sbin/signed-nvidia")
-    assert code is None and cmd == ["/usr/local/sbin/signed-nvidia", *argv]
+    code, cmd = h.build_argv([action], find=lambda: "/usr/local/sbin/nv-guardian-cli")
+    assert code is None and cmd == ["/usr/local/sbin/nv-guardian-cli", *argv]
 
 
 def test_helper_package_names_match_gui():
-    from nvidia_guardian.backend import PACKAGE_NAMES
+    from nv_guardian.backend import PACKAGE_NAMES
 
     assert tuple(load_helper().PACKAGE_NAMES) == PACKAGE_NAMES
 
@@ -135,8 +135,8 @@ def test_status_and_available_new_fields():
 # ---- notifications --------------------------------------------------------------------
 
 def test_every_notification_has_name_and_logo(qapp):
-    from nvidia_guardian.icons import best_icon_file
-    from nvidia_guardian.ui.notifications import NotificationManager, base_args, notify_send_args
+    from nv_guardian.icons import best_icon_file
+    from nv_guardian.ui.notifications import NotificationManager, base_args, notify_send_args
 
     logo = best_icon_file(128)
     sent = []
@@ -154,7 +154,7 @@ def test_every_notification_has_name_and_logo(qapp):
 
 
 def test_notification_falls_back_to_tray(qapp):
-    from nvidia_guardian.ui.notifications import NotificationManager
+    from nv_guardian.ui.notifications import NotificationManager
 
     nm = NotificationManager(launcher=lambda p, a: False)
     nm._use_notify_send = True
@@ -165,7 +165,7 @@ def test_notification_falls_back_to_tray(qapp):
 
 
 def test_app_sends_controller_messages_through_the_one_helper():
-    src = (Path(__file__).resolve().parent.parent / "nvidia_guardian" / "app.py").read_text()
+    src = (Path(__file__).resolve().parent.parent / "nv_guardian" / "app.py").read_text()
     assert "controller.message.connect(notifications.notify)" in src
     assert "controller.message.connect(tray.show_message)" not in src
 
@@ -237,7 +237,7 @@ def test_remove_user_files(tmp_path):
 # ---- Flatpak in the app ---------------------------------------------------------------------
 
 def test_flatpak_fix_now(qapp, started):
-    from nvidia_guardian.ui.pages import FLATPAK_DONE
+    from nv_guardian.ui.pages import FLATPAK_DONE
 
     ctl, d = started("flatpak-runtime-behind")
     ctl.open_readiness()
@@ -260,7 +260,7 @@ def test_no_flatpak_box_when_runtime_matches(qapp, started):
 
 
 def test_update_page_warns_when_flathub_lacks_the_runtime(qapp, started):
-    from nvidia_guardian.ui.update_page import FLATPAK_RUNTIME_MISSING
+    from nv_guardian.ui.update_page import FLATPAK_RUNTIME_MISSING
 
     ctl, _ = started("update-no-flatpak-runtime")
     assert ctl.open_update_window()
@@ -277,8 +277,8 @@ def test_update_page_no_warning_normally(qapp, started):
 
 
 def test_take_over_then_remove_nvidia_flatpak_sync(qapp, started):
-    from nvidia_guardian.controller import TAKE_OVER_DONE
-    from nvidia_guardian.ui.pages import OLD_FLATPAK_DONE, TAKE_OVER_FLATPAK_BUTTON
+    from nv_guardian.controller import TAKE_OVER_DONE
+    from nv_guardian.ui.pages import OLD_FLATPAK_DONE, TAKE_OVER_FLATPAK_BUTTON
 
     ctl, d = started("old-flatpak-sync")
     ctl.open_settings()
@@ -315,7 +315,7 @@ def test_take_over_keeps_daily_check_off(qapp, started):
 def test_setup_offers_both_old_tools(qapp, scenario, tmp_path):
     from test_setup import open_at
 
-    from nvidia_guardian.ui.setup_assistant import OLD_TOOL_TITLE_BOTH, PAGE_OLD_TOOL
+    from nv_guardian.ui.setup_assistant import OLD_TOOL_TITLE_BOTH, PAGE_OLD_TOOL
     from test_phase4 import make_app
 
     d = scenario("setup-already-both")
@@ -342,7 +342,7 @@ def test_setup_offers_both_old_tools(qapp, scenario, tmp_path):
 # ---- uninstall in the app ----------------------------------------------------------------------
 
 def open_uninstall(qapp, ctl):
-    from nvidia_guardian.ui.main_window import PAGE_UNINSTALL
+    from nv_guardian.ui.main_window import PAGE_UNINSTALL
 
     ctl.open_settings()
     settle(qapp, ctl)
@@ -358,7 +358,7 @@ def test_uninstall_not_in_sidebar_but_about_is(qapp, started):
 
 
 def test_uninstall_rpmfusion_everything(qapp, started, tmp_path):
-    from nvidia_guardian.diagnostics import setup_file_logging
+    from nv_guardian.diagnostics import setup_file_logging
 
     ctl, d = started("uninstall")
     (d / "autostart.desktop").write_text("[Desktop Entry]\n")
@@ -425,7 +425,7 @@ def test_uninstall_nouveau_needs_no_password(qapp, started):
 
 
 def test_uninstall_stops_when_the_driver_cant_be_restored(qapp, started):
-    from nvidia_guardian.uninstall import NO_RPMFUSION_TEXT
+    from nv_guardian.uninstall import NO_RPMFUSION_TEXT
 
     ctl, d = started("uninstall-no-rpmfusion")
     page = open_uninstall(qapp, ctl)
@@ -474,7 +474,7 @@ def change_status(d, **changes):
 
 
 def test_uninstall_shows_a_failed_package_removal(qapp, started):
-    from nvidia_guardian.ui.uninstall_page import FAILED_TEXT
+    from nv_guardian.ui.uninstall_page import FAILED_TEXT
 
     ctl, d = started("uninstall")
     (d / "remove-packages.out").write_text("Transaction failed\nstill installed: nv-guardian\n")
@@ -507,7 +507,7 @@ def test_uninstall_never_stuck_on_an_unexpected_error(qapp, started, monkeypatch
 def test_step_list_is_rich_text_and_updated_in_place(qapp):
     from PySide6.QtCore import Qt
 
-    from nvidia_guardian.ui.uninstall_page import UninstallPage
+    from nv_guardian.ui.uninstall_page import UninstallPage
 
     page = UninstallPage()
     steps = un.plan_steps(un.Choices(un.DRIVER_NOUVEAU), ["nv-guardian"])
@@ -535,7 +535,7 @@ def test_uninstall_without_a_card_defaults_to_nouveau(qapp, started):
 
 
 def test_password_only_when_the_blue_screen_needs_it(qapp, started):
-    from nvidia_guardian.ui.uninstall_page import PASSWORD_KEY_TEXT, PASSWORD_RPMFUSION_TEXT
+    from nv_guardian.ui.uninstall_page import PASSWORD_KEY_TEXT, PASSWORD_RPMFUSION_TEXT
 
     ctl, _ = started("uninstall")
     page = open_uninstall(qapp, ctl)
@@ -571,7 +571,7 @@ def test_links_come_from_one_constant():
     assert links.REPO_URL.startswith(f"https://github.com/{links.GITHUB_ACCOUNT}/")
     assert links.SPONSORS_URL == f"https://github.com/sponsors/{links.GITHUB_ACCOUNT}"
     assert links.ISSUES_URL == links.REPO_URL + "/issues"
-    root = Path(__file__).resolve().parent.parent / "nvidia_guardian"
+    root = Path(__file__).resolve().parent.parent / "nv_guardian"
     for path in root.rglob("*.py"):
         if path.name != "links.py":
             text = re.sub(r"github\.com/(repos/)?NVIDIA|\"https://github\.com/\"", "", path.read_text(encoding="utf-8"))
@@ -579,8 +579,8 @@ def test_links_come_from_one_constant():
 
 
 def test_about_page_and_support(qapp, started, monkeypatch):
-    from nvidia_guardian.ui.about_page import SUPPORT_BUTTON
-    from nvidia_guardian.ui.main_window import PAGE_ABOUT
+    from nv_guardian.ui.about_page import SUPPORT_BUTTON
+    from nv_guardian.ui.main_window import PAGE_ABOUT
 
     ctl, _ = started("up-to-date")
     from PySide6.QtGui import QDesktopServices
@@ -606,7 +606,7 @@ def test_about_page_and_support(qapp, started, monkeypatch):
 
 
 def test_support_never_in_popups_tray_setup_or_uninstall():
-    root = Path(__file__).resolve().parent.parent / "nvidia_guardian"
+    root = Path(__file__).resolve().parent.parent / "nv_guardian"
     for name in ("ui/tray.py", "ui/notifications.py", "ui/setup_assistant.py",
                  "ui/uninstall_page.py"):
         text = (root / name).read_text(encoding="utf-8")
@@ -616,7 +616,7 @@ def test_support_never_in_popups_tray_setup_or_uninstall():
 # ---- single instance ----------------------------------------------------------------------------
 
 def test_second_start_hands_over(qapp):
-    from nvidia_guardian.ui.single_instance import InstanceServer, send_to_running
+    from nv_guardian.ui.single_instance import InstanceServer, send_to_running
 
     name = f"nv-guardian-test-{id(qapp)}"
     assert not send_to_running(name, "show")
@@ -636,7 +636,7 @@ def test_second_start_hands_over(qapp):
 
 
 def test_cli_flags():
-    from nvidia_guardian.app import parse_args
+    from nv_guardian.app import parse_args
 
     assert parse_args(["--show"]).show and parse_args(["--uninstall"]).uninstall
 
@@ -655,7 +655,7 @@ def test_desktop_entries():
 
 def test_every_source_file_has_the_gpl_header():
     root = Path(__file__).resolve().parent.parent
-    files = [*root.glob("nvidia_guardian/**/*.py"), *root.glob("tests/*.py"),
+    files = [*root.glob("nv_guardian/**/*.py"), *root.glob("tests/*.py"),
              *root.glob("tools/*.py"), root / "helper" / "nv-guardian-helper", root / "Makefile"]
     for path in files:
         head = path.read_text(encoding="utf-8").splitlines()[:4]
@@ -665,7 +665,7 @@ def test_every_source_file_has_the_gpl_header():
 
 
 def test_about_page_says_gpl():
-    from nvidia_guardian.ui.about_page import COPYRIGHT_TEXT, LICENSE_TEXT
+    from nv_guardian.ui.about_page import COPYRIGHT_TEXT, LICENSE_TEXT
 
     assert LICENSE_TEXT == "License: GPL-3.0-or-later"
     assert COPYRIGHT_TEXT == "Copyright (C) 2026 CrowOfTheNorth"
@@ -676,7 +676,7 @@ def test_about_page_says_gpl():
 def test_no_gpu_without_override_is_unsupported():
     from test_setup import facts_from
 
-    from nvidia_guardian.setup_stage import STAGE_UNSUPPORTED, derive_stage
+    from nv_guardian.setup_stage import STAGE_UNSUPPORTED, derive_stage
 
     facts = facts_from("setup-test-no-gpu")
     facts.status.test_no_gpu = False
@@ -684,7 +684,7 @@ def test_no_gpu_without_override_is_unsupported():
 
 
 def test_test_mode_tag_shows(qapp, started):
-    from nvidia_guardian.ui.main_window import TEST_MODE_TAG
+    from nv_guardian.ui.main_window import TEST_MODE_TAG
 
     ctl, _ = started("setup-test-no-gpu")
     assert ctl.snapshot.status.test_no_gpu
@@ -697,7 +697,7 @@ def test_test_mode_tag_shows(qapp, started):
 # ---- packaging --------------------------------------------------------------------------------
 
 def test_autostart_uses_installed_command_and_theme_icon(tmp_path, monkeypatch):
-    from nvidia_guardian import icons, settings
+    from nv_guardian import icons, settings
 
     theme = tmp_path / "nv-guardian.png"
     assert icons.desktop_icon(theme).endswith("nv-guardian-256.png")  # a checkout
@@ -707,12 +707,12 @@ def test_autostart_uses_installed_command_and_theme_icon(tmp_path, monkeypatch):
     assert settings.launch_command() == "/usr/bin/nv-guardian"
 
 
-def test_rpm_copy_of_signed_nvidia_comes_first():
-    from nvidia_guardian.constants import SIGNED_NVIDIA_PATHS
+def test_rpm_copy_of_the_cli_comes_first():
+    from nv_guardian.constants import CLI_PATHS
 
     h = load_helper()
-    assert tuple(str(p) for p in SIGNED_NVIDIA_PATHS) == h.SIGNED_NVIDIA_PATHS
-    assert h.SIGNED_NVIDIA_PATHS[0] == "/usr/bin/signed-nvidia"
+    assert tuple(str(p) for p in CLI_PATHS) == h.CLI_PATHS
+    assert h.CLI_PATHS[0] == "/usr/bin/nv-guardian-cli"
 
 
 def test_spec_matches_the_desktop_files():
@@ -733,7 +733,7 @@ def test_spec_matches_the_desktop_files():
 def test_queued_key_moves_on_to_the_blue_screen_steps(pending, requested, stage):
     from test_setup import facts_from
 
-    from nvidia_guardian.setup_stage import derive_stage
+    from nv_guardian.setup_stage import derive_stage
 
     facts = facts_from("setup-key-missed")
     facts.status.boot_id = "boot-1"
@@ -748,8 +748,8 @@ def test_setup_names_the_real_driver(qapp, started, name, driver):
     from test_setup import facts_from
 
     ctl, _ = started(name)
-    from nvidia_guardian.setup_stage import current_driver
-    from nvidia_guardian.ui.setup_assistant import DRIVER_NAMES, INSTALL_TEXT, INTRO_TEXT
+    from nv_guardian.setup_stage import current_driver
+    from nv_guardian.ui.setup_assistant import DRIVER_NAMES, INSTALL_TEXT, INTRO_TEXT
 
     assert DRIVER_NAMES[current_driver(facts_from(name).status)] == driver
     assert f"in place of {driver}." in INSTALL_TEXT.format(driver=driver)

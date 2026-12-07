@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""App icon and the per-state tray icons.
+
+One ``QIcon`` holds every shipped size of CrowOfTheNorth's icon, so Qt (and Plasma's
+tray) picks the sharpest one. State badges are a small coloured dot in the
+bottom-right corner, drawn on each size; "up to date" is the plain icon.
+Colours follow the design doc: amber = update available, purple = reboot
+needed, red = problem, blue = working.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QRectF, QSize
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+
+from nv_guardian.icons import ICON_SIZES, asset_path, icon_file  # noqa: F401 (re-export)
+from nv_guardian.snapshot import TRAY_BUSY, TRAY_OK, TRAY_REBOOT, TRAY_UPDATE, TRAY_WARNING
+
+BADGE_COLOURS: dict[str, str] = {
+    TRAY_UPDATE: "#f5a623",
+    TRAY_REBOOT: "#9b59b6",
+    TRAY_WARNING: "#e53935",
+    TRAY_BUSY: "#1e88e5",
+}
+# Dot diameter as a share of the icon, with a floor so it stays visible at 16 px.
+BADGE_SHARE = 0.36
+BADGE_MIN_PX = 7
+
+_app_icon: QIcon | None = None
+_state_icons: dict[str, QIcon] = {}
+
+
+def app_icon() -> QIcon:
+    """Every size in one QIcon: tray, windows, dialogs."""
+    global _app_icon
+    if _app_icon is None:
+        icon = QIcon()
+        for size in ICON_SIZES:
+            icon.addFile(icon_file(size), QSize(size, size))
+        _app_icon = icon
+    return _app_icon
+
+
+def tray_icon() -> QIcon:
+    return app_icon()
+
+
+def badge_rect(size: int) -> QRectF:
+    d = max(BADGE_MIN_PX, round(size * BADGE_SHARE))
+    return QRectF(size - d, size - d, d, d)
+
+
+def badged_pixmap(size: int, colour: str) -> QPixmap:
+    pixmap = QPixmap(icon_file(size))
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    rect = badge_rect(size)
+    ring = max(1.0, size / 32)  # white ring so the dot reads on dark and light panels
+    p.setPen(QPen(QColor("white"), ring))
+    p.setBrush(QColor(colour))
+    p.drawEllipse(rect.adjusted(ring / 2, ring / 2, -ring / 2, -ring / 2))
+    p.end()
+    return pixmap
+
+
+def state_icon(state: str) -> QIcon:
+    if state == TRAY_OK or state not in BADGE_COLOURS:
+        return app_icon()
+    icon = _state_icons.get(state)
+    if icon is None:
+        icon = QIcon()
+        for size in ICON_SIZES:
+            icon.addPixmap(badged_pixmap(size, BADGE_COLOURS[state]))
+        _state_icons[state] = icon
+    return icon
+
+
+def clear_cache() -> None:
+    """Drop cached icons (call before the QApplication goes away)."""
+    global _app_icon
+    _app_icon = None
+    _state_icons.clear()
+
+
+# ---- text colours that follow the theme ---------------------------------------
+# One shade for light themes and one for dark themes, each readable on that
+# background (at least 3:1, see tests/test_ui.py). Nothing else in the window
+# sets a colour: backgrounds, text and frames all come from the KDE palette.
+STATUS_SHADES: dict[str, tuple[str, str]] = {   # (on a light window, on a dark window)
+    "pass": ("#1d7a35", "#6fcf86"),
+    "warn": ("#8a5a00", "#f2c14e"),
+    "fail": ("#b3261e", "#ff8a80"),
+}
+
+
+def is_dark_theme(palette=None) -> bool:
+    from PySide6.QtGui import QGuiApplication, QPalette
+
+    palette = palette or QGuiApplication.palette()
+    return palette.color(QPalette.ColorRole.Window).lightness() < 128
+
+
+def status_colour(status: str, palette=None) -> str:
+    """Colour for a ✔/⚠/✘ mark or a progress dot (pass, warn or fail)."""
+    light, dark = STATUS_SHADES[status]
+    return dark if is_dark_theme(palette) else light

@@ -1,3 +1,0 @@
-Created symlink '/etc/systemd/system/timers.target.wants/signed-nvidia-check.timer'.
-NEXT                        LEFT  LAST PASSED UNIT                     ACTIVATES
-Sun 2026-12-07 06:12:00 EST 9h    -    -      signed-nvidia-check.timer signed-nvidia-check.service

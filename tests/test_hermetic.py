@@ -11,16 +11,16 @@ import os
 import re
 from pathlib import Path
 
-from nvidia_guardian import backend, diagnostics, driver_info, icons, probe
+from nv_guardian import backend, diagnostics, driver_info, icons, probe
 
-PACKAGE = Path(__file__).resolve().parents[1] / "nvidia_guardian"
+PACKAGE = Path(__file__).resolve().parents[1] / "nv_guardian"
 SYSTEM_PATH = re.compile(r'"/(?:sys|proc|etc|run|usr|var|lib|boot|dev|tmp)/[^"]*"')
 
 # file -> the system paths in it, and how the tests keep away from them.
 REVIEWED = {
     "constants.py": {  # used only through backend's names, which conftest patches
-        '"/var/lib/signed-nvidia/available.json"', '"/usr/bin/signed-nvidia"',
-        '"/usr/sbin/signed-nvidia"', '"/usr/local/sbin/signed-nvidia"',
+        '"/var/lib/nv-guardian/available.json"', '"/usr/bin/nv-guardian-cli"',
+        '"/usr/sbin/nv-guardian-cli"', '"/usr/local/sbin/nv-guardian-cli"',
         '"/usr/libexec/nv-guardian/helper"', '"/usr/libexec/nv-guardian/check-helper"',
     },
     "backend.py": {'"/usr/bin/python3"'},  # only when sys.executable is empty
@@ -46,15 +46,15 @@ def test_constants_are_only_used_through_backend():
         if path.name in ("constants.py", "backend.py"):
             continue
         text = path.read_text(encoding="utf-8")
-        for name in ("AVAILABLE_JSON", "SIGNED_NVIDIA_PATHS", "HELPER_PATH",
+        for name in ("AVAILABLE_JSON", "CLI_PATHS", "HELPER_PATH",
                      "CHECK_HELPER_PATH"):
             assert name not in text, f"{path.name} uses {name}; patch it in conftest.fake_machine"
 
 
 def test_fixture_points_everything_into_the_fake_machine(fake_machine):
     for value in (driver_info.SYS_MODULE_VERSION, probe.OSTREE_BOOTED, icons.THEME_ICON_CHECK,
-                  backend.HELPER_PATH, backend.CHECK_HELPER_PATH, backend.AVAILABLE_JSON, backend.DEV_SIGNED_NVIDIA,
-                  diagnostics.OS_RELEASE, *backend.SIGNED_NVIDIA_PATHS):
+                  backend.HELPER_PATH, backend.CHECK_HELPER_PATH, backend.AVAILABLE_JSON, backend.DEV_CLI,
+                  diagnostics.OS_RELEASE, *backend.CLI_PATHS):
         assert fake_machine in Path(value).parents
     home = Path(os.environ["HOME"])
     assert fake_machine.parent == home.parent

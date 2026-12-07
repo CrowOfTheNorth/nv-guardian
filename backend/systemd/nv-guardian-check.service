@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 CrowOfTheNorth
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Check for a new Universal Blue-signed NVIDIA driver (never installs)
+Documentation=https://github.com/CrowOfTheNorth/nv-guardian
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nv-guardian-cli check-update
+# 10 = update available; 50 = another check or an update is already running.
+# Neither is a failure.
+SuccessExitStatus=10 50
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=idle

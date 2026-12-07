@@ -57,7 +57,7 @@
       "id": "foreign_mok",
       "status": "fail",
       "message": "foreign MOK enrolled: fedora_1712345678 (akmods); EAC rejects modules it signs",
-      "fix_hint": "sudo signed-nvidia mok-cleanup"
+      "fix_hint": "sudo nv-guardian-cli mok-cleanup"
     },
     {
       "id": "akmod_installed",
@@ -75,7 +75,7 @@
       "id": "kargs",
       "status": "fail",
       "message": "missing EAC kernel arguments: lockdown=integrity",
-      "fix_hint": "sudo signed-nvidia kargs --apply"
+      "fix_hint": "sudo nv-guardian-cli kargs --apply"
     }
   ]
 }

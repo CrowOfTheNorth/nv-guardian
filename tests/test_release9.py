@@ -12,18 +12,18 @@ from test_phase4 import PW, runs, started  # noqa: F401 (started is a fixture)
 from test_phase4b import open_uninstall
 from test_setup import facts_from
 
-from nvidia_guardian.backend import RealBackend
-from nvidia_guardian.driver_info import UNKNOWN_GPU
-from nvidia_guardian.models import AvailableInfo, DriverVersionInfo
-from nvidia_guardian.snapshot import (
+from nv_guardian.backend import RealBackend
+from nv_guardian.driver_info import UNKNOWN_GPU
+from nv_guardian.models import AvailableInfo, DriverVersionInfo
+from nv_guardian.snapshot import (
     MARK_OK,
     MARK_WARN,
     Snapshot,
     derive_tray_state,
     home_status_line,
 )
-from nvidia_guardian.ui import preview_card as pc
-from nvidia_guardian.uninstall import DRIVER_NOUVEAU, DRIVER_RPMFUSION, Preview, Program
+from nv_guardian.ui import preview_card as pc
+from nv_guardian.uninstall import DRIVER_NOUVEAU, DRIVER_RPMFUSION, Preview, Program
 
 TEST = "setup-test-no-gpu-restarted"
 
@@ -56,7 +56,7 @@ def test_a_running_driver_is_reported_as_usual(changes):
 
 @pytest.mark.parametrize("detected_first", [True, False])
 def test_home_page_claims_no_card(qapp, detected_first):
-    from nvidia_guardian.ui.home_page import HomePage
+    from nv_guardian.ui.home_page import HomePage
 
     page, snap = HomePage(detect_fn=lambda: None), up_to_date_snap()
     steps = [lambda: page._on_detected(DriverVersionInfo(UNKNOWN_GPU, "unknown")),
@@ -118,10 +118,10 @@ def to_summary(qapp, ctl, driver=DRIVER_NOUVEAU):
 
 
 def test_preview_command_is_read_only_and_needs_no_password(tmp_path):
-    b = RealBackend(tmp_path / "signed-nvidia", tmp_path / "helper")
+    b = RealBackend(tmp_path / "nv-guardian-cli", tmp_path / "helper")
     for to in (DRIVER_NOUVEAU, DRIVER_RPMFUSION):
         cmd = b.read_command(f"restore-preview-{to}")
-        assert cmd.program == str(tmp_path / "signed-nvidia")
+        assert cmd.program == str(tmp_path / "nv-guardian-cli")
         assert cmd.args == ("restore-preview", "--to", to, "--json")
 
 

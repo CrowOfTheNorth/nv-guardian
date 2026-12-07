@@ -1,24 +1,23 @@
-# NV Guardian (v2)
+# NV Guardian
 
 The app's user-visible name is **NV Guardian**. Everything it installs is called
-`nv-guardian`; only the Python module is `nvidia_guardian`.
+`nv-guardian`, the Python module `nv_guardian`, and the command that does the root work
+`nv-guardian-cli` (in [backend/](backend/README.md)).
 
 A KDE Plasma tray app for Fedora that will manage the **Universal Blue signed
 NVIDIA driver** (`ghcr.io/ublue-os/akmods-nvidia-open:main-<fedora>`), so Easy
-Anti-Cheat games work under Secure Boot. It's a rebuild of the prototype in
-`../nvidia-guardian/` (now an archive; don't edit it).
+Anti-Cheat games work under Secure Boot. It's a rebuild of an earlier
+prototype.
 
 - Plan: [docs/REBUILD_PLAN.md](docs/REBUILD_PLAN.md)
 - Audit of the old prototype: [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)
 
 ## Status
 
-Current release, test results and next steps: [docs/STATUS.md](docs/STATUS.md).
-
 | Phase | State |
 |---|---|
 | 0. Clean environment, package layout, move Qt code out of `dev/` | **Done** |
-| 1. Extend `signed-nvidia` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `../signed-nvidia`, now v0.5.0) |
+| 1. Extend `nv-guardian-cli` backend (`status`/`check`/`check-update --json`, …) | **Done** (in `backend/`) |
 | 2. Tray + update popups wired to real data | **Done** |
 | 3. First-run setup assistant | **Done** |
 | 4A. Settings applied at once, daily check, restore, logs, diagnostics, tray-only starts | **Done** |
@@ -42,7 +41,7 @@ What works now:
   working. The tooltip says why.
 - **Tray menu:** Check for updates · Install driver update… (when there is
   one) · Open NV Guardian · Game compatibility check · Settings · Quit.
-- **Update popup** when `/var/lib/signed-nvidia/available.json` reports a new
+- **Update popup** when `/var/lib/nv-guardian/available.json` reports a new
   driver: "NVIDIA X is available. Includes a Linux system update." (no raw
   kernel strings in the popup or tray) with Update now · Remind me in
   1 day · Skip this version · Details (opens the Driver update page, which
@@ -119,7 +118,7 @@ What works now:
      Remove it); nothing is removed without that click.
 
   A restart that didn't do its job (the blue screen was missed, the settings
-  didn't take) is detected from the boot in which signed-nvidia queued the
+  didn't take) is detected from the boot in which nv-guardian-cli queued the
   change versus the current boot, and the page says so plainly.
 - Nothing blocks the GUI thread: backend calls are `QProcess`, release notes
   use `QNetworkAccessManager`, GPU detection uses the thread pool.
@@ -130,7 +129,7 @@ every fixture scenario.
 
 Phase 4B part 1 added:
 
-- **Flatpak games:** signed-nvidia keeps the Flatpak NVIDIA graphics runtime
+- **Flatpak games:** nv-guardian-cli keeps the Flatpak NVIDIA graphics runtime
   (`GL`/`GL32`) matched to the driver. Game compatibility has a "Flatpak
   graphics runtime matches your driver" item with **Fix now**; the Driver
   update page warns (never blocks) when Flathub hasn't published the runtime
@@ -182,12 +181,12 @@ not listed in `pyproject.toml`, so pip never replaces Fedora's copy.
 From this folder (no `PYTHONPATH` needed):
 
 ```bash
-/usr/bin/python3 -m nvidia_guardian            # tray app (Ctrl+C or tray → Quit)
-/usr/bin/python3 -m nvidia_guardian --detect   # print GPU + driver as JSON
-/usr/bin/python3 -m nvidia_guardian --version
-/usr/bin/python3 -m nvidia_guardian -v         # debug logging
-/usr/bin/python3 -m nvidia_guardian --show     # open the window (or the running one's)
-/usr/bin/python3 -m nvidia_guardian --uninstall  # open the Uninstall page
+/usr/bin/python3 -m nv_guardian            # tray app (Ctrl+C or tray → Quit)
+/usr/bin/python3 -m nv_guardian --detect   # print GPU + driver as JSON
+/usr/bin/python3 -m nv_guardian --version
+/usr/bin/python3 -m nv_guardian -v         # debug logging
+/usr/bin/python3 -m nv_guardian --show     # open the window (or the running one's)
+/usr/bin/python3 -m nv_guardian --uninstall  # open the Uninstall page
 ```
 
 `data/nv-guardian.desktop` ("NV Guardian", `--show`) and
@@ -201,12 +200,12 @@ The examples use `/usr/bin/python3` on purpose: if a venv is active, a plain
 ### Try every popup and window safely: `--fake-backend`
 
 ```bash
-/usr/bin/python3 -m nvidia_guardian --fake-backend tests/fixtures/update-available
+/usr/bin/python3 -m nv_guardian --fake-backend tests/fixtures/update-available
 ```
 
 The app then reads `status.json`, `check.json` and `available.json` from that
 folder, and "runs" helper actions by replaying `<action>.out` / `<action>.exit`
-(`nvidia_guardian/fake_helper.py`). Nothing on the system changes, and the
+(`nv_guardian/fake_helper.py`). Nothing on the system changes, and the
 tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 
 | Scenario | What you see |
@@ -225,11 +224,11 @@ tray tooltip and windows say **FAKE BACKEND**. Scenarios in `tests/fixtures/`:
 | `setup-key-missed` | Restarted but the blue screen was missed: "The security key wasn't added", try again |
 | `setup-remove-key` | Universal Blue driver running, old key still there: opens at "Remove the old security key" |
 | `setup-already-fortnite` | Already set up by fortnite-on-linux: the single "already set up" screen |
-| `setup-already-signed-nvidia` | Already set up by signed-nvidia: the same screen |
+| `setup-already-nv-guardian` | Already set up by nv-guardian-cli: the same screen |
 | `setup-unsupported-gpu` | GeForce GTX 1080: "too old" |
 | `setup-firmware` | Secure Boot and IOMMU off: firmware instructions |
 | `setup-atomic` | Atomic Fedora: not needed there |
-| `setup-test-no-gpu` | A VM with `TEST_NO_GPU=1` in `/etc/signed-nvidia.conf`: no NVIDIA card, but setup carries on (opens at the startup settings) and the sidebar shows **TEST MODE** |
+| `setup-test-no-gpu` | A VM with `TEST_NO_GPU=1` in `/etc/nv-guardian.conf`: no NVIDIA card, but setup carries on (opens at the startup settings) and the sidebar shows **TEST MODE** |
 | `setup-test-no-gpu-restarted` | The same VM after installing the driver and restarting: setup goes on to its last screen |
 | `setup-driver-not-started` | A real card, restarted after the install, but the driver isn't running: "The NVIDIA driver didn't start", with likely causes and **Copy diagnostics** |
 | `setup-already-both` | fortnite-on-linux and nvidia-flatpak-sync both installed: after Continue, "Remove the old tools?" |
@@ -273,11 +272,11 @@ working copy (`guardian.log`), not `~/.local/state`.
 
 ### Real backend
 
-The app finds `signed-nvidia` via `--backend`, then `/usr/bin` (the RPM),
-`/usr/sbin`, `/usr/local/sbin` (`make install`), `PATH`, then the sibling checkout `../signed-nvidia/` (with a warning).
+The app finds `nv-guardian-cli` via `--backend`, then `/usr/bin` (the RPM),
+`/usr/sbin`, `/usr/local/sbin` (`make install`), `PATH`, then this checkout's `backend/` (with a warning).
 `status --json` and `check --json` run without root; the popup data comes
 from the world-readable `available.json` written by the daily
-`signed-nvidia-check.timer`.
+`nv-guardian-check.timer`.
 
 Privileged actions only go through
 `pkexec /usr/libexec/nv-guardian/helper <action>`. The helper
@@ -287,8 +286,8 @@ Privileged actions only go through
 `restore-nouveau`, `remove-key`, `purge`, `purge-put-back`, `remove-packages`,
 `remove-old-tool`, `reboot`;
 `self-update` is reserved and refused until Phase 4B part 2b) and runs one fixed
-`signed-nvidia` command line with a clean environment. It only trusts a
-root-owned, non-writable `signed-nvidia` in `/usr/bin`, `/usr/sbin` or
+`nv-guardian-cli` command line with a clean environment. It only trusts a
+root-owned, non-writable `nv-guardian-cli` in `/usr/bin`, `/usr/sbin` or
 `/usr/local/sbin`, in that order.
 
 **Check for updates** has a helper of its own,
@@ -296,7 +295,7 @@ root-owned, non-writable `signed-nvidia` in `/usr/bin`, `/usr/sbin` or
 (`helper/nv-guardian-check-helper`), and its own polkit action: no password
 for the user at the computer (`allow_active=yes`), a password for everyone
 else. It ignores arguments, environment and stdin, and can only run
-`signed-nvidia check-update --json`, which never installs anything. pkexec
+`nv-guardian-cli check-update --json`, which never installs anything. pkexec
 picks the polkit action by program path, so it can't be an action of the main
 helper. If the daily check is running, the button's check waits up to a minute
 for it; after that NV Guardian says one is already underway. Installing or updating
@@ -305,14 +304,14 @@ waits too, for up to 30 minutes.
 To use the real helpers:
 
 ```bash
-cd ../signed-nvidia && sudo make install          # signed-nvidia → /usr/local/sbin, check timer
-cd ../nvidia-guardian-v2 && sudo make install-helper   # both helpers + polkit policy
+sudo make -C backend install   # nv-guardian-cli → /usr/local/sbin, check timer
+sudo make install-helper       # both helpers + polkit policy
 ```
 
 Without `make install-helper`, the app falls back to this checkout's helper
 (it logs a warning, and pkexec asks for the password every time, also for update
-checks). If signed-nvidia isn't installed either, that dev helper runs the sibling
-checkout (the check helper never does, so checking fails then)
+checks). If nv-guardian-cli isn't installed either, that dev helper runs the one in
+`backend/` (the check helper never does, so checking fails then)
 as root with a warning. That's fine for testing on your own machine, but it
 means a user-writable file runs as root. `sudo make uninstall-helper`
 removes the helpers and policy.
@@ -320,8 +319,7 @@ removes the helpers and policy.
 ## Packaging
 
 One noarch RPM, `nv-guardian`, built for Fedora 45 x86_64 with mock. It
-contains the app and signed-nvidia, which stays its own source repo in
-`../signed-nvidia`:
+contains the app and nv-guardian-cli:
 
 ```bash
 sudo dnf install mock && sudo usermod -aG mock $USER   # once; log out and in again
@@ -329,15 +327,16 @@ make rpm            # dist/nv-guardian-<version>.noarch.rpm
 make rpm-local      # quicker rpmbuild on this machine (no mock)
 ```
 
-`make rpm` builds from the last commit of both repos (`git archive HEAD`), so
-commit first; it warns about uncommitted changes. The versions in
-`pyproject.toml` and the `signed-nvidia` script must match `nv-guardian.spec`.
+`make rpm` builds from the last commit (`git archive HEAD`), so
+commit first; it warns about uncommitted changes. There's one
+version number: `nv_guardian/__init__.py`, the `nv-guardian-cli` script and
+`nv-guardian.spec` must agree, and a test checks that.
 Both test suites run in `%check`. The RPM is unsigned until Phase 4B part 2b.
 
 | From | Installs |
 |---|---|
-| this repo | The Python package; `/usr/bin/nv-guardian`; the root helpers `helper` and `check-helper` in `/usr/libexec/nv-guardian/` and their polkit policy; the two app menu entries (**NV Guardian**, **Uninstall NV Guardian**); the icon in `/usr/share/icons/hicolor/<size>/apps/nv-guardian.png`; AppStream metadata (`io.github.CrowOfTheNorth.NVGuardian`) |
-| `../signed-nvidia` | `/usr/bin/signed-nvidia`, the daily check timer (off until setup turns it on), `signed-nvidia-flatpak.service` (enabled; only does work after an update) |
+| the app | The Python package; `/usr/bin/nv-guardian`; the root helpers `helper` and `check-helper` in `/usr/libexec/nv-guardian/` and their polkit policy; the two app menu entries (**NV Guardian**, **Uninstall NV Guardian**); the icon in `/usr/share/icons/hicolor/<size>/apps/nv-guardian.png`; AppStream metadata (`io.github.CrowOfTheNorth.NVGuardian`) |
+| `backend/` | `/usr/bin/nv-guardian-cli`, the daily check timer (off until setup turns it on), `nv-guardian-flatpak.service` (enabled; only does work after an update) |
 
 The autostart entry (Settings) is written per user when the setting is on; in
 an installed copy it runs `/usr/bin/nv-guardian` with the theme
@@ -346,18 +345,14 @@ RPM in a virtual machine.
 
 **Names and SELinux:** nothing in `/usr/bin` may start with `nvidia`. Fedora's
 policy labels `/usr/bin/nvidia.*` as the X server's program (`xserver_exec_t`).
-Up to release 6 the launcher was `/usr/bin/nvidia-guardian`, so the app, its
+The launcher once had such a name, so the app, its
 helper and dnf all ran as the X server, which may not start package scripts, and
-the driver install failed. Since release 7:
+the driver install failed. So:
 
 - the build fails if any installed file would get a special label
   (`tools/check_labels.sh`, with the policy's own rules);
 - the app shows an error and stops if it isn't running as `unconfined_t`
-  (`nvidia_guardian/selinux.py`), and both root helpers refuse to work (exit 4);
-- on its first start, the app moves settings, log and cache from the old
-  `nvidia-guardian` folders and replaces the old autostart entry. An old
-  entry runs a command that's gone, so open NV Guardian once from the app menu
-  after upgrading.
+  (`nv_guardian/selinux.py`), and both root helpers refuse to work (exit 4).
 
 **What Discover shows:** for a downloaded `.rpm`, Discover takes the title from
 the file name up to the first dot ("nv-guardian-0") and always uses a generic
@@ -373,7 +368,9 @@ uninstall entry is called `uninstall-nv-guardian.desktop`.
 ## Tests
 
 ```bash
-/usr/bin/python3 -m pytest
+/usr/bin/python3 -m pytest -q      # the app
+make -C backend lint test          # the backend
+make test                          # both
 ```
 
 Qt tests run offscreen (`QT_QPA_PLATFORM=offscreen` is set in `tests/conftest.py`),
@@ -381,7 +378,7 @@ so no window appears.
 
 The tests never read the machine they run on (`fake_machine` in
 `tests/conftest.py`). Each test gets an empty home folder and an empty `PATH`
-(no real `rpm`, `lspci`, `notify-send`, `signed-nvidia`), and every system path
+(no real `rpm`, `lspci`, `notify-send`, `nv-guardian-cli`), and every system path
 the app reads (`/sys/module/nvidia/version`, `/etc/os-release`, the installed
 icon and helper, …) points into an empty fake machine. `tests/test_hermetic.py`
 fails if the app gains a system path the fixture doesn't cover. The same
@@ -391,39 +388,39 @@ suite runs in the RPM's `%check` under mock.
 
 | Path | Purpose | Origin in the archive |
 |---|---|---|
-| `nvidia_guardian/__main__.py`, `app.py` | Entry point, CLI flags, wiring | replaces `agent/app.py`, `daemon/app.py` (stubs) |
-| `nvidia_guardian/controller.py` | Snapshot → tray / popup / windows; runs helper actions; watches `available.json` | `agent/controller.py` (rewritten) |
-| `nvidia_guardian/backend.py` | Finds signed-nvidia and the helper; real vs. fake backend; `@@PROGRESS` parser | new |
-| `nvidia_guardian/snapshot.py` | Tray-state rules, plain-language problem texts, popup text | new |
-| `nvidia_guardian/settings.py` | Settings file, skip/snooze rules, autostart file | new |
-| `nvidia_guardian/fake_helper.py` | Replays fixture output for `--fake-backend` | new (replaces `NG_USE_MOCK*`) |
-| `nvidia_guardian/driver_info.py` | GPU + loaded driver detection (`/sys/module/nvidia/version`, `nvidia-smi`, `lspci`) | `daemon/driver_checker.py` (`get_installed_info`) |
-| `nvidia_guardian/versions.py` | Version compare; `bump_version` keeps zero padding | `shared/versions.py` + `visual_test.py` helper (fixed) |
-| `nvidia_guardian/events.py` | In-process event bus | `shared/event_bus.py` |
-| `nvidia_guardian/models.py`, `state.py`, `constants.py` | JSON contracts (`available.json`, `status`, `check`), state, constants | `shared/models.py`, `daemon/state.py`, `shared/constants.py` |
-| `nvidia_guardian/ui/tray.py` | Tray icon + menu | `QtTrayManager` in `dev/visual_test.py` |
-| `nvidia_guardian/ui/resources.py` | Assets + per-state badge icons | new |
-| `nvidia_guardian/ui/main_window.py` | The one window: sidebar, page stack, layout helpers, saved geometry | replaces the separate windows and dialogs |
-| `nvidia_guardian/ui/notifications.py` | Update popup (`notify-send` actions; Details / no notify-send → Driver update page) | `agent/notifications.py`, `QtNotificationManager` |
-| `nvidia_guardian/ui/update_page.py` | Driver update page, async release notes | `QtUpdateWindow` (fake steps, `.run` download and scraping removed) |
-| `nvidia_guardian/ui/processes.py` | `QProcess` runners (helper actions; status/check for the tray, status/check/kargs/lspci for setup) | new |
-| `nvidia_guardian/setup_stage.py` | Which setup step this computer is on, from real state only | new |
-| `nvidia_guardian/probe.py` | GPU generation from `lspci -nn`, Atomic Fedora | new |
-| `nvidia_guardian/ui/setup_assistant.py` | The setup assistant (Setup page) | new (replaces the archive's wizard ideas) |
-| `nvidia_guardian/ui/progress.py` | Step list + progress bar shared by the Driver update and Setup pages | split out of the update window |
-| `nvidia_guardian/ui/qr.py` | QR code for the phone (optional `python3-qrcode`) | new |
-| `nvidia_guardian/assets/mok/*.svg`, `tools/make_mok_screens.py` | Drawn mockups of the blue key screen, and their generator | new |
+| `nv_guardian/__main__.py`, `app.py` | Entry point, CLI flags, wiring | replaces `agent/app.py`, `daemon/app.py` (stubs) |
+| `nv_guardian/controller.py` | Snapshot → tray / popup / windows; runs helper actions; watches `available.json` | `agent/controller.py` (rewritten) |
+| `nv_guardian/backend.py` | Finds nv-guardian-cli and the helper; real vs. fake backend; `@@PROGRESS` parser | new |
+| `nv_guardian/snapshot.py` | Tray-state rules, plain-language problem texts, popup text | new |
+| `nv_guardian/settings.py` | Settings file, skip/snooze rules, autostart file | new |
+| `nv_guardian/fake_helper.py` | Replays fixture output for `--fake-backend` | new (replaces `NG_USE_MOCK*`) |
+| `nv_guardian/driver_info.py` | GPU + loaded driver detection (`/sys/module/nvidia/version`, `nvidia-smi`, `lspci`) | `daemon/driver_checker.py` (`get_installed_info`) |
+| `nv_guardian/versions.py` | Version compare; `bump_version` keeps zero padding | `shared/versions.py` + `visual_test.py` helper (fixed) |
+| `nv_guardian/events.py` | In-process event bus | `shared/event_bus.py` |
+| `nv_guardian/models.py`, `state.py`, `constants.py` | JSON contracts (`available.json`, `status`, `check`), state, constants | `shared/models.py`, `daemon/state.py`, `shared/constants.py` |
+| `nv_guardian/ui/tray.py` | Tray icon + menu | `QtTrayManager` in `dev/visual_test.py` |
+| `nv_guardian/ui/resources.py` | Assets + per-state badge icons | new |
+| `nv_guardian/ui/main_window.py` | The one window: sidebar, page stack, layout helpers, saved geometry | replaces the separate windows and dialogs |
+| `nv_guardian/ui/notifications.py` | Update popup (`notify-send` actions; Details / no notify-send → Driver update page) | `agent/notifications.py`, `QtNotificationManager` |
+| `nv_guardian/ui/update_page.py` | Driver update page, async release notes | `QtUpdateWindow` (fake steps, `.run` download and scraping removed) |
+| `nv_guardian/ui/processes.py` | `QProcess` runners (helper actions; status/check for the tray, status/check/kargs/lspci for setup) | new |
+| `nv_guardian/setup_stage.py` | Which setup step this computer is on, from real state only | new |
+| `nv_guardian/probe.py` | GPU generation from `lspci -nn`, Atomic Fedora | new |
+| `nv_guardian/ui/setup_assistant.py` | The setup assistant (Setup page) | new (replaces the archive's wizard ideas) |
+| `nv_guardian/ui/progress.py` | Step list + progress bar shared by the Driver update and Setup pages | split out of the update window |
+| `nv_guardian/ui/qr.py` | QR code for the phone (optional `python3-qrcode`) | new |
+| `nv_guardian/assets/mok/*.svg`, `tools/make_mok_screens.py` | Drawn mockups of the blue key screen, and their generator | new |
 | `tools/make_setup_fixtures.py` | Writes the `tests/fixtures/setup-*` scenarios | new |
-| `nvidia_guardian/ui/home_page.py` | Home page | replaces the `VisualTestWindow` debug panel |
-| `nvidia_guardian/ui/pages.py` | Game compatibility and Settings pages | new |
-| `nvidia_guardian/uninstall.py`, `ui/uninstall_page.py` | Uninstall steps (order, user files) and the Uninstall page | new |
-| `nvidia_guardian/ui/about_page.py`, `links.py` | About page; every web address, from one `GITHUB_ACCOUNT` constant | new |
-| `nvidia_guardian/ui/single_instance.py` | One instance per user; `--show` / `--uninstall` hand-over | new |
+| `nv_guardian/ui/home_page.py` | Home page | replaces the `VisualTestWindow` debug panel |
+| `nv_guardian/ui/pages.py` | Game compatibility and Settings pages | new |
+| `nv_guardian/uninstall.py`, `ui/uninstall_page.py` | Uninstall steps (order, user files) and the Uninstall page | new |
+| `nv_guardian/ui/about_page.py`, `links.py` | About page; every web address, from one `GITHUB_ACCOUNT` constant | new |
+| `nv_guardian/ui/single_instance.py` | One instance per user; `--show` / `--uninstall` hand-over | new |
 | `data/*.desktop` | The two app menu entries | new |
 | `data/io.github.CrowOfTheNorth.NVGuardian.metainfo.xml` | AppStream metadata for Discover | new |
 | `nv-guardian.spec`, `Makefile` (`rpm`, `rpm-local`) | RPM packaging | replaces the old packaging skeleton |
 | `docs/VM_TEST.md` | Testing the RPMs in a virt-manager VM | new |
-| `nvidia_guardian/icons.py`, `assets/nv-guardian-<size>.png` | CrowOfTheNorth's icon in 16–512 px, used for tray, windows, notifications and the autostart entry. `nv-guardian-source.png` is the 1254 px master: kept in the repo, never loaded, not packaged | new (the archive's NVIDIA-logo `tray-icon.png` was removed) |
+| `nv_guardian/icons.py`, `assets/nv-guardian-<size>.png` | CrowOfTheNorth's icon in 16–512 px, used for tray, windows, notifications and the autostart entry. `nv-guardian-source.png` is the 1254 px master: kept in the repo, never loaded, not packaged | new (the archive's NVIDIA-logo `tray-icon.png` was removed) |
 | `helper/` | Root helper, password-free check helper, polkit policy (`make install-helper`) | rewrite of the skeleton policy |
 | `tests/` | pytest suite | new |
 
@@ -453,7 +450,7 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   A skipped update shows the plain icon; the menu still offers "Install driver update…".
 - Release notes: NVIDIA's GitHub release for each driver contains only a link to
   its driver details page, so the window shows that link. No text is scraped.
-- `signed-nvidia`'s `@@PROGRESS` texts were changed to plain words, because they appear in the step list.
+- `nv-guardian-cli`'s `@@PROGRESS` texts were changed to plain words, because they appear in the step list.
 - Quit is refused while a driver operation is running.
 
 ## Decisions made in Phase 3
@@ -463,9 +460,9 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   (`setup_stage.derive_stage`), so there's no fixed page order or "Back"
   history to keep in sync with the machine. That makes resuming after a
   restart and "jump to the first missing step" the same code path.
-- **"Reboot to finish" vs. "it didn't take"** comes from signed-nvidia, not
+- **"Reboot to finish" vs. "it didn't take"** comes from nv-guardian-cli, not
   from Guardian's memory: `setup`, `mok-cleanup` and `kargs --apply` record the
-  boot they ran in (`/var/lib/signed-nvidia/requests`), and `status --json`
+  boot they ran in (`/var/lib/nv-guardian/requests`), and `status --json`
   reports it as `requested_in_boot` next to the current `boot_id`.
 - The only things the assistant remembers are `switched_here` (the user saw
   "What will happen", which changes the final screen's wording) and
@@ -509,13 +506,12 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 - **Settings apply at once.** Checkboxes and the snooze list save on the
   user's own change (`clicked`/`activated`, so refilling the page never
   saves). Save errors appear at the top of the page.
-- **Daily check = `signed-nvidia timer on|off`** through two new helper
+- **Daily check = `nv-guardian-cli timer on|off`** through two new helper
   actions (`timer-on`, `timer-off`): fixed argv, one argument, like the rest.
   The checkbox is never set by us; it follows `status --json`
   (`check_timer`). If the daily check isn't installed, the box is disabled
   and says so.
-- **Restore** runs `signed-nvidia restore --password-stdin --yes --progress` (new in
-  signed-nvidia 0.3.0: the akmods key used to be queued with an interactive
+- **Restore** runs `nv-guardian-cli restore --password-stdin --yes --progress` (the akmods key used to be queued with an interactive
   `mokutil` prompt, which can't work under pkexec). The page asks for the
   one-time password every time, because whether the key must be queued is
   only known inside the run; the blue-screen steps are shown only when the
@@ -523,8 +519,8 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   is installed or managed. Settings and the uninstall use the same helper action,
   the same preview (`ui/preview_card.py`) and the same words for a failure
   (`restore_failed_text` in `uninstall.py`).
-- **fortnite-on-linux cleanup** = `signed-nvidia remove-fortnite-on-linux
-  --yes` (helper action `remove-old-tool`). It refuses unless signed-nvidia
+- **fortnite-on-linux cleanup** = `nv-guardian-cli remove-fortnite-on-linux
+  --yes` (helper action `remove-old-tool`). It refuses unless nv-guardian-cli
   manages the driver, the old override is gone and the old timer is off;
   each of the three files (script, `.service`, `.timer`) must be recognisably
   the old tool's; it's all or nothing (files put back with owner and mode if
@@ -548,9 +544,9 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 
 ## Decisions made in Phase 4B part 1
 
-- **Flatpak sync lives in signed-nvidia** (`flatpak-sync`, ported from CrowOfTheNorth's
+- **Flatpak sync lives in nv-guardian-cli** (`flatpak-sync`, ported from CrowOfTheNorth's
   MIT-licensed nvidia-flatpak-sync). `update` prepares it; a oneshot
-  `signed-nvidia-flatpak.service` finishes it after the reboot, for the
+  `nv-guardian-flatpak.service` finishes it after the reboot, for the
   driver that actually loaded. Only `GL`/`GL32` runtimes whose id matches
   `org.freedesktop.Platform.GL(32).nvidia-<version>` are touched, never
   `VAAPI.nvidia` or anything else; an old one is removed only once the new
@@ -567,7 +563,7 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   asked once and kept in memory only until the last step that needs it.
   "Restart to finish" asks logind directly (`systemctl reboot`), because the
   helper may be gone by then.
-- **Links:** `nvidia_guardian/links.py` holds `GITHUB_ACCOUNT`
+- **Links:** `nv_guardian/links.py` holds `GITHUB_ACCOUNT`
   (`CrowOfTheNorth`) and `REPO_NAME` (`nv-guardian`); every URL is built from
   them. A test makes sure no other module contains a github.com address of ours.
 - **Support** appears only on the About page and as one small link at the
@@ -576,10 +572,10 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 ## Decisions made in Phase 4B part 2a
 
 - **Names:** everything installed is `nv-guardian` since release 7 (see "Names and
-  SELinux"). The Python module stays `nvidia_guardian`; its files get a plain label.
-- **One RPM.** The first test build had signed-nvidia as a package of its own;
+  SELinux"). The Python module stays `nv_guardian`; its files get a plain label.
+- **One RPM.** The first test build had nv-guardian-cli as a package of its own;
   it's now built into `nv-guardian`, which obsoletes the old one.
-- **Scriptlets** only handle signed-nvidia's systemd units, with a preset (timer
+- **Scriptlets** only handle nv-guardian-cli's systemd units, with a preset (timer
   disabled, Flatpak service enabled). Removing the package never touches the
   driver, keys or dnf.conf; on a full erase it only deletes its own
   `protected.d` file (which `restore` normally removed already) and warns if
@@ -589,7 +585,7 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   blue screen. Otherwise the fields are hidden.
 - **Without an NVIDIA card** the uninstall suggests nouveau, and the summary
   leaves out drivers and Flatpak runtimes that aren't installed.
-- **Installs that stop before changing anything** (signed-nvidia's exit codes
+- **Installs that stop before changing anything** (nv-guardian-cli's exit codes
   40–42) get a plain sentence, with the raw output only under "Show details".
   After "isn't available right now", NV Guardian turns on its autostart (during
   setup), looks again every 3 hours with `can-install` (no password) and sends
@@ -602,19 +598,19 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   genuine (Universal Blue may have changed its key), the tray and the Driver
   update page say so and that NV Guardian may need an update. No popup; the
   reason is under "Show details". Nothing is offered until a check succeeds.
-- **negativo17's key:** dnf imports it to check one package. signed-nvidia removes
+- **negativo17's key:** dnf imports it to check one package. nv-guardian-cli removes
   it again after each install or update, and on uninstall, but only if it
   wasn't there before. Its repo cache goes too.
 - **No cosign dependency:** Fedora 45 doesn't package it. `skopeo` checks the
   same signature against Universal Blue's key and is required by the RPM.
-- **TEST_NO_GPU=1** (in `/etc/signed-nvidia.conf`) lets setup run in a VM:
-  signed-nvidia warns instead of stopping, reports `test_no_gpu` in
+- **TEST_NO_GPU=1** (in `/etc/nv-guardian.conf`) lets setup run in a VM:
+  nv-guardian-cli warns instead of stopping, reports `test_no_gpu` in
   `status --json`, and NV Guardian shows a red **TEST MODE** tag in the
   sidebar for as long as it is on. The driver can't load without a card, so
   setup accepts that there and goes on to its last screen. Home, the tray and
   Game compatibility say that it's a test computer and that the driver isn't
   running, never "ready".
-- **Restart or problem?** Setup asks for a restart only while signed-nvidia
+- **Restart or problem?** Setup asks for a restart only while nv-guardian-cli
   reports one as pending. If the driver still isn't running afterwards, it
   shows what may be wrong instead of asking again.
 
@@ -638,5 +634,5 @@ Flatpak sync based on nvidia-flatpak-sync (MIT, by CrowOfTheNorth).
 
 GPL-3.0-or-later; see [LICENSE](LICENSE). Copyright (C) 2026
 CrowOfTheNorth. Every source file carries an `SPDX-License-Identifier:
-GPL-3.0-or-later` header. The Flatpak sync in signed-nvidia is based on
+GPL-3.0-or-later` header. The Flatpak sync in nv-guardian-cli is based on
 nvidia-flatpak-sync, which is MIT-licensed (compatible with the GPL).

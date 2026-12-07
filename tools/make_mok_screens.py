@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Draw the blue key-management screen illustrations for the setup assistant.
 
-Writes ``nvidia_guardian/assets/mok/{enroll,delete}-N.svg``. These are
+Writes ``nv_guardian/assets/mok/{enroll,delete}-N.svg``. These are
 simple drawn mockups of what the screen says (shim's MokManager), not
 screenshots. Re-run after changing the steps below:
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-OUT = Path(__file__).resolve().parent.parent / "nvidia_guardian" / "assets" / "mok"
+OUT = Path(__file__).resolve().parent.parent / "nv_guardian" / "assets" / "mok"
 W, H = 480, 270
 BLUE, GREY, WHITE, HILITE = "#0000aa", "#aaaaaa", "#ffffff", "#ffffff"
 

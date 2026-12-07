@@ -12,9 +12,9 @@ from PySide6.QtWidgets import QLabel
 from test_setup import click, facts_from, open_at, setup_env  # noqa: F401
 
 from conftest import wait_until
-from nvidia_guardian.models import CheckItem
-from nvidia_guardian.settings import load_settings
-from nvidia_guardian.setup_stage import (
+from nv_guardian.models import CheckItem
+from nv_guardian.settings import load_settings
+from nv_guardian.setup_stage import (
     CAUSE_DRIVER,
     CAUSE_KEY,
     CAUSE_OTHER_DRIVER,
@@ -26,7 +26,7 @@ from nvidia_guardian.setup_stage import (
     STAGE_INSTALL_REBOOT,
     derive_stage,
 )
-from nvidia_guardian.snapshot import (
+from nv_guardian.snapshot import (
     DRIVER_NOT_RUNNING,
     MARK_FAIL,
     Snapshot,

@@ -5,7 +5,7 @@
 
 Each fixture is a fake machine for ``--fake-backend``. ``after-<action>[-N]/``
 folders hold the state the fake helper switches to after that action
-succeeds (see ``nvidia_guardian/fake_helper.py``); "reboot" moves the fake
+succeeds (see ``nv_guardian/fake_helper.py``); "reboot" moves the fake
 machine to a new boot. Re-run after changing a scenario:
 
     /usr/bin/python3 tools/make_setup_fixtures.py
@@ -47,12 +47,12 @@ FAIL_MESSAGES = {
     "secure_boot": ("Secure Boot is disabled", "enable Secure Boot in firmware setup"),
     "iommu": ("IOMMU not active", "enable VT-d / AMD-Vi in firmware setup"),
     "module_signer": ("nvidia is signed by akmods local key, not a trusted key",
-                      "sudo signed-nvidia update"),
+                      "sudo nv-guardian-cli update"),
     "foreign_mok": ("self-enrolled MOK found: akmods local key",
-                    "sudo signed-nvidia mok-cleanup"),
-    "akmod_installed": ("akmod-nvidia (RPM Fusion) is installed", "sudo signed-nvidia update"),
+                    "sudo nv-guardian-cli mok-cleanup"),
+    "akmod_installed": ("akmod-nvidia (RPM Fusion) is installed", "sudo nv-guardian-cli update"),
     "kargs": ("missing kernel arguments: " + " ".join(EAC_ARGS),
-              "sudo signed-nvidia kargs --apply"),
+              "sudo nv-guardian-cli kargs --apply"),
 }
 
 
@@ -100,7 +100,7 @@ def check(*failing: str, warn: tuple[str, ...] = ()) -> dict:
     for cid, msg in CHECK_MESSAGES.items():
         if cid in warn:
             items.append({"id": cid, "status": "warn", "message": FLATPAK_BEHIND,
-                          "fix_hint": "sudo signed-nvidia flatpak-sync"})
+                          "fix_hint": "sudo nv-guardian-cli flatpak-sync"})
         elif cid in failing:
             m, hint = FAIL_MESSAGES[cid]
             items.append({"id": cid, "status": "fail", "message": m, "fix_hint": hint})
@@ -134,7 +134,7 @@ def actions(d: Path) -> None:
         "grubby --update-kernel=ALL --args=...", "==> Restart to use the new kernel arguments."], 20)
     write_action(d, "setup", [
         "verifying the Universal Blue signing key", "queued the Universal Blue key for enrollment",
-        "==> Restart, choose Enroll MOK > Continue > Yes, enter the password, then run: sudo signed-nvidia update"], 20)
+        "==> Restart, choose Enroll MOK > Continue > Yes, enter the password, then run: sudo nv-guardian-cli update"], 20)
     write_action(d, "update", [
         "@@PROGRESS 1 5 Checking for the signed driver",
         "image ghcr.io/ublue-os/akmods-nvidia-open:main-45 digest sha256:dd72",
@@ -146,7 +146,7 @@ def actions(d: Path) -> None:
     write_action(d, "mok-cleanup", [
         "queued deletion of: akmods local key", "==> Restart, press a key at the blue MOK screen, choose Delete MOK > Continue > Yes, enter the password, and choose Reboot there."], 20)
     write_action(d, "adopt", [
-        "recording driver " + DRIVER, "enabled signed-nvidia-check.timer"], 0)
+        "recording driver " + DRIVER, "enabled nv-guardian-check.timer"], 0)
     write_action(d, "adopt-no-timer", ["recording driver " + DRIVER], 0)
     write_action(d, "reboot", ["[FAKE BACKEND] (pretending to restart: the next state loads)"], 0)
 
@@ -213,13 +213,13 @@ def main() -> None:
     write_state(d / "after-reboot-1", status("boot-2", requested={"delete": "boot-1"}),
                 check(), kargs(False))
 
-    # 4./5. Already set up: by fortnite-on-linux, or by signed-nvidia itself.
+    # 4./5. Already set up: by fortnite-on-linux, or by nv-guardian-cli itself.
     d = fixture("setup-already-fortnite")
     write_state(d, status("boot-1", fortnite_on_linux=True, check_timer="not installed",
                           managed_driver=None, managed_kernel=None),
                 check(), kargs(False))
     write_state(d / "after-adopt", status("boot-1", fortnite_on_linux=True), check(), kargs(False))
-    d = fixture("setup-already-signed-nvidia")
+    d = fixture("setup-already-nv-guardian")
     write_state(d, status("boot-1"), check(), kargs(False))
 
     # 6. Pre-Turing GPU.
@@ -286,10 +286,10 @@ def phase4b_fixtures() -> None:
     write_state(d, status("boot-1", nvidia_flatpak_sync=True), check(), kargs(False))
     write_available(d, update=False)
     write_action(d, "adopt", [
-        "==> Found nvidia-flatpak-sync; signed-nvidia keeps the Flatpak NVIDIA runtimes in step from now on",
+        "==> Found nvidia-flatpak-sync; nv-guardian-cli keeps the Flatpak NVIDIA runtimes in step from now on",
         "systemctl disable nvidia-flatpak-sync.service",
-        "==> Moving its dnf hook aside to /var/lib/signed-nvidia/",
-        "    nvidia-flatpak-sync's script and service file are left in place; remove them with: signed-nvidia remove-nvidia-flatpak-sync",
+        "==> Moving its dnf hook aside to /var/lib/nv-guardian/",
+        "    nvidia-flatpak-sync's script and service file are left in place; remove them with: nv-guardian-cli remove-nvidia-flatpak-sync",
         "==> Managing kernel " + KERNEL + " with NVIDIA " + DRIVER,
         "==> Daily update check turned on"])
     write_patch(d / "after-adopt", "status",
@@ -332,7 +332,7 @@ GONE = {"installed_kmod": {}, "managed_kernel": None, "managed_driver": None,
         "protected": False}
 
 
-# As signed-nvidia 0.4.9 printed it in a container (dnf's own lines left out).
+# As nv-guardian-cli 0.4.9 printed it in a container (dnf's own lines left out).
 RESTORE_LINES = [
     "==> This puts RPM Fusion's akmods driver back. Its MOK will make EAC v2 games refuse to start again.",
     "@@PROGRESS 1 5 Checking that RPM Fusion's driver can be installed",
@@ -356,7 +356,7 @@ RESTORE_LINES = [
 
 
 def uninstall_actions(d: Path) -> None:
-    """The uninstall steps (Phase 4B), as signed-nvidia prints them."""
+    """The uninstall steps (Phase 4B), as nv-guardian-cli prints them."""
     write_action(d, "restore", RESTORE_LINES)
     write_patch(d / "after-restore", "status", {**GONE, "akmod_installed": True})
     cuda = {"name": "cuda-nvcc", "summary": "CUDA NVCC"}
@@ -398,17 +398,17 @@ def uninstall_actions(d: Path) -> None:
         "==> Restart, choose Delete MOK > Continue > Yes, enter the password, and choose Reboot there."], 20)
     write_patch(d / "after-remove-key", "status", {"mok_delete_pending": True})
     purge = [
-        "==> Removing the anti-cheat kernel arguments signed-nvidia added: " + " ".join(EAC_ARGS),
+        "==> Removing the anti-cheat kernel arguments nv-guardian-cli added: " + " ".join(EAC_ARGS),
         "    changed: boot entries (removed " + " ".join(EAC_ARGS) + ")",
-        "    removed: /etc/systemd/system/signed-nvidia-check.service",
-        "    removed: /etc/systemd/system/signed-nvidia-check.timer",
-        "    removed: /etc/systemd/system/signed-nvidia-flatpak.service",
+        "    removed: /etc/systemd/system/nv-guardian-check.service",
+        "    removed: /etc/systemd/system/nv-guardian-check.timer",
+        "    removed: /etc/systemd/system/nv-guardian-flatpak.service",
         "    removed: /usr/libexec/nv-guardian/helper",
         "    removed: /usr/share/polkit-1/actions/org.katahdin.nv-guardian.policy",
-        "    removed: /etc/pki/signed-nvidia/",
-        "    removed: /var/lib/signed-nvidia/",
-        "    removed: /usr/local/sbin/signed-nvidia",
-        "==> Everything signed-nvidia added is removed."]
+        "    removed: /etc/pki/nv-guardian/",
+        "    removed: /var/lib/nv-guardian/",
+        "    removed: /usr/local/sbin/nv-guardian-cli",
+        "==> Everything nv-guardian-cli added is removed."]
     write_action(d, "purge", purge)
     write_action(d, "purge-put-back", [
         "    put back: /etc/dnf/repos.override.d/80-fortnite-on-linux.repo",
@@ -426,12 +426,12 @@ def common_actions() -> None:
     that aren't setup-* are machines that finished setup earlier."""
     for d in sorted(p for p in OUT.iterdir() if p.is_dir()):
         write_action(d, "timer-on", [
-            "Created symlink '/etc/systemd/system/timers.target.wants/signed-nvidia-check.timer'.",
+            "Created symlink '/etc/systemd/system/timers.target.wants/nv-guardian-check.timer'.",
             "NEXT                        LEFT  LAST PASSED UNIT                     ACTIVATES",
-            "Sun 2026-12-07 06:12:00 EST 9h    -    -      signed-nvidia-check.timer signed-nvidia-check.service"])
+            "Sun 2026-12-07 06:12:00 EST 9h    -    -      nv-guardian-check.timer nv-guardian-check.service"])
         write_patch(d / "after-timer-on", "status", {"check_timer": "enabled"})
         write_action(d, "timer-off", [
-            "Removed '/etc/systemd/system/timers.target.wants/signed-nvidia-check.timer'."])
+            "Removed '/etc/systemd/system/timers.target.wants/nv-guardian-check.timer'."])
         write_patch(d / "after-timer-off", "status", {"check_timer": "disabled"})
         write_action(d, "restore", RESTORE_LINES)
         if not (d / "restore-preview-rpmfusion.json").exists():
@@ -447,7 +447,7 @@ def common_actions() -> None:
             "    /etc/systemd/system/fortnite-on-linux-update.service",
             "    /etc/systemd/system/fortnite-on-linux-update.timer",
             "    /usr/local/sbin/fortnite-on-linux",
-            "    Kept the backup of its dnf override: /var/lib/signed-nvidia/80-fortnite-on-linux.repo.bak",
+            "    Kept the backup of its dnf override: /var/lib/nv-guardian/80-fortnite-on-linux.repo.bak",
             "==> fortnite-on-linux removed"])
         write_patch(d / "after-remove-old-tool", "status", {"fortnite_on_linux": False})
         write_action(d, "remove-old-flatpak-sync", [
@@ -458,7 +458,7 @@ def common_actions() -> None:
             "    removed: /etc/systemd/system/nvidia-flatpak-sync.service",
             "    removed: /usr/local/bin/nvidia-flatpak-sync.sh",
             "    removed: /var/log/nvidia-flatpak-sync.log",
-            "    Kept the backup of its dnf hook: /var/lib/signed-nvidia/nvidia-flatpak-sync.actions.bak",
+            "    Kept the backup of its dnf hook: /var/lib/nv-guardian/nvidia-flatpak-sync.actions.bak",
             "==> nvidia-flatpak-sync removed"])
         write_patch(d / "after-remove-old-flatpak-sync", "status", {"nvidia_flatpak_sync": False})
         write_action(d, "flatpak-sync", [

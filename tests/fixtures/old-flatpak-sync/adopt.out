@@ -1,6 +1,6 @@
-==> Found nvidia-flatpak-sync; signed-nvidia keeps the Flatpak NVIDIA runtimes in step from now on
+==> Found nvidia-flatpak-sync; nv-guardian-cli keeps the Flatpak NVIDIA runtimes in step from now on
 systemctl disable nvidia-flatpak-sync.service
-==> Moving its dnf hook aside to /var/lib/signed-nvidia/
-    nvidia-flatpak-sync's script and service file are left in place; remove them with: signed-nvidia remove-nvidia-flatpak-sync
+==> Moving its dnf hook aside to /var/lib/nv-guardian/
+    nvidia-flatpak-sync's script and service file are left in place; remove them with: nv-guardian-cli remove-nvidia-flatpak-sync
 ==> Managing kernel 7.3.6-300.fc45.x86_64 with NVIDIA 620.85.02
 ==> Daily update check turned on

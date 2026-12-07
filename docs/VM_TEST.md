@@ -3,8 +3,25 @@
 This walks through testing the `nv-guardian` RPM in a virt-manager VM: a fresh Fedora 45
 KDE install with Secure Boot and TPM. It covers installing by double-click,
 the whole setup including the driver install, and the guided uninstall. The VM has no
-NVIDIA card, so it uses signed-nvidia's `TEST_NO_GPU=1` override. Nothing here
+NVIDIA card, so it uses nv-guardian-cli's `TEST_NO_GPU=1` override. Nothing here
 touches the host's driver, keys or boot settings.
+
+**One run, from a fresh install.** Don't install over an older test build; use a new VM or its
+"fresh" snapshot. In this order:
+
+| | What | Starts from | Ends with |
+|---|---|---|---|
+| 1 | Sections 1 to 5: build, VM, install | nothing | snapshot "fresh" (section 3) |
+| 2 | Section 6, steps 1 to 5: setup up to the blue screen | "fresh" + the RPM | snapshot "key" |
+| 3 | Section 9: updates that fail or are cut off, the startup service under SELinux | "key" | a good update (9f) |
+| 4 | Section 6, steps 6 to 8 and its checks | "key" | snapshot "driver" |
+| 5 | Section 8: the switch to RPM Fusion's driver and back | "driver" | |
+| 6 | Section 7: the uninstall to nouveau | "driver" | |
+
+Two results are still open from an earlier test. Please write them down even if they're fine:
+**`flatpak_sync_pending` after the restart** (section 6, checks: `null`), and the line
+**"checked: no module settings or startup images keep nouveau from loading"** in the uninstall's
+details (section 7, step 4).
 
 Write down anything that differs from what's described here; that's what the
 test is for.
@@ -21,14 +38,12 @@ sudo usermod -aG mock $USER      # then log out and back in
 Then:
 
 ```bash
-cd ~/nvidia-guardian-v2
-make rpm                          # from the last commit of both repos; shut VMs down first if memory is tight
+cd ~/nv-guardian
+make rpm                          # from the last commit; shut VMs down first if memory is tight
 ls dist/*.noarch.rpm
 ```
 
-You should get one file, `nv-guardian-0.2.0~dev0-11.fc45.noarch.rpm`; signed-nvidia
-is inside it. [STATUS.md](STATUS.md) has the current release, its checksum and what's
-new to check. Without mock, `make rpm-local` builds the same file with this
+You should get one file, `nv-guardian-<version>-<release>.fc45.noarch.rpm`. Without mock, `make rpm-local` builds the same file with this
 machine's rpmbuild.
 
 ## 2. Create the VM (host)
@@ -70,14 +85,12 @@ ls /sys/class/iommu                           # expect: dmar0 (anything, not emp
 If Secure Boot shows disabled, the VM was created with non-Secure-Boot
 firmware or without enrolled keys. Recreate it with the `secboot` firmware.
 
-In virt-manager, take a snapshot now ("fresh") so you can repeat the test from
-here. If you tested the earlier two-RPM build, go back to that snapshot first
-instead of installing over it.
+In virt-manager, take a snapshot now: **"fresh"**.
 
 Turn on the test override (root, in the VM):
 
 ```bash
-echo 'TEST_NO_GPU=1' | sudo tee /etc/signed-nvidia.conf
+echo 'TEST_NO_GPU=1' | sudo tee /etc/nv-guardian.conf
 ```
 
 ## 4. Copy the RPM into the VM
@@ -86,7 +99,7 @@ On the host:
 
 ```bash
 sudo firewall-cmd --zone=libvirt --add-port=8000/tcp     # until the host's next reboot
-/usr/bin/python3 -m http.server 8000 --directory ~/nvidia-guardian-v2/dist
+/usr/bin/python3 -m http.server 8000 --directory ~/nv-guardian/dist
 ```
 
 In the VM's browser, open `http://192.168.122.1:8000/` and download the
@@ -113,9 +126,9 @@ Check:
 ```bash
 rpm -q nv-guardian
 rpm -qi nv-guardian | grep -E 'Vendor|Packager'   # expect: CrowOfTheNorth
-systemctl is-enabled signed-nvidia-check.timer signed-nvidia-flatpak.service
+systemctl is-enabled nv-guardian-check.timer nv-guardian-flatpak.service
                                   # expect: disabled, enabled
-signed-nvidia status --json | grep -o '"test_no_gpu":[a-z]*'    # expect: true
+nv-guardian-cli status --json | grep -o '"test_no_gpu":[a-z]*'    # expect: true
 ls -Z /usr/bin/nv-guardian        # expect: bin_t (not xserver_exec_t)
 ```
 
@@ -148,7 +161,8 @@ both with the NV Guardian icon.
    **Enroll MOK** → **Continue** → **Yes** → type the one-time password →
    **Reboot**. Compare it with the drawings of the blue screen that setup
    showed before the restart.
-6. After the reboot, setup should move on to installing the driver. Click
+   Once Fedora has started again, shut it down and take the snapshot **"key"**.
+6. After the restart, setup should move on to installing the driver. Click
    **Install**. On a Fedora that isn't up to date, it must stop within a minute
    and ask you to install Fedora's updates first, with an orange dot, **Open
    Discover** (it should open on Updates) and **Check again**. Install the updates
@@ -175,12 +189,12 @@ Check:
 mokutil --list-enrolled | grep -i -A2 'universal\|ublue'   # the key is listed
 cat /proc/cmdline                                          # the anti-cheat arguments are there
 uname -r                                                   # the driver's kernel
-systemctl is-enabled signed-nvidia-check.timer             # expect: enabled
-signed-nvidia status --json | grep -oE '"(reboot_required|driver_library_mismatch|flatpak_sync_pending)":[^,]*'
+systemctl is-enabled nv-guardian-check.timer             # expect: enabled
+nv-guardian-cli status --json | grep -oE '"(reboot_required|driver_library_mismatch|flatpak_sync_pending)":[^,]*'
                                                            # expect: false, false, null
 rpm -qa gpg-pubkey --qf '%{SUMMARY}\n' | grep -i negativo   # expect: nothing
-ls /var/cache/libdnf5 | grep signed-nvidia                 # expect: nothing
-grep -c 'signed-nvidia managed block' /etc/dnf/dnf.conf    # expect: 2 (the hold)
+ls /var/cache/libdnf5 | grep nv-guardian                     # expect: nothing
+grep -c 'nv-guardian managed block' /etc/dnf/dnf.conf    # expect: 2 (the hold)
 sudo dnf remove nv-guardian                                # expect: refused (protected)
 ```
 
@@ -219,23 +233,23 @@ in odd places.
 Check for leftovers:
 
 ```bash
-rpm -qa | grep -E 'nv-guardian|signed-nvidia'      # expect: nothing
+rpm -qa | grep nv-guardian                         # expect: nothing
 grep -n exclude /etc/dnf/dnf.conf                  # expect: no kernel/nvidia hold
-systemctl list-timers --all | grep -i nvidia       # expect: nothing
+systemctl list-timers --all | grep nv-guardian     # expect: nothing
 ls /etc/dnf/protected.d/                           # expect: no nv-guardian.conf
-ls -d /var/lib/signed-nvidia /etc/pki/signed-nvidia 2>&1   # expect: No such file, twice
+ls -d /var/lib/nv-guardian /etc/pki/nv-guardian 2>&1   # expect: No such file, twice
 mokutil --list-enrolled | grep -i 'universal\|ublue'   # expect: nothing
 cat /proc/cmdline                                  # anti-cheat arguments gone
 ls ~/.config/autostart ~/.config/nv-guardian 2>&1
 ```
 
-`/etc/signed-nvidia.conf` stays, because you created it yourself. Remove it
-with `sudo rm /etc/signed-nvidia.conf`.
+`/etc/nv-guardian.conf` stays, because you created it yourself. Remove it
+with `sudo rm /etc/nv-guardian.conf`.
 
 ## 8. Going back to RPM Fusion's driver
 
 Start from the end of section 6 (driver installed and restarted, setup finished). A
-snapshot there, "signed driver", lets you do sections 7 and 8 and each part below from
+snapshot there, "driver", lets you do sections 7 and 8 and each part below from
 the same state. Give the VM **8 GB of memory** for this: the driver is built in `/tmp`,
 which is memory. It downloads about 800 MB and needs about 4 GB of free disk space.
 
@@ -304,7 +318,7 @@ sudo rpm -e planted
    rpm -qa | grep -i nvidia | sort     # expect: akmod-nvidia, kmod-nvidia-<kernel>, xorg-x11-drv-nvidia…; no nvidia-driver…
    modinfo -k $(uname -r) -F signer nvidia            # expect: this computer's own key, not ublue
    sudo mokutil --list-new | grep Subject             # expect: that key
-   grep -c 'signed-nvidia managed block' /etc/dnf/dnf.conf      # expect: 0
+   grep -c 'nv-guardian managed block' /etc/dnf/dnf.conf      # expect: 0
    ls /etc/dnf/protected.d/                           # expect: no nv-guardian.conf
    sudo grubby --info=DEFAULT | grep args             # expect: rd.driver.blacklist=nouveau,nova_core
    ```
@@ -357,7 +371,7 @@ and the signature is still checked.
 
 ### 9a. Install the older driver
 
-Start from a snapshot where the security key is enrolled but the driver isn't installed yet
+Start from the snapshot "key": the security key is enrolled, but the driver isn't installed yet
 (section 6, after the blue screen).
 
 ```bash
@@ -374,12 +388,12 @@ Install the driver from Setup, restart, finish setup. Then put the real tool bac
 ```bash
 sudo mv /usr/bin/skopeo.real /usr/bin/skopeo
 rpm -q kmod-nvidia; uname -r                            # expect: 620.73.04 and 7.3.4
-sudo ls /var/lib/signed-nvidia/safety-copy/rpms | wc -l # expect: about 18
-systemctl is-enabled signed-nvidia-recover.service      # expect: disabled
+sudo ls /var/lib/nv-guardian/safety-copy/rpms | wc -l # expect: about 18
+systemctl is-enabled nv-guardian-recover.service      # expect: disabled
 cat > ~/state.sh <<'EOF'
 rpm -qa | grep -v gpg-pubkey | sort
 sudo find /boot -type f ! -name grubenv ! -path '/boot/efi/*' -exec sha256sum {} + | sort -k2
-sudo sha256sum /etc/dnf/dnf.conf /var/lib/signed-nvidia/state
+sudo sha256sum /etc/dnf/dnf.conf /var/lib/nv-guardian/state
 rpm -V $(rpm -qa 'kmod-nvidia*' 'nvidia-driver*' 'nvidia-kmod*') | grep -E '^(..5|missing)'
 sudo grubby --default-kernel
 EOF
@@ -395,7 +409,7 @@ offer the newer driver.
 sudo mv /usr/bin/dracut /usr/bin/dracut.real
 sudo tee /usr/bin/dracut >/dev/null <<'EOF'
 #!/bin/bash
-[[ "$*" == *"/var/tmp/signed-nvidia"* ]] && { echo "forced failure" >&2; exit 1; }
+[[ "$*" == *"/var/tmp/nv-guardian"* ]] && { echo "forced failure" >&2; exit 1; }
 exec /usr/bin/dracut.real "$@"
 EOF
 sudo chmod 755 /usr/bin/dracut
@@ -423,10 +437,10 @@ virt-manager's **Force Off**. Start the VM again:
 - A notification says so too, with **View update**. Home says that the update was interrupted and the previous driver is back. **OK** hides it.
 
 ```bash
-journalctl -b -u signed-nvidia-recover.service          # expect: "Undone. …", no "scriptlet failed"
-systemctl is-enabled signed-nvidia-recover.service      # expect: disabled
+journalctl -b -u nv-guardian-recover.service          # expect: "Undone. …", no "scriptlet failed"
+systemctl is-enabled nv-guardian-recover.service      # expect: disabled
 bash ~/state.sh | diff ~/before.txt - && echo same      # expect: same
-sudo ausearch -m avc -ts boot | grep -E 'signed-nvidia|rpm|dracut'    # expect: nothing
+sudo ausearch -m avc -ts boot | grep -E 'nv-guardian-cli|rpm|dracut'    # expect: nothing
 ```
 
 If the new kernel was the one that started, it stays installed (only its lines differ), and one
@@ -437,8 +451,8 @@ more restart goes back to 7.3.4. Try it once more with **Force Off** during "Rep
 Make the recovery itself fail: cut the power as in 9c, but before that run
 
 ```bash
-sudo mkdir -p /etc/systemd/system/signed-nvidia-recover.service.d
-printf '[Service]\nExecStart=\nExecStart=/bin/false\n' | sudo tee /etc/systemd/system/signed-nvidia-recover.service.d/test.conf
+sudo mkdir -p /etc/systemd/system/nv-guardian-recover.service.d
+printf '[Service]\nExecStart=\nExecStart=/bin/false\n' | sudo tee /etc/systemd/system/nv-guardian-recover.service.d/test.conf
 ```
 
 The login screen must still appear, the notification must have **Repair now**, and Home one button,
@@ -451,11 +465,11 @@ The title must be "Repairing the interrupted update", and the step count must ma
 ### 9e. A damaged copy
 
 From the snapshot, cut the power during "Replacing the old driver". Before starting Fedora again,
-damage the copy: in the boot menu press `e`, add `systemd.mask=signed-nvidia-recover.service` to
+damage the copy: in the boot menu press `e`, add `systemd.mask=nv-guardian-recover.service` to
 the `linux` line, press Ctrl+X, log in and run
 
 ```bash
-f=$(sudo sh -c 'ls /var/lib/signed-nvidia/safety-copy/rpms/kmod-nvidia*.rpm'); echo x | sudo tee -a "$f" >/dev/null
+f=$(sudo sh -c 'ls /var/lib/nv-guardian/safety-copy/rpms/kmod-nvidia*.rpm'); echo x | sudo tee -a "$f" >/dev/null
 ```
 
 - **Online:** restart. The driver must come back, and the journal must show the download and
@@ -466,7 +480,7 @@ f=$(sudo sh -c 'ls /var/lib/signed-nvidia/safety-copy/rpms/kmod-nvidia*.rpm'); e
 ### 9f. No way back, and a good update
 
 ```bash
-sudo mv /var/lib/signed-nvidia/safety-copy /root/
+sudo mv /var/lib/nv-guardian/safety-copy /root/
 sudo mv /usr/bin/skopeo /usr/bin/skopeo.real
 printf '#!/bin/bash\n[[ "$*" == *inspect* && ( "$*" == *main-45-7* || "$*" == *@sha256* ) ]] && { echo "manifest unknown" >&2; exit 1; }\nexec /usr/bin/skopeo.real "$@"\n' | sudo tee /usr/bin/skopeo >/dev/null
 sudo chmod 755 /usr/bin/skopeo
@@ -476,7 +490,7 @@ Update from the app: it must ask "Update without a way back?", with **Not now** 
 default button (press Enter: nothing happens to the driver). Then put both back:
 
 ```bash
-sudo mv /usr/bin/skopeo.real /usr/bin/skopeo; sudo mv /root/safety-copy /var/lib/signed-nvidia/
+sudo mv /usr/bin/skopeo.real /usr/bin/skopeo; sudo mv /root/safety-copy /var/lib/nv-guardian/
 ```
 
 Update once more, without any of the tricks. It must finish, and after a restart `uname -r` and

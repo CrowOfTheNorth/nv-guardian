@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from nvidia_guardian.driver_info import (
+from nv_guardian.driver_info import (
     UNKNOWN_GPU,
     UNKNOWN_VERSION,
     detect,

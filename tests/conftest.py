@@ -18,7 +18,7 @@ os.environ["NG_FAKE_DELAY"] = "0"
 
 # ---- Hermetic: nothing reads the machine (or build chroot) the tests run on ----
 # Every test gets its own empty home folder and an empty PATH, so no real
-# notify-send, rpm, lspci, nvidia-smi, signed-nvidia or nv-guardian is
+# notify-send, rpm, lspci, nvidia-smi, nv-guardian-cli or nv-guardian is
 # found; every system path the app reads points into an empty fake machine.
 # Subprocesses use sys.executable or absolute paths. Set here at import too,
 # so QApplication and module-level code never see the real ones either.
@@ -50,7 +50,7 @@ os.environ.pop("PYTHONPATH", None)
 def fake_machine(tmp_path_factory, monkeypatch):
     """Per test: fresh home/PATH, and every host path redirected into an empty
     fake machine. Returns the machine's folder (tests may create files in it)."""
-    from nvidia_guardian import backend, diagnostics, driver_info, icons, probe, selinux
+    from nv_guardian import backend, diagnostics, driver_info, icons, probe, selinux
 
     root = tmp_path_factory.mktemp("machine")
     for key, value in _hermetic_env(root).items():
@@ -60,8 +60,8 @@ def fake_machine(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(driver_info, "SYS_MODULE_VERSION", machine / "sys-module-nvidia-version")
     monkeypatch.setattr(probe, "OSTREE_BOOTED", machine / "ostree-booted")
     monkeypatch.setattr(icons, "THEME_ICON_CHECK", machine / "hicolor-nv-guardian.png")
-    monkeypatch.setattr(backend, "SIGNED_NVIDIA_PATHS", (machine / "usr-bin-signed-nvidia",))
-    monkeypatch.setattr(backend, "DEV_SIGNED_NVIDIA", machine / "checkout-signed-nvidia")  # ../signed-nvidia
+    monkeypatch.setattr(backend, "CLI_PATHS", (machine / "usr-bin-nv-guardian-cli",))
+    monkeypatch.setattr(backend, "DEV_CLI", machine / "checkout-nv-guardian-cli")  # ../nv-guardian-cli
     monkeypatch.setattr(backend, "HELPER_PATH", machine / "libexec-helper")
     monkeypatch.setattr(backend, "CHECK_HELPER_PATH", machine / "libexec-check-helper")
     monkeypatch.setattr(backend, "AVAILABLE_JSON", machine / "available.json")
@@ -84,7 +84,7 @@ def qapp():
     # Tear Qt objects down while the QApplication still exists, in a known
     # order. Leaving it to interpreter shutdown can abort with heap corruption
     # (PySide destroys wrappers and the app in arbitrary order).
-    from nvidia_guardian.ui.resources import clear_cache
+    from nv_guardian.ui.resources import clear_cache
 
     clear_cache()
     app.closeAllWindows()

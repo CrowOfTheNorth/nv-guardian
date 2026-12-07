@@ -8,8 +8,8 @@ import json
 import pytest
 
 from conftest import FIXTURES
-from nvidia_guardian.models import AvailableInfo, CheckResult, StatusInfo, read_available
-from nvidia_guardian.snapshot import (
+from nv_guardian.models import AvailableInfo, CheckResult, StatusInfo, read_available
+from nv_guardian.snapshot import (
     HELD_SECURITY_TEXT,
     TRAY_BUSY,
     TRAY_OK,
@@ -94,7 +94,7 @@ def test_friendly_time():
 
 
 def test_headline_variants():
-    from nvidia_guardian.snapshot import update_headline, update_summary
+    from nv_guardian.snapshot import update_headline, update_summary
 
     base = dict(update_available=True, current_driver="620.85.02", current_kernel="7.3.6-300.fc45.x86_64")
     both = AvailableInfo(**base, available_driver="625.12.04", available_kernel="7.4.2-200.fc45.x86_64")

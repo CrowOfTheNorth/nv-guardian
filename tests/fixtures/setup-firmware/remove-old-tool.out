@@ -2,5 +2,5 @@
     /etc/systemd/system/fortnite-on-linux-update.service
     /etc/systemd/system/fortnite-on-linux-update.timer
     /usr/local/sbin/fortnite-on-linux
-    Kept the backup of its dnf override: /var/lib/signed-nvidia/80-fortnite-on-linux.repo.bak
+    Kept the backup of its dnf override: /var/lib/nv-guardian/80-fortnite-on-linux.repo.bak
 ==> fortnite-on-linux removed
