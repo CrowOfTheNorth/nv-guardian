@@ -639,8 +639,9 @@ drivers. Consider supporting them too.
 Drivers and signing by [Universal Blue](https://universal-blue.org/);
 `nvidia-driver-selinux` from [negativo17](https://negativo17.org/). The idea
 of using Universal Blue's signed modules on stock Fedora came from AmilieFOSS
-and deandark ([FortniteOnLinux](https://deandark.me/FortniteOnLinux/)). The
-Flatpak sync based on nvidia-flatpak-sync (MIT, by CrowOfTheNorth).
+and deandark ([FortniteOnLinux](https://deandark.me/FortniteOnLinux/)).
+[nvidia-flatpak-sync](https://github.com/CrowOfTheNorth/nvidia-flatpak-sync):
+keeps Flatpak's NVIDIA runtimes in step with the driver (MIT).
 
 ## License
 

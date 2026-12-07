@@ -580,6 +580,8 @@ def test_links_come_from_one_constant():
 
 
 def test_about_page_and_support(qapp, started, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+
     from nv_guardian.ui.about_page import SUPPORT_BUTTON
     from nv_guardian.ui.main_window import PAGE_ABOUT
 
@@ -604,6 +606,9 @@ def test_about_page_and_support(qapp, started, monkeypatch):
     assert opened[-1] == links.SPONSORS_URL
     about.ublue_note.linkActivated.emit(links.UBLUE_URL)
     assert opened[-1] == links.UBLUE_URL
+    credits = " ".join(w.text() for w in about.findChildren(QLabel))
+    assert ('<a href="https://github.com/CrowOfTheNorth/nvidia-flatpak-sync">nvidia-flatpak-sync</a>: '
+            "keeps Flatpak's NVIDIA runtimes in step with the driver (MIT)") in credits
 
 
 def test_support_never_in_popups_tray_setup_or_uninstall():

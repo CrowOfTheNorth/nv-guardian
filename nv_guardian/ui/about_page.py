@@ -32,7 +32,8 @@ CREDITS = [
     ("negativo17", links.NEGATIVO17_URL, "NVIDIA driver packaging (nvidia-driver-selinux)"),
     ("AmilieFOSS and deandark (FortniteOnLinux)", links.FORTNITE_ON_LINUX_URL,
      "the first scripts that used Universal Blue's signed driver on Fedora"),
-    ("nvidia-flatpak-sync", None, "the Flatpak graphics runtime sync is based on it (MIT)"),
+    ("nvidia-flatpak-sync", links.FLATPAK_SYNC_URL,
+     "keeps Flatpak's NVIDIA runtimes in step with the driver (MIT)"),
 ]
 LICENSE_TEXT = "License: GPL-3.0-or-later"
 COPYRIGHT_TEXT = "Copyright (C) 2026 CrowOfTheNorth"
