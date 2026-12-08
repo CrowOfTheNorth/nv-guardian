@@ -7,7 +7,8 @@ One ``QIcon`` holds every shipped size of the icon, so Qt (and Plasma's
 tray) picks the sharpest one. State badges are a small coloured dot in the
 bottom-right corner, drawn on each size; "up to date" is the plain icon.
 Colours: amber = update available, purple = reboot
-needed, red = problem, blue = working.
+needed, red = problem, blue = working. With the GPU temperature on the icon
+(``temp_icon``), the dot is in the top-right corner.
 """
 
 from __future__ import annotations
@@ -15,8 +16,9 @@ from __future__ import annotations
 import html
 
 from PySide6.QtCore import QRectF, QSize
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPaintDevice, QPainter, QPen, QPixmap
 
+from nv_guardian.gpu_temp import HOT, NORMAL, WARM
 from nv_guardian.icons import ICON_SIZES, asset_path, icon_file  # noqa: F401 (re-export)
 from nv_guardian.snapshot import TRAY_BUSY, TRAY_OK, TRAY_REBOOT, TRAY_UPDATE, TRAY_WARNING
 
@@ -34,6 +36,9 @@ BADGE_COLOURS: dict[str, str] = {
     TRAY_WARNING: "#e53935",
     TRAY_BUSY: "#1e88e5",
 }
+# The GPU temperature on the tray icon, and the dark edge around it.
+NUMBER_COLOURS = {NORMAL: "#ffffff", WARM: "#ffd21f", HOT: "#ff5a4d"}
+NUMBER_EDGE = "#101010"
 # Dot diameter as a share of the icon, with a floor so it stays visible at 16 px.
 BADGE_SHARE = 0.36
 BADGE_MIN_PX = 7
@@ -57,22 +62,27 @@ def tray_icon() -> QIcon:
     return app_icon()
 
 
-def badge_rect(size: int) -> QRectF:
+def badge_rect(size: int, upper: bool = False) -> QRectF:
+    """``upper``: in the upper right, while the temperature is in the lower right."""
     d = max(BADGE_MIN_PX, round(size * BADGE_SHARE))
-    return QRectF(size - d, size - d, d, d)
+    return QRectF(size - d, 0 if upper else size - d, d, d)
 
 
 def badged_pixmap(size: int, colour: str) -> QPixmap:
     pixmap = QPixmap(icon_file(size))
-    p = QPainter(pixmap)
+    draw_badge(pixmap, size, colour)
+    return pixmap
+
+
+def draw_badge(target: QPaintDevice, size: int, colour: str, upper: bool = False) -> None:
+    p = QPainter(target)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    rect = badge_rect(size)
+    rect = badge_rect(size, upper)
     ring = max(1.0, size / 32)  # white ring so the dot reads on dark and light panels
     p.setPen(QPen(QColor("white"), ring))
     p.setBrush(QColor(colour))
     p.drawEllipse(rect.adjusted(ring / 2, ring / 2, -ring / 2, -ring / 2))
     p.end()
-    return pixmap
 
 
 def state_icon(state: str) -> QIcon:

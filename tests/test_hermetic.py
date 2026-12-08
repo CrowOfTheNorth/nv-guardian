@@ -11,7 +11,7 @@ import os
 import re
 from pathlib import Path
 
-from nv_guardian import backend, diagnostics, driver_info, icons, probe
+from nv_guardian import backend, diagnostics, driver_info, gpu_temp, icons, probe, sounds
 
 PACKAGE = Path(__file__).resolve().parents[1] / "nv_guardian"
 SYSTEM_PATH = re.compile(r'"/(?:sys|proc|etc|run|usr|var|lib|boot|dev|tmp)/[^"]*"')
@@ -26,6 +26,8 @@ REVIEWED = {
     "backend.py": {'"/usr/bin/python3"'},  # only when sys.executable is empty
     "diagnostics.py": {'"/etc/os-release"'},
     "driver_info.py": {'"/sys/module/nvidia/version"', '"/sys/module/nouveau"'},
+    "gpu_temp.py": {'"/sys/bus/pci/devices"', '"/proc/driver/nvidia/gpus"'},
+    "sounds.py": {'"/etc/xdg"', '"/usr/share/sounds"'},  # XDG_CONFIG_DIRS is set
     "icons.py": {'"/usr/share/icons/hicolor/256x256/apps"'},
     "selinux.py": {'"/sys/fs/selinux/enforce"', '"/proc/self/attr/current"'},
     "probe.py": {'"/run/ostree-booted"'},
@@ -55,7 +57,8 @@ def test_fixture_points_everything_into_the_fake_machine(fake_machine):
     for value in (driver_info.SYS_MODULE_VERSION, driver_info.SYS_MODULE_NOUVEAU,
                   probe.OSTREE_BOOTED, icons.THEME_ICON_CHECK,
                   backend.HELPER_PATH, backend.CHECK_HELPER_PATH, backend.AVAILABLE_JSON, backend.DEV_CLI,
-                  diagnostics.OS_RELEASE, *backend.CLI_PATHS):
+                  diagnostics.OS_RELEASE, gpu_temp.NVML_LIBRARY, gpu_temp.PCI_DEVICES, gpu_temp.PROC_GPUS,
+                  sounds.SYSTEM_SOUNDS, *backend.CLI_PATHS):
         assert fake_machine in Path(value).parents
     home = Path(os.environ["HOME"])
     assert fake_machine.parent == home.parent

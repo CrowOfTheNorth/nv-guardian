@@ -238,6 +238,11 @@ UNINSTALL_TEXT = ("Puts a driver back (RPM Fusion's, or the open-source nouveau 
 SUPPORT_LINK = '<a href="support">Support development</a>'
 
 
+TEMPERATURE_TITLE = "GPU temperature"
+TEMPERATURE_TEXT = "Show it on the tray icon, with an optional alert when the card gets too hot."
+TEMPERATURE_MISSING = "Not available right now: it needs the NVIDIA driver to be running."
+TEMPERATURE_BUTTON = "GPU temperature…"
+
 DIAG_TEXT = ("Copies the driver status, the game compatibility check, the last update "
              "check and recent NV Guardian log lines, to paste into a bug report.")
 DIAG_DONE = "Copied to the clipboard."
@@ -269,6 +274,7 @@ class SettingsPage(QWidget):
     remove_old_tool_requested = Signal()
     remove_old_flatpak_requested = Signal()
     uninstall_requested = Signal()
+    temperature_requested = Signal()
     support_requested = Signal()
     diagnostics_requested = Signal()
     reboot_requested = Signal()
@@ -304,6 +310,24 @@ class SettingsPage(QWidget):
         self.autostart.clicked.connect(lambda _on: self.changed.emit())
         self.system_colors.clicked.connect(lambda _on: self.changed.emit())
         self.snooze.activated.connect(lambda _index: self.changed.emit())
+
+        # GPU temperature (its own page).
+        box, tl = card()
+        title = _note(TEMPERATURE_TITLE)
+        title.setFont(bold_font(title))
+        tl.addWidget(title)
+        self.temperature_note = _note()
+        tl.addWidget(self.temperature_note)
+        row = QHBoxLayout()
+        self.temperature_button = QPushButton(TEMPERATURE_BUTTON)
+        self.temperature_button.clicked.connect(lambda: self.temperature_requested.emit())
+        self.temperature_state = QLabel()
+        row.addWidget(self.temperature_button)
+        row.addStretch(1)
+        row.addWidget(self.temperature_state)
+        tl.addLayout(row)
+        layout.addWidget(box)
+        self.show_temperature(False, False)
 
         # Driver updates.
         box, ul = card()
@@ -491,6 +515,11 @@ class SettingsPage(QWidget):
         self.restore_open_button.setEnabled(not busy and not self._rpmfusion_off)
         self.rpmfusion_off.setVisible(self._rpmfusion_off)
         self._update_restore_button()
+
+    def show_temperature(self, available: bool, on: bool) -> None:
+        self.temperature_button.setEnabled(available)
+        self.temperature_note.setText(TEMPERATURE_TEXT if available else TEMPERATURE_MISSING)
+        self.temperature_state.setText(("On" if on else "Off") if available else "")
 
     def show_error(self, text: str) -> None:
         self.error_label.setText(text)

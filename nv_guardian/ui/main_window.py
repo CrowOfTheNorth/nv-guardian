@@ -5,8 +5,9 @@
 
 A left sidebar (icon, name, sections, and About at the bottom) and a
 ``QStackedWidget`` of pages: Home, Driver update, Game compatibility, Setup,
-Settings, About, and the Uninstall page (not in the sidebar: it opens from
-the app menu's "Uninstall NV Guardian" entry or from Settings). Tray items, popup
+Settings, About, and two that aren't in the sidebar: Uninstall (opens from the
+app menu's "Uninstall NV Guardian" entry or from Settings) and GPU temperature
+(from Settings). Tray items, popup
 buttons and in-app buttons all come here via ``show_page``; nothing else
 opens a window except the system password prompt.
 
@@ -51,6 +52,7 @@ PAGE_SETUP = "setup"
 PAGE_SETTINGS = "settings"
 PAGE_ABOUT = "about"
 PAGE_UNINSTALL = "uninstall"
+PAGE_TEMPERATURE = "temperature"
 PAGES = (
     (PAGE_HOME, "Home"),
     (PAGE_UPDATE, "Driver update"),
@@ -59,7 +61,9 @@ PAGES = (
     (PAGE_SETTINGS, "Settings"),
 )
 BOTTOM_PAGES = ((PAGE_ABOUT, "About"),)
-HIDDEN_PAGES = (PAGE_UNINSTALL,)
+HIDDEN_PAGES = (PAGE_UNINSTALL, PAGE_TEMPERATURE)
+# A page that belongs to a section: that one stays highlighted.
+NAV_PARENT = {PAGE_TEMPERATURE: PAGE_SETTINGS}
 
 TEST_MODE_TAG = "TEST MODE\n(no NVIDIA graphics card)"
 
@@ -120,6 +124,7 @@ def page_column(content: QWidget) -> QScrollArea:
 
 class MainWindow(QMainWindow):
     page_requested = Signal(str)   # the user picked a section in the sidebar
+    page_shown = Signal(str)       # also if it was showing already
     closed = Signal()              # hidden by the user (geometry worth saving)
 
     def __init__(self, label: str = "", fetcher=None, detect_fn=None) -> None:
@@ -195,6 +200,7 @@ class MainWindow(QMainWindow):
         from nv_guardian.ui.home_page import HomePage
         from nv_guardian.ui.about_page import AboutPage
         from nv_guardian.ui.pages import CompatibilityPage, SettingsPage
+        from nv_guardian.ui.temperature_page import TemperaturePage
         from nv_guardian.ui.uninstall_page import UninstallPage
         from nv_guardian.ui.update_page import UpdatePage
 
@@ -209,6 +215,8 @@ class MainWindow(QMainWindow):
         self.add_page(PAGE_ABOUT, self.about)
         self.uninstall = UninstallPage()
         self.add_page(PAGE_UNINSTALL, self.uninstall)
+        self.temperature = TemperaturePage()
+        self.add_page(PAGE_TEMPERATURE, self.temperature)
         # The Setup page is added by the setup assistant (it needs the controller).
         self.stack.setCurrentWidget(self._pages[PAGE_HOME])
 
@@ -237,6 +245,7 @@ class MainWindow(QMainWindow):
         self._showing = key
         self.stack.setCurrentWidget(self._pages[key])
         self._select_nav(key)
+        self.page_shown.emit(key)
         if front:
             self.bring_to_front()
 
@@ -299,11 +308,13 @@ class MainWindow(QMainWindow):
         return nav
 
     def _select_nav(self, key: str) -> None:
-        """Highlight ``key`` in whichever list has it (none for the Uninstall page).
+        """Highlight ``key`` (or the section it belongs to) in whichever list has it
+        (none for the Uninstall page).
 
         The other list keeps its current row and only loses the highlight: a
         list with no current row picks its first row by itself when it gets
         focus, which would switch pages on its own."""
+        key = NAV_PARENT.get(key, key)
         for nav in (self.nav, self.nav_bottom):
             row = next((i for i in range(nav.count())
                         if nav.item(i).data(Qt.ItemDataRole.UserRole) == key), -1)

@@ -35,6 +35,7 @@ def _hermetic_env(base: Path) -> dict[str, str]:
         "XDG_STATE_HOME": str(base / "state"),
         "XDG_CACHE_HOME": str(base / "cache"),
         "XDG_DATA_HOME": str(base / "data"),
+        "XDG_CONFIG_DIRS": str(base / "etc-xdg"),
         "PATH": str(base / "bin"),
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
@@ -50,7 +51,7 @@ os.environ.pop("PYTHONPATH", None)
 def fake_machine(tmp_path_factory, monkeypatch):
     """Per test: fresh home/PATH, and every host path redirected into an empty
     fake machine. Returns the machine's folder (tests may create files in it)."""
-    from nv_guardian import backend, diagnostics, driver_info, icons, probe, selinux
+    from nv_guardian import backend, diagnostics, driver_info, gpu_temp, icons, probe, selinux, sounds
 
     root = tmp_path_factory.mktemp("machine")
     for key, value in _hermetic_env(root).items():
@@ -69,6 +70,10 @@ def fake_machine(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(diagnostics, "OS_RELEASE", machine / "os-release")
     monkeypatch.setattr(selinux, "SELINUX_FS", machine / "selinux-enforce")  # missing: SELinux is off
     monkeypatch.setattr(selinux, "CONTEXT_FILE", machine / "selinux-context")
+    monkeypatch.setattr(gpu_temp, "NVML_LIBRARY", str(machine / "libnvidia-ml.so.1"))
+    monkeypatch.setattr(gpu_temp, "PCI_DEVICES", machine / "pci")
+    monkeypatch.setattr(gpu_temp, "PROC_GPUS", machine / "proc-gpus")
+    monkeypatch.setattr(sounds, "SYSTEM_SOUNDS", machine / "sounds")
     monkeypatch.setattr(platform, "release", lambda: FAKE_KERNEL)
     return machine
 

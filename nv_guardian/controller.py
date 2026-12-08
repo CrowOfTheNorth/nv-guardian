@@ -16,6 +16,7 @@ Flow:
     Settings page: applied at once; the daily check, going back to RPM
     Fusion and taking over from / removing the old tools run helper actions
     like the rest
+    GPU temperature page (from Settings): ``ui/temperature.py`` does all of it
     Uninstall page (app menu entry or Settings): runs the steps of
     ``nv_guardian.uninstall`` one after another; one failing stops the rest
 
@@ -71,6 +72,7 @@ from nv_guardian.settings import (
     load_settings,
     save_settings,
     set_autostart,
+    settings_path,
 )
 from nv_guardian.snapshot import (
     CANT_VERIFY,
@@ -104,9 +106,11 @@ from nv_guardian.ui.main_window import (
     PAGE_HOME,
     PAGE_SETTINGS,
     PAGE_SETUP,
+    PAGE_TEMPERATURE,
     PAGE_UNINSTALL,
     PAGE_UPDATE,
 )
+from nv_guardian.ui.temperature import TemperatureControl
 from nv_guardian.ui.update_page import END_REBOOT, END_WAITING
 from nv_guardian import links
 from nv_guardian import uninstall as un
@@ -160,6 +164,7 @@ class AppController(QObject):
         loader: SnapshotLoader | None = None,
         runner: ActionRunner | None = None,
         assistant_factory: Callable | None = None,
+        temperature_reader=None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -239,6 +244,10 @@ class AppController(QObject):
         self._preview_timer.timeout.connect(self._preview_timed_out)
         self.about = main.about
         self.uninstall_page = main.uninstall
+        self.temperature = TemperatureControl(
+            tray, main.temperature, self.settings, save=self._save,
+            page_open=lambda: main.is_showing(PAGE_TEMPERATURE),
+            sounds_folder=self._sounds_folder(), reader=temperature_reader, parent=self)
 
     # ---- lifecycle ------------------------------------------------------------
 
@@ -285,6 +294,14 @@ class AppController(QObject):
         self.settings_page.remove_old_tool_requested.connect(self.remove_old_tool)
         self.settings_page.remove_old_flatpak_requested.connect(self.old_flatpak_clicked)
         self.settings_page.uninstall_requested.connect(self.open_uninstall)
+        self.settings_page.temperature_requested.connect(self.open_temperature)
+        self.main.temperature.back_requested.connect(self.open_settings)
+        # A simulated temperature never outlasts its page, however it's left.
+        self.main.page_shown.connect(
+            lambda page: None if page == PAGE_TEMPERATURE else self.temperature.simulate(None))
+        self.main.closed.connect(lambda: self.temperature.simulate(None))
+        self.tray.temperature_toggled.connect(lambda _on: self._show_temperature_setting())
+        self.temperature.availability_changed.connect(self._show_temperature_setting)
         self.settings_page.support_requested.connect(self.open_support)
         self.about.url_requested.connect(self.open_url)
         self.uninstall_page.preview_requested.connect(
@@ -301,6 +318,7 @@ class AppController(QObject):
         self.setup_assistant()
         self._watch()
         self._timer.start()
+        self.temperature.start()
         if self.settings.waiting_for_driver:
             self._ready_timer.start()
             self.look_for_driver()
@@ -310,6 +328,7 @@ class AppController(QObject):
         if self._started and self.main.isVisible():
             self._save_geometry()
         self._stopped = True
+        self.temperature.stop()
         self._running_timer.stop()
         self._tray_hint = False  # quitting closes the window too
         self._preview_timer.stop()
@@ -392,6 +411,7 @@ class AppController(QObject):
 
     def on_snapshot(self, snap: Snapshot) -> None:
         self.snapshot = snap
+        self.temperature.look()
         self.main.set_test_mode(bool(snap.status is not None and snap.status.test_no_gpu))
         self.update_tray()
         self._bus.publish(TOPIC_SNAPSHOT_CHANGED, snap)
@@ -515,6 +535,7 @@ class AppController(QObject):
             PAGE_SETTINGS: self.open_settings,
             PAGE_ABOUT: self.open_about,
             PAGE_UNINSTALL: self.open_uninstall,
+            PAGE_TEMPERATURE: self.open_temperature,
         }[page]()
 
     def open_home(self) -> None:
@@ -664,8 +685,21 @@ class AppController(QObject):
             self.settings_page.set_timer_result("")
             self.settings_page.set_diagnostics_status("")
         self._show_settings_status()
+        self.temperature.look()
+        self._show_temperature_setting()
         self.main.show_page(PAGE_SETTINGS)
         self.refresh()
+
+    def open_temperature(self) -> None:
+        self.main.show_page(PAGE_TEMPERATURE)
+        self.temperature.open_page()
+
+    def _show_temperature_setting(self) -> None:
+        self.settings_page.show_temperature(self.temperature.available, self.settings.temp_enabled)
+
+    def _sounds_folder(self) -> Path:
+        """Copies of the user's own sounds for the temperature alert."""
+        return (self._settings_file or settings_path()).parent / "sounds"
 
     def apply_settings_page(self) -> None:
         """A setting changed on the page: apply and save it now."""
@@ -908,14 +942,16 @@ class AppController(QObject):
     def user_file_targets(self) -> tuple[list[Path], list[Path]]:
         """(files to remove, folders to remove if then empty)."""
         from nv_guardian.diagnostics import current_log_path, default_log_path
-        from nv_guardian.settings import autostart_path, settings_path
+        from nv_guardian.settings import autostart_path
 
         settings_file = self._settings_file or settings_path()
         log_file = current_log_path() or (None if self.backend.fake else default_log_path())
         cache = None if self.backend.fake else un.cache_home() / APP_ID
         targets = un.user_file_targets(settings_file, self._autostart_file or autostart_path(),
                                        log_file, cache)
-        folders = [] if self.backend.fake else [settings_file.parent] + (
+        own_sounds = self._sounds_folder()
+        targets += sorted(f for f in own_sounds.glob("*") if f.is_file())
+        folders = [] if self.backend.fake else [own_sounds, settings_file.parent] + (
             [log_file.parent] if log_file is not None else [])
         return targets, folders
 

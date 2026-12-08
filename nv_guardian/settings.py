@@ -33,6 +33,15 @@ log = logging.getLogger(__name__)
 
 UpdateKey = tuple[str, str]  # (driver, kernel)
 
+# The GPU temperature page's limits (lowest, highest).
+TEMP_RANGE = (40, 110)
+TEMP_POLL_RANGE = (2, 10)
+TEMP_REPEAT_RANGE = (15, 120)
+
+
+def _clamp(value: int, limits: tuple[int, int]) -> int:
+    return max(limits[0], min(limits[1], value))
+
 
 def config_home() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME")
@@ -74,6 +83,18 @@ class Settings:
     # meanwhile, so it says how it ended at the next start. ISO 8601, UTC.
     update_started: str | None = None
     use_system_colors: bool = False  # False: NV Guardian's own dark look
+    # GPU temperature on the tray icon. Temperatures: 0 = what the card's own limit suggests.
+    temp_enabled: bool = False
+    temp_gpu: str | None = None  # the card's UUID; None or not found: the first one
+    temp_yellow: int = 0
+    temp_red: int = 0
+    temp_alert: int = 0
+    temp_blink: bool = True
+    temp_poll_seconds: int = 5
+    temp_sound_enabled: bool = False
+    temp_sound: str | None = None  # see sounds.py; None: the theme's warning sound
+    temp_volume: int = 80
+    temp_repeat_seconds: int = 45
     window_geometry: str | None = None  # main window size/position (Qt saveGeometry, hex)
 
     # ---- skip / snooze ----------------------------------------------------
@@ -137,6 +158,12 @@ class Settings:
                 setattr(s, f.name, value)
         if s.default_snooze_days not in SNOOZE_CHOICES_DAYS:
             s.default_snooze_days = 1
+        for name in ("temp_yellow", "temp_red", "temp_alert"):
+            if getattr(s, name):
+                setattr(s, name, _clamp(getattr(s, name), TEMP_RANGE))
+        s.temp_poll_seconds = _clamp(s.temp_poll_seconds, TEMP_POLL_RANGE)
+        s.temp_repeat_seconds = _clamp(s.temp_repeat_seconds, TEMP_REPEAT_RANGE)
+        s.temp_volume = _clamp(s.temp_volume, (0, 100))
         return s
 
 
