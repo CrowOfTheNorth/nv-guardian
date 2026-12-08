@@ -396,7 +396,15 @@ class TemperatureControl(QObject):
                                        f"Sounds ({kinds})")
             self._dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
             self._dialog.fileSelected.connect(self.add_file)
+            self._dialog.finished.connect(self._picker_closed)
         self._dialog.open()
+
+    def _picker_closed(self) -> None:
+        """KDE's dialog saves its size and the last file when it's deleted (diagnostics.
+        file_dialog_state). At the app's exit, that would be after an uninstall removed it."""
+        dialog, self._dialog = self._dialog, None
+        if dialog is not None:
+            dialog.deleteLater()
 
     def add_file(self, name: str) -> None:
         try:

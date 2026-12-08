@@ -941,7 +941,7 @@ class AppController(QObject):
 
     def user_file_targets(self) -> tuple[list[Path], list[Path]]:
         """(files to remove, folders to remove if then empty)."""
-        from nv_guardian.diagnostics import current_log_path, default_log_path
+        from nv_guardian.diagnostics import current_log_path, default_log_path, file_dialog_state
         from nv_guardian.settings import autostart_path
 
         settings_file = self._settings_file or settings_path()
@@ -951,6 +951,8 @@ class AppController(QObject):
                                        log_file, cache)
         own_sounds = self._sounds_folder()
         targets += sorted(f for f in own_sounds.glob("*") if f.is_file())
+        if not self.backend.fake:
+            targets.append(file_dialog_state())
         folders = [] if self.backend.fake else [own_sounds, settings_file.parent] + (
             [log_file.parent] if log_file is not None else [])
         return targets, folders

@@ -19,6 +19,8 @@ touches the host's driver, keys or boot settings.
 | 5 | Section 8: the switch to RPM Fusion's driver and back | "driver" | |
 | 6 | Section 7: the uninstall to nouveau | "driver" | |
 
+**For 1.1.0 only:** 9h, then 9g, then 9i, from the snapshot "older driver" (9a).
+
 Two results are still open from an earlier test. Please write them down even if they're fine:
 **`flatpak_sync_pending` after the restart** (section 6, checks: `null`), and the line
 **"checked: no module settings or startup images keep nouveau from loading"** in the uninstall's
@@ -590,7 +592,7 @@ Update once more, without any of the tricks. It must finish, and after a restart
 ### 9g. NV Guardian is closed or killed during an update
 
 Each part starts from the snapshot "older driver", with the new RPM installed over the old one as
-described in 9a. First check what the new package did to the Flatpak service:
+described in 9a, or from the snapshot "upgraded" (9h), which already has both. First check what the new package did to the Flatpak service:
 
 ```bash
 rpm -q nv-guardian                                      # expect: 1.1.0 or newer
@@ -682,6 +684,115 @@ it was". The state must be the same as before (the command in 5).
 and kill NV Guardian during "Replacing the old driver". The update must finish as in 3. This is the case that
 1.0.0 could leave half done. Afterwards put `skopeo` back as in 9f, but not the old copy:
 the update saved a new one.
+
+### 9h. The upgrade from 1.0.0
+
+Start from the snapshot "older driver". You need both RPMs, 1.0.0 and the new one, in the VM's
+Downloads folder. Quit NV Guardian from its tray icon, then:
+
+```bash
+sudo grub2-editenv - unset menu_auto_hide
+sudo dnf install ~/Downloads/nv-guardian-1.0.0-1.fc45.noarch.rpm
+rpm -q nv-guardian                                  # expect: 1.0.0-1
+```
+
+1. Open NV Guardian. In **Settings**, set **"Remind me later" default** to **1 week**, and tick **Use my
+   system colors** and **Start NV Guardian when I sign in**. If one is already like that, change it the
+   other way. Leave the popups on; 9g needs them.
+2. Close the window and take a screenshot of the tray icon. Quit NV Guardian from the tray, then:
+
+```bash
+cp ~/.config/nv-guardian/settings.json ~/settings-1.0.0.json
+ls ~/.config/autostart/ > ~/autostart-1.0.0.txt
+systemctl is-enabled nv-guardian-check.timer        # write it down
+sudo dnf upgrade ~/Downloads/nv-guardian-1.1.0-1.fc45.noarch.rpm
+rpm -q nv-guardian kmod-nvidia                      # expect: 1.1.0-1, and still 620.73.04
+systemctl is-enabled nv-guardian-check.timer        # expect: as before
+systemctl is-enabled nv-guardian-recover.service nv-guardian-flatpak.service    # expect: disabled, twice
+```
+
+3. Open NV Guardian. The settings from step 1 must be as you left them, and the window must have Plasma's
+   colors. **GPU temperature** in Settings says "Not available right now: it needs the NVIDIA driver to
+   be running", because the VM has no card.
+4. Close the window. The tray icon must look as in the screenshot: the same shield, the same dot in the
+   lower right if there was one, no number. Its menu has no "Show GPU temperature".
+5. Quit NV Guardian from the tray and compare the files:
+
+```bash
+cat > ~/compare.py <<'EOF'
+import json, pathlib
+home = pathlib.Path.home()
+old = json.loads((home / "settings-1.0.0.json").read_text())
+new = json.loads((home / ".config/nv-guardian/settings.json").read_text())
+print("changed:", {k: (v, new.get(k)) for k, v in old.items() if k != "window_geometry" and new.get(k) != v})
+print("temperature on:", new.get("temp_enabled", False))
+EOF
+python3 ~/compare.py                                # expect: changed: {}, temperature on: False
+ls ~/.config/autostart/ | diff ~/autostart-1.0.0.txt - && echo same    # expect: same
+```
+
+**With a pretend card.** "Not available" alone doesn't show that the feature is off. This starts NV Guardian
+so that it sees a card at 45°C. It changes nothing in the system, and it's over when NV Guardian quits.
+Use it only for the GPU temperature: started like this, NV Guardian can't do anything that needs your password.
+
+```bash
+cat > ~/pretend-card.sh <<'EOF'
+#!/bin/bash
+d=~/pretend-card; mkdir -p $d; echo 620.85.02 > $d/version
+printf '#!/bin/bash\n[[ "$*" == *tlimit* ]] && echo "0, GPU-test, 00000000:01:00.0, 45, 30, 5, 43, Pretend card"\n' > $d/nvidia-smi
+chmod 755 $d/nvidia-smi
+exec bwrap --dev-bind / / --tmpfs /sys/module --ro-bind $d/version /sys/module/nvidia/version \
+     --setenv PATH "$d:$PATH" nv-guardian --show
+EOF
+bash ~/pretend-card.sh
+```
+
+6. **GPU temperature** in Settings now has a button, with "Off" next to it. The tray icon still has no number. Its
+   menu has "Show GPU temperature", not ticked. On the page, "Show the temperature on the tray icon" and "Play a
+   sound when too hot" aren't ticked. Don't turn anything on. Quit NV Guardian from the tray.
+
+For 9g, save the state with the new package, shut the VM down and take the snapshot **"upgraded"**:
+
+```bash
+bash ~/state.sh > ~/before.txt
+```
+
+### 9i. The uninstall removes the temperature settings and sounds
+
+Start from the snapshot "upgraded" (9h). Quit NV Guardian from the tray, then:
+
+```bash
+cp /usr/share/sounds/ocean/stereo/battery-caution.oga ~/my-sound.oga
+bash ~/pretend-card.sh
+```
+
+1. **Settings → GPU temperature…**: tick **Show the temperature on the tray icon**. The icon shows 45.
+2. Tick **Play a sound when too hot**. Under **Sound** choose **Custom…** and pick `my-sound.oga` from your home
+   folder. It plays, and the list shows its name.
+3. Set **Volume** to about 50%, and **Yellow from** under **Advanced** to 70°C. Quit NV Guardian from the tray.
+
+```bash
+grep -E '"temp_(enabled|sound|yellow|volume)"' ~/.config/nv-guardian/settings.json
+                                        # expect: true, "own:my-sound.oga", 70, about 50
+ls ~/.config/nv-guardian/sounds         # expect: my-sound.oga
+ls ~/.local/state | grep 'NV Guardian'  # expect: NV Guardianstaterc (KDE's file dialog made it)
+```
+
+4. App menu → **Uninstall NV Guardian**, not the script. Choose **nouveau** and leave **Also remove the Universal
+   Blue security key** unticked; section 7 tests that. **Continue**, then **Uninstall**.
+5. Every step must be ticked off. **Show everything that was removed** must list `settings.json`,
+   `sounds/my-sound.oga`, `sounds/` and `NV Guardianstaterc`. Click **Restart to finish**. After the restart:
+
+```bash
+rpm -q nv-guardian                      # expect: not installed
+ls -d ~/.config/nv-guardian ~/.local/state/nv-guardian ~/.cache/nv-guardian    # expect: No such file, three times
+find ~ \( -iname '*nv-guardian*' -o -iname '*nv guardian*' \) -not -path "$HOME/Downloads/*"    # expect: nothing
+ls ~/my-sound.oga                       # expect: still there; only NV Guardian's copy goes
+```
+
+What's left is from this test: `~/pretend-card*`, `~/my-sound.oga`, `~/settings-1.0.0.json`, `~/autostart-1.0.0.txt`,
+`~/compare.py`, the RPMs in Downloads and `/etc/nv-guardian.conf`. Plasma keeps its own list of tray icons, and Qt and KDE keep
+file dialog settings that all programs share (`QtProject.conf`, `kdeglobals`); those aren't NV Guardian's.
 
 ## Not covered here
 

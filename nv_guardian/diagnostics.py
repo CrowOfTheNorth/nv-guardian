@@ -43,6 +43,11 @@ def state_home() -> Path:
     return Path(xdg) if xdg and os.path.isabs(xdg) else Path.home() / ".local" / "state"
 
 
+def file_dialog_state() -> Path:
+    """Where KDE's file dialog remembers its size and the last files, for this app."""
+    return state_home() / f"{APP_NAME}staterc"
+
+
 def default_log_path() -> Path:
     return state_home() / APP_ID / LOG_NAME
 

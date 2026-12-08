@@ -6,7 +6,7 @@
 import wave
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QWheelEvent
 
 from conftest import wait_until
@@ -433,6 +433,7 @@ def test_custom_sound_is_copied_and_a_missing_one_is_replaced(env, tmp_path):
     assert copy.read_bytes() == mine.read_bytes() and e.saved().temp_sound == "own:My alarm.wav"
     assert e.page.sound.currentText() == "My alarm.wav" and e.t.player.played[-1][0] == copy
     assert copy in e.ctl.user_file_targets()[0]  # goes with the uninstall
+    e.t._dialog = None
     copy.unlink()
     e.page.test.click()
     path, _volume, fallback = e.t.player.played[-1]
@@ -440,6 +441,19 @@ def test_custom_sound_is_copied_and_a_missing_one_is_replaced(env, tmp_path):
     (tmp_path / "x.mp3").write_bytes(b"x")
     e.t.add_file(str(tmp_path / "x.mp3"))
     assert ".flac" in e.page.sound_problem.text() and e.saved().temp_sound == "own:My alarm.wav"
+
+
+def test_nothing_of_the_file_dialog_outlives_an_uninstall(env, fake_machine):
+    """KDE's dialog writes its file when it's deleted, at the latest when the app ends."""
+    e = env(Settings(temp_enabled=True, temp_sound_enabled=True))
+    e.t._pick_file()
+    dialog, gone = e.t._dialog, []
+    dialog.destroyed.connect(lambda: gone.append(1))
+    dialog.reject()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert gone == [1] and e.t._dialog is None
+    e.ctl.backend.fake = False
+    assert fake_machine.parent / "state" / "NV Guardianstaterc" in e.ctl.user_file_targets()[0]
 
 
 def test_two_different_files_with_one_name(tmp_path):
