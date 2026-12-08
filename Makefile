@@ -6,7 +6,7 @@
 PREFIX      ?= /usr
 LIBEXECDIR  ?= $(PREFIX)/libexec/nv-guardian
 POLKITDIR   ?= $(PREFIX)/share/polkit-1/actions
-POLICY      := org.katahdin.nv-guardian.policy
+POLICY      := io.github.crowofthenorth.nvguardian.policy
 PYTHON      ?= /usr/bin/python3
 
 .PHONY: test install-helper uninstall-helper tarball srpm rpm rpm-local clean

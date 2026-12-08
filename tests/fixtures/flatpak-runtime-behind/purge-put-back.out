@@ -6,7 +6,7 @@
     removed: /etc/systemd/system/nv-guardian-check.timer
     removed: /etc/systemd/system/nv-guardian-flatpak.service
     removed: /usr/libexec/nv-guardian/helper
-    removed: /usr/share/polkit-1/actions/org.katahdin.nv-guardian.policy
+    removed: /usr/share/polkit-1/actions/io.github.crowofthenorth.nvguardian.policy
     removed: /etc/pki/nv-guardian/
     removed: /var/lib/nv-guardian/
     removed: /usr/local/sbin/nv-guardian-cli

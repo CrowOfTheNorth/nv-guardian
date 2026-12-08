@@ -197,7 +197,7 @@ def test_polkit_policy():
     """Only the check helper's path gets the action without a password."""
     import xml.etree.ElementTree as ET
 
-    root = ET.parse(ROOT / "helper" / "org.katahdin.nv-guardian.policy").getroot()
+    root = ET.parse(ROOT / "helper" / "io.github.crowofthenorth.nvguardian.policy").getroot()
     rules = {}
     for action in root.findall("action"):
         (annotate,) = action.findall("annotate")

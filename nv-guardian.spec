@@ -125,8 +125,8 @@ cp -p backend/README.md README.nv-guardian-cli.md
 # The root helpers and their polkit policy (the policy names these exact paths).
 install -Dpm0755 helper/nv-guardian-helper %{buildroot}%{_libexecdir}/%{app_id}/helper
 install -Dpm0755 helper/nv-guardian-check-helper %{buildroot}%{_libexecdir}/%{app_id}/check-helper
-install -Dpm0644 helper/org.katahdin.nv-guardian.policy \
-  %{buildroot}%{_datadir}/polkit-1/actions/org.katahdin.nv-guardian.policy
+install -Dpm0644 helper/io.github.crowofthenorth.nvguardian.policy \
+  %{buildroot}%{_datadir}/polkit-1/actions/io.github.crowofthenorth.nvguardian.policy
 
 # App menu entries: "NV Guardian" and "Uninstall NV Guardian". Discover's
 # Launch button opens the first .desktop file in the package, so the
@@ -186,7 +186,7 @@ fi
 %doc README.md README.nv-guardian-cli.md
 %{_bindir}/%{app_id}
 %{_libexecdir}/%{app_id}/
-%{_datadir}/polkit-1/actions/org.katahdin.nv-guardian.policy
+%{_datadir}/polkit-1/actions/io.github.crowofthenorth.nvguardian.policy
 %{_datadir}/applications/%{app_id}.desktop
 %{_datadir}/applications/uninstall-%{app_id}.desktop
 %{_metainfodir}/%{metainfo_id}.metainfo.xml

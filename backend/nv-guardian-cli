@@ -4757,7 +4757,7 @@ cmd_remove_key() {
 # ---------------------------------------------------------------------------
 GUARDIAN_HELPER="/usr/libexec/nv-guardian/helper"
 GUARDIAN_CHECK_HELPER="/usr/libexec/nv-guardian/check-helper"
-GUARDIAN_POLICY="/usr/share/polkit-1/actions/org.katahdin.nv-guardian.policy"
+GUARDIAN_POLICY="/usr/share/polkit-1/actions/io.github.crowofthenorth.nvguardian.policy"
 UNIT_DIR="/etc/systemd/system"
 SELF_PATH=""
 SELF_DIRS="/usr/local/sbin /usr/sbin /usr/local/bin"

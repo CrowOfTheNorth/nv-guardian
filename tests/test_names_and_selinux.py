@@ -38,9 +38,9 @@ def test_nothing_is_installed_under_an_nvidia_name():
     assert re.search(r'^nv-guardian = "nv_guardian.app:main"$', (REPO / "pyproject.toml").read_text(), re.M)
     for name in ("nv-guardian.desktop", "uninstall-nv-guardian.desktop"):
         assert re.search(r"^Exec=nv-guardian --", (REPO / "data" / name).read_text(), re.M)
-    policy = (REPO / "helper/org.katahdin.nv-guardian.policy").read_text()
-    assert re.findall(r'action id="([^"]+)"', policy) == ["org.katahdin.nv-guardian.helper",
-                                                         "org.katahdin.nv-guardian.check"]
+    policy = (REPO / "helper/io.github.crowofthenorth.nvguardian.policy").read_text()
+    assert re.findall(r'action id="([^"]+)"', policy) == ["io.github.crowofthenorth.nvguardian.helper",
+                                                         "io.github.crowofthenorth.nvguardian.check"]
     spec = (REPO / "nv-guardian.spec").read_text()
     assert "tools/check_labels.sh %{buildroot}" in spec
 

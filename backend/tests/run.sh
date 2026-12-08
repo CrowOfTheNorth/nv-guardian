@@ -114,7 +114,7 @@ LOOKUP_WAITS=(0 0)
 NET_PROBE_URL="https://probe.test"
 GUARDIAN_HELPER="$SN_T/libexec/nv-guardian/helper"
 GUARDIAN_CHECK_HELPER="$SN_T/libexec/nv-guardian/check-helper"
-GUARDIAN_POLICY="$SN_T/polkit/org.katahdin.nv-guardian.policy"
+GUARDIAN_POLICY="$SN_T/polkit/io.github.crowofthenorth.nvguardian.policy"
 SELF_PATH="$SN_T/self/nv-guardian-cli"
 SELF_DIRS="$SN_T/self"
 uname() {
@@ -1733,7 +1733,7 @@ purge_reset() {
   mkdir -p "$T/units" "$T/libexec/nv-guardian" "$T/polkit" "$T/self" "$T/pki"
   for u in nv-guardian-check.timer nv-guardian-check.service nv-guardian-flatpak.service; do echo "[Unit]" > "$T/units/$u"; done
   echo "[Unit]" > "$T/units/other.service"
-  echo helper > "$T/libexec/nv-guardian/helper"; echo check > "$T/libexec/nv-guardian/check-helper"; echo policy > "$T/polkit/org.katahdin.nv-guardian.policy"
+  echo helper > "$T/libexec/nv-guardian/helper"; echo check > "$T/libexec/nv-guardian/check-helper"; echo policy > "$T/polkit/io.github.crowofthenorth.nvguardian.policy"
   echo script > "$T/self/nv-guardian-cli"
   echo "[x]" > "$T/state/80-fortnite-on-linux.repo.bak"
   echo "[hook]" > "$T/state/nvidia-flatpak-sync.actions.bak"
@@ -1755,7 +1755,7 @@ purge_reset
 sn "$T/purge.sh" purge --yes
 expect "purge: exit 0" test "$RC" = 0
 expect "purge: our units removed, others kept" test ! -e "$T/units/nv-guardian-check.timer" -a ! -e "$T/units/nv-guardian-flatpak.service" -a -e "$T/units/other.service"
-expect "purge: both helpers and the polkit policy removed" test ! -e "$T/libexec/nv-guardian" -a ! -e "$T/polkit/org.katahdin.nv-guardian.policy"
+expect "purge: both helpers and the polkit policy removed" test ! -e "$T/libexec/nv-guardian" -a ! -e "$T/polkit/io.github.crowofthenorth.nvguardian.policy"
 expect "purge: state dir (with the old tools' backups) removed" test ! -e "$T/state"
 expect "purge: key copy removed" test ! -e "$T/pki"
 expect "purge: only the kernel arguments it added removed" test "$(cat "$T/grub")" = 'GRUB_CMDLINE_LINUX="rhgb quiet intel_iommu=on"'
