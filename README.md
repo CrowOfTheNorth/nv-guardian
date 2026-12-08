@@ -25,7 +25,7 @@ accepted. NV Guardian brings that driver to regular Fedora:
 - **Game compatibility check:** shows in plain words what's ready for anti-cheat and what isn't.
 - **Flatpak games:** keeps the graphics files that Flatpak apps such as Steam or Heroic use
   matched to your driver.
-- **Guided uninstall:** puts RPM Fusion's NVIDIA driver or Fedora's basic driver back.
+- **Guided uninstall:** puts RPM Fusion's NVIDIA driver or Fedora's basic Nouveau driver back.
 
 ![The Home page](docs/img/screenshot-home.png)
 
