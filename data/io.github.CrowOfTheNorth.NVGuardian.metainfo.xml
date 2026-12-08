@@ -37,6 +37,11 @@
   <url type="donation">https://github.com/sponsors/CrowOfTheNorth</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.1" date="2026-12-08">
+      <description>
+        <p>Fixed: updates that bring a new Linux kernel but the same NVIDIA driver version failed and were undone.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-08">
       <description>
         <p>New:</p>

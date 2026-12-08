@@ -20,6 +20,7 @@ touches the host's driver, keys or boot settings.
 | 6 | Section 7: the uninstall to nouveau | "driver" | |
 
 **For 1.1.0 only:** 9h, then 9g, then 9i, from the snapshot "older driver" (9a).
+**For 1.1.1 only:** 9j.
 
 Two results are still open from an earlier test. Please write them down even if they're fine:
 **`flatpak_sync_pending` after the restart** (section 6, checks: `null`), and the line
@@ -792,6 +793,20 @@ ls ~/my-sound.oga                       # expect: still there; only NV Guardian'
 What's left is from this test: `~/pretend-card*`, `~/my-sound.oga`, `~/settings-1.0.0.json`, `~/autostart-1.0.0.txt`,
 `~/compare.py`, the RPMs in Downloads and `/etc/nv-guardian.conf`. Plasma keeps its own list of tray icons, and Qt and KDE keep
 file dialog settings that all programs share (`QtProject.conf`, `kdeglobals`); those aren't NV Guardian's.
+
+### 9j. A new kernel with the same driver version
+
+Start from a snapshot whose driver has the same version as Universal Blue's newest, but for an older kernel (for
+example 620.85.02 for 7.3.7, when 7.3.8 is out). Install the new RPM, then **Update now** in NV Guardian. Every step
+must be ticked off. Restart, then:
+
+```bash
+uname -r                                # expect: the new kernel
+rpm -q kmod-nvidia                      # expect: the same version as before the update
+rpm -ql kmod-nvidia | grep nvidia.ko    # expect: one file, in the new kernel's folder
+modinfo -F signer nvidia                # expect: ublue kernel
+sudo modprobe nvidia                    # without a card: "No such device", never "Key was rejected by service"
+```
 
 ## Not covered here
 

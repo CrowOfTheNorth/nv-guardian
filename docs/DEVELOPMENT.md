@@ -626,6 +626,14 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   With Qt's generic and GNOME themes, an icon object made before the tray never shows up; a new
   one does (tried with PySide6 6.11.2).
 
+## The same driver version for a new kernel (1.1.1)
+
+- **A package's version doesn't say which kernel it's for.** Universal Blue's `kmod-nvidia` is, for
+  example, `3:620.85.02-2.fc45` for 7.3.7 and for 7.3.8; only the file's name differs. dnf's `install`
+  skips it as "already installed". `installed_build` compares the header checksums, and
+  `dnf_install_driver` reinstalls another build of an installed version.
+- `verify_local_packages` stops before any change if dnf's plan leaves out a package that isn't installed yet.
+
 ## GPU temperature (1.1.0)
 
 - **Reading:** `libnvidia-ml.so.1` through ctypes, started once and closed on exit; one-shot `nvidia-smi`

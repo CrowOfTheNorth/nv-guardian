@@ -9,7 +9,7 @@
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
-Version:        1.1.0
+Version:        1.1.1
 Release:        1%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
@@ -202,6 +202,11 @@ fi
 %{_presetdir}/80-nv-guardian.preset
 
 %changelog
+* Tue Dec 08 2026 CrowOfTheNorth - 1.1.1-1
+- Fixed: an update to a new kernel with the same driver version failed and was
+  undone. dnf took the driver module for the new kernel for the installed one.
+- An update stops before any change if dnf would leave out one of its packages.
+
 * Tue Dec 08 2026 CrowOfTheNorth - 1.1.0-1
 - New: the GPU temperature on the tray icon (off by default; Settings, GPU
   temperature). White, yellow or red by the card's own limit.
