@@ -27,15 +27,9 @@ accepted. NV Guardian brings that driver to regular Fedora:
   matched to your driver.
 - **Guided uninstall:** puts RPM Fusion's NVIDIA driver or Fedora's basic driver back.
 
-<!-- SCREENSHOT 1: the Home page.
-     Save it as docs/img/screenshot-home.png, then replace this whole comment with:
 ![The Home page](docs/img/screenshot-home.png)
--->
 
-<!-- SCREENSHOT 2: the Game compatibility page.
-     Save it as docs/img/screenshot-game-compatibility.png, then replace this whole comment with:
 ![The Game compatibility page](docs/img/screenshot-game-compatibility.png)
--->
 
 ## What you need
 
@@ -58,10 +52,7 @@ doesn't change your driver; that only happens in setup, after you agree.
 
 New versions of NV Guardian arrive with your normal Fedora updates.
 
-<!-- SCREENSHOT 3: the Setup page, for example the system check.
-     Save it as docs/img/screenshot-setup.png, then replace this whole comment with:
 ![The Setup page](docs/img/screenshot-setup.png)
--->
 
 ## Updating the driver
 
@@ -77,10 +68,7 @@ past updates, then in Koji, Fedora's build system. It checks every kernel packag
 Fedora's signing key before installing it, so the kernel is Fedora's own, not a third-party
 build. If none of them has that kernel, nothing is changed.
 
-<!-- SCREENSHOT 4: the Driver update page.
-     Save it as docs/img/screenshot-driver-update.png, then replace this whole comment with:
 ![The Driver update page](docs/img/screenshot-driver-update.png)
--->
 
 ## Uninstall
 

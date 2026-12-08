@@ -15,4 +15,7 @@ CURRENT_STATE.md
 # Only the banner and the README's screenshots.
 docs/img/*
 !docs/img/nv-guardian-banner.png
-!docs/img/screenshot-*.png
+!docs/img/screenshot-home.png
+!docs/img/screenshot-game-compatibility.png
+!docs/img/screenshot-setup.png
+!docs/img/screenshot-driver-update.png
