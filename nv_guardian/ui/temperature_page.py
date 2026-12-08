@@ -325,6 +325,8 @@ class TemperaturePage(QWidget):
             lines = [reading.card.name if reading.card else ""]
             if peak is not None:
                 lines.append(f"Highest since {APP_NAME} started: {peak}°C")
+            if reading.limit:
+                lines.append(f"Limit: {reading.limit}°C")
         elif reading is not None and reading.kind == ASLEEP:
             self.now.setText("–")
             lines = [reading.card.name if reading.card else "", ASLEEP_NOTE]

@@ -20,6 +20,8 @@ from nv_guardian.gpu_temp import (
     NvmlError,
     Thresholds,
     card_thresholds,
+    degrees_past,
+    limits_in_use,
 )
 
 ADDRESS = "0000:01:00.0"
@@ -56,6 +58,12 @@ class FakeLib:
         if name == "nvmlDeviceGetPciInfo_v3":
             args[1]._obj.busId = gpu["bus"].encode()
             return 0
+        if name == "nvmlDeviceGetMarginTemperature":
+            assert args[1]._obj.version == 0x1000008  # what nvml.h's macro gives
+            if gpu["margin"] is None:
+                return 3
+            args[1]._obj.margin = gpu["margin"]
+            return 0
         if name == "nvmlDeviceGetTemperatureThreshold":
             value = gpu["limits"].get(args[1].value)
         elif name == "nvmlDeviceGetUtilizationRates":
@@ -73,7 +81,7 @@ class FakeLib:
 
 def gpu(number=1, **kw):
     return {"name": f"Card {number}", "uuid": f"GPU-{number}", "bus": f"00000000:{number:02X}:00.0",
-            "temp": 45, "fan": 30, "load": 10, "limits": {0: 93, 1: 90, 3: 88}} | kw
+            "temp": 45, "fan": 30, "load": 10, "limits": {0: 93, 1: 90, 3: 88}, "margin": None} | kw
 
 
 class Clock:
@@ -122,23 +130,55 @@ def test_limit_is_the_highest_operating_temperature_or_the_slowdown_one(driver, 
     assert reader(FakeLib([gpu(limits=limits)])).read().limit == expected
 
 
+def test_the_margin_comes_first_then_the_absolute_limit(driver):
+    # An RTX 5080: 47 degrees now, 41 left.
+    r = reader(FakeLib([gpu(temp=47, margin=41, limits={})])).read()
+    assert (r.margin, r.limit) == (41, 88) and card_thresholds(r.limit) == Thresholds(75, 83, 86)
+    # Both, and they differ: the margin.
+    assert reader(FakeLib([gpu(temp=47, margin=45, limits={3: 88})])).read().limit == 92
+    # No margin, or one that can't be right.
+    for margin in (None, 0, 200):
+        r = reader(FakeLib([gpu(temp=47, margin=margin, limits={3: 88})])).read()
+        assert (r.margin, r.limit) == (None, 88)
+
+
+def test_rounding_doesnt_move_the_limit(driver):
+    lib = FakeLib([gpu(temp=47, margin=41)])
+    r = reader(lib)
+    limits = []
+    for temp, margin in ((47, 41), (48, 41), (48, 39), (60, 28), (60, 33), (61, 33)):
+        lib.gpus[0].update(temp=temp, margin=margin)
+        limits.append(r.read().limit)
+    assert limits == [88, 88, 88, 88, 93, 93]
+
+
 def test_colours_dont_flicker():
-    band, limits = Band(), Thresholds(75, 83, 86)
     temps = [74, 75, 74, 73, 74, 83, 82, 81, 80, 73]
-    assert [band.update(t, limits) for t in temps] == [
-        NORMAL, WARM, WARM, NORMAL, NORMAL, HOT, HOT, WARM, WARM, NORMAL]
-    # New thresholds count at once, without the old colour.
-    assert band.update(90, limits) == HOT
-    assert band.update(90, Thresholds(91, 95, 99)) == NORMAL
+    expected = [NORMAL, WARM, WARM, NORMAL, NORMAL, HOT, HOT, WARM, WARM, NORMAL]
+    limits = Thresholds(75, 83, 86)
+    band = Band()
+    assert [band.update(degrees_past(t, limits)) for t in temps] == expected
+    band = Band()  # the same by the degrees that are left, whatever the temperature says
+    assert [band.update(degrees_past(0, limits, 88 - t)) for t in temps] == expected
     # "Too hot" below the red threshold is red all the same.
-    assert band.update(70, Thresholds(75, 83, 70)) == HOT
+    assert Band().update(degrees_past(70, Thresholds(75, 83, 70))) == HOT
+
+
+def test_the_margin_decides_except_for_the_users_own_temperatures():
+    limits = Thresholds(75, 83, 86)
+    for margin, past in ((13, (0, -8, -11)), (5, (8, 0, -3)), (2, (11, 3, 0)), (14, (-1, -9, -12))):
+        assert degrees_past(60, limits, margin) == Thresholds(*past)
+    own = Thresholds(0, 0, 95)
+    used = limits_in_use(88, own)
+    assert used == Thresholds(75, 83, 95)
+    assert degrees_past(87, used, 1, own) == Thresholds(12, 4, -8)
 
 
 def test_alarm_once_then_at_most_every_repeat_and_rearmed_3_degrees_below():
     alarm, plays = Alarm(), []
     for now, temp in [(0, 80), (2, 86), (3, 95), (10, 85), (12, 86), (20, 84), (21, 86), (46, 90), (47, 90),
                       (60, 83), (61, 85), (62, 86), (63, None), (64, 86), (106, 86), (107, 86)]:
-        if alarm.due(temp, 86, 45, now):
+        if alarm.due(None if temp is None else temp - 86, 45, now):
             plays.append(now)
     assert plays == [2, 47, 62, 107]
 
@@ -185,7 +225,7 @@ def test_without_the_driver_nothing_is_asked(fake_machine):
 def test_nvidia_smi_only_if_nvml_cant_be_used(driver):
     line = "0, GPU-1, 00000000:01:00.0, 44.87, [N/A], 3, 43, NVIDIA GeForce RTX 5080\n"
     r = GpuReader(runner=lambda args: line, nvml=no_nvml).read()
-    assert (r.kind, r.temp, r.fan, r.load, r.limit) == (OK, 45, None, 3, 88)
+    assert (r.kind, r.temp, r.fan, r.load, r.limit, r.margin) == (OK, 45, None, 3, 88, 43)
     assert r.card.name == "NVIDIA GeForce RTX 5080"
     asked = []
     reader(FakeLib([gpu()]), runner=lambda a: asked.append(a) or "").read()

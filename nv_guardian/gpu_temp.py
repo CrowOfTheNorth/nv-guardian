@@ -6,6 +6,9 @@
 NVML (``libnvidia-ml.so.1``, part of the driver) through ctypes; one-shot
 ``nvidia-smi`` runs only if NVML can't be loaded or started.
 
+How hot is too hot: what the card says is left until its highest operating temperature
+(T.Limit, newer cards), otherwise its absolute limit, otherwise fixed temperatures.
+
 Laptops: a card that's powered down is never read, only its ``runtime_status`` in
 /sys is. That alone isn't enough. In NVIDIA's kernel driver (620.85.02) every call
 counts as use (``rmapiPrologue`` in rmapi.c), and a card only powers down after two
@@ -65,6 +68,7 @@ class Reading:
     fan: int | None = None    # percent
     load: int | None = None   # percent
     limit: int | None = None  # the hottest the card should run, if it says so
+    margin: int | None = None # degrees left until then, as the card says it (T.Limit)
     cards: tuple[Card, ...] = ()
 
 
@@ -84,28 +88,46 @@ def card_thresholds(limit: int | None) -> Thresholds:
     return Thresholds(*(limit - below for below in BELOW_LIMIT))
 
 
+NO_CHANGES = Thresholds(0, 0, 0)
+
+
+def limits_in_use(limit: int | None, own: Thresholds = NO_CHANGES) -> Thresholds:
+    """``own``: the user's temperatures; 0 means the card's."""
+    card = card_thresholds(limit)
+    return Thresholds(own.yellow or card.yellow, own.red or card.red, own.alert or card.alert)
+
+
+def degrees_past(temp: int, limits: Thresholds, margin: int | None = None,
+                 own: Thresholds = NO_CHANGES) -> Thresholds:
+    """How far the card is past each threshold (0: just reached, negative: below it).
+
+    With ``margin`` (what nvidia-smi calls T.Limit: degrees left to the highest operating
+    temperature), that decides, except for thresholds the user set."""
+    def past(name: str, below: int) -> int:
+        if margin is not None and not getattr(own, name):
+            return below - margin
+        return temp - getattr(limits, name)
+    return Thresholds(*(past(n, b) for n, b in zip(("yellow", "red", "alert"), BELOW_LIMIT)))
+
+
 class Band:
     """White, yellow or red, without flickering at the borders."""
 
     def __init__(self) -> None:
-        self._band, self._limits = NORMAL, None
+        self._band = NORMAL
 
-    def update(self, temp: int, limits: Thresholds) -> int:
+    def update(self, past: Thresholds) -> int:
         # "Too hot" is red even if someone sets it below the red threshold.
-        starts = {WARM: min(limits.yellow, limits.red, limits.alert),
-                  HOT: min(limits.red, limits.alert)}
-        if limits != self._limits:
-            self._band, self._limits = NORMAL, limits
-        for band in (HOT, WARM):
-            kept = COLOUR_HYSTERESIS if self._band >= band else 0
-            if temp >= starts[band] or (kept and temp > starts[band] - kept):
+        hot = max(past.red, past.alert)
+        for band, value in ((HOT, hot), (WARM, max(past.yellow, hot))):
+            if value >= 0 or (self._band >= band and value > -COLOUR_HYSTERESIS):
                 self._band = band
                 return band
         self._band = NORMAL
         return NORMAL
 
     def reset(self) -> None:
-        self._band, self._limits = NORMAL, None
+        self._band = NORMAL
 
 
 class Alarm:
@@ -115,12 +137,13 @@ class Alarm:
     def __init__(self) -> None:
         self._armed, self._last = True, -math.inf
 
-    def due(self, temp: int | None, alert: int, repeat: int, now: float) -> bool:
-        if temp is None:  # not known: neither an alarm nor a drop
+    def due(self, past: int | None, repeat: int, now: float) -> bool:
+        """``past``: degrees past "too hot"."""
+        if past is None:  # not known: neither an alarm nor a drop
             return False
-        if temp <= alert - REARM_BELOW:
+        if past <= -REARM_BELOW:
             self._armed = True
-        if temp < alert or not (self._armed or now - self._last >= repeat):
+        if past < 0 or not (self._armed or now - self._last >= repeat):
             return False
         self._armed, self._last = False, now
         return True
@@ -176,6 +199,10 @@ class NvmlError(Exception):
 
 class _Utilization(ctypes.Structure):
     _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
+
+
+class _Margin(ctypes.Structure):  # nvmlMarginTemperature_v1_t
+    _fields_ = [("version", ctypes.c_uint), ("margin", ctypes.c_int)]
 
 
 class _PciInfo(ctypes.Structure):  # nvmlPciInfo_t
@@ -251,8 +278,18 @@ class Nvml:
     def temperature(self, handle) -> int:
         return self._number("nvmlDeviceGetTemperature", handle, ctypes.c_uint(self.TEMPERATURE_GPU))
 
+    def margin(self, handle) -> int | None:
+        """Degrees left to the highest operating temperature (nvidia-smi: "Current T.Limit")."""
+        value = _Margin(ctypes.sizeof(_Margin) | 1 << 24)  # NVML_STRUCT_VERSION(…, 1)
+        try:
+            self._call("nvmlDeviceGetMarginTemperature", handle, ctypes.byref(value))
+        except NvmlError:  # older cards
+            return None
+        return value.margin
+
     def limit(self, handle) -> int | None:
-        """The highest operating temperature, or where the card starts to slow down."""
+        """For cards without a margin: the highest operating temperature, or where the
+        card starts to slow down."""
         for which in (self.THRESHOLD_GPU_MAX, self.THRESHOLD_SLOWDOWN):
             try:
                 value = self._number("nvmlDeviceGetTemperatureThreshold", handle, ctypes.c_uint(which))
@@ -298,6 +335,15 @@ class _Known:
     address: str
     limit: int | None
     handle: object = None
+
+    def believe(self, temp: int, margin: int | None) -> int | None:
+        """``margin`` if it makes sense; then the limit follows from it. Both are rounded,
+        so a limit that's only one degree off is the same one."""
+        if margin is None or temp + margin not in BELIEVABLE_LIMIT:
+            return None
+        if self.limit is None or abs(temp + margin - self.limit) > 1:
+            self.limit = temp + margin
+        return margin
 
 
 def could_work() -> bool:
@@ -404,8 +450,9 @@ class GpuReader:
             log.info("couldn't read the GPU temperature: %s", exc)
             self.close()  # starts again at the next read
             return Reading(card=chosen.card, limit=chosen.limit, cards=self._cards())
+        margin = chosen.believe(temp, self._nvml.margin(chosen.handle))
         return Reading(OK, temp, chosen.card, self._nvml.fan(chosen.handle),
-                       self._nvml.load(chosen.handle), chosen.limit, self._cards())
+                       self._nvml.load(chosen.handle), chosen.limit, margin, self._cards())
 
     def _know(self, index: int, handle) -> _Known:
         nvml = self._nvml
@@ -421,17 +468,14 @@ class GpuReader:
             if len(parts) != 8 or not parts[0].isdigit():
                 continue
             index, card_uuid, bus_id, temp, fan, load, margin, name = parts
-            # nvidia-smi only says how far away the limit is. Kept, because it's rounded.
-            limit = before.get(card_uuid)
-            if limit is None and _whole(temp) is not None and _whole(margin) is not None:
-                limit = _whole(str(float(temp) + float(margin)))
-                limit = limit if limit in BELIEVABLE_LIMIT else None
-            known.append(_Known(Card(int(index), name, card_uuid), pci_address(bus_id), limit))
-            values[card_uuid] = (_whole(temp), _whole(fan), _whole(load))
+            this = _Known(Card(int(index), name, card_uuid), pci_address(bus_id), before.get(card_uuid))
+            left = None if _whole(temp) is None else this.believe(_whole(temp), _whole(margin))
+            known.append(this)
+            values[card_uuid] = (_whole(temp), _whole(fan), _whole(load), left)
         self._known = known
         chosen = self._choose(uuid)
         if chosen is None:
             return Reading()
-        temp, fan, load = values[chosen.card.uuid]
+        temp, fan, load, left = values[chosen.card.uuid]
         return Reading(OK if temp is not None else UNAVAILABLE, temp, chosen.card, fan, load,
-                       chosen.limit, self._cards())
+                       chosen.limit, left, self._cards())

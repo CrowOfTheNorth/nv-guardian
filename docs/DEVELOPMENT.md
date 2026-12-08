@@ -631,8 +631,11 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 - **Reading:** `libnvidia-ml.so.1` through ctypes, started once and closed on exit; one-shot `nvidia-smi`
   runs only if that fails. Nothing is read unless the setting is on or the page is open, and nothing is
   asked at all while the `nvidia` module isn't loaded, because both would try to load it.
-- **Thresholds:** the card's highest operating temperature (or where it slows down) minus 13, 5 and 2; an
-  RTX 5080 says 88, so 75/83/86. 75/85/90 if the card doesn't say. In the settings, 0 means "the card's".
+- **Thresholds:** yellow, red and too hot are 13, 5 and 2 degrees below the card's highest operating
+  temperature. First choice is what the card says is left until then (`nvmlDeviceGetMarginTemperature`,
+  nvidia-smi's "T.Limit"); then `nvmlDeviceGetTemperatureThreshold` (highest operating, or slowdown); then
+  fixed 75/85/90. An RTX 5080 has the first two, and both say 88: 75/83/86. The user's own temperatures
+  come before all of these; in the settings, 0 means "the card's".
   Choosing another card forgets changed ones. Colors go back 2 degrees below their threshold.
 - **Laptops:** a suspended card (`runtime_status`) is never touched. An awake one needs more: in driver
   620.85.02 every call takes a power reference (`rmapiPrologue`, `_rmapiRefGpuAccessNeeded` in

@@ -33,7 +33,7 @@ def wav(path, seconds=0.1):
 class StandInReader:
     def __init__(self):
         self.reads, self.closed, self.cards, self.limits = [], 0, (ONE,), {"GPU-1": 88, "GPU-2": 92}
-        self.temp, self.kind = 45, OK
+        self.temp, self.kind, self.margin = 45, OK, None
 
     def read(self, uuid=None, quiet_below=0):
         self.reads.append(uuid)
@@ -43,7 +43,7 @@ class StandInReader:
         known = {"card": card, "limit": self.limits[card.uuid], "cards": self.cards}
         if self.kind == ASLEEP:
             return Reading(ASLEEP, **known)
-        return Reading(OK, self.temp, fan=30, load=12, **known)
+        return Reading(OK, self.temp, fan=30, load=12, margin=self.margin, **known)
 
     def close(self):
         self.closed += 1
@@ -203,6 +203,7 @@ def test_page_reads_only_while_its_open(env):
     e.ctl.open_temperature()
     e.poll()
     assert e.page.now.text() == "45°C" and "RTX 5080" in e.page.details.text()
+    assert "Limit: 88°C" in e.page.details.text()
     assert e.t._timer.isActive() and e.t.shown_temp() is None
     e.ctl.open_home()
     e.poll()
@@ -213,7 +214,7 @@ def test_tooltip(env):
     e = env(Settings(temp_enabled=True))
     e.set_temp(61)
     e.set_temp(50)
-    assert e.tray.tooltip().endswith("RTX 5080: 50°C\nFan 30%, load 12%\nHighest this session: 61°C")
+    assert e.tray.tooltip().endswith("RTX 5080: 50°C\nFan 30%, load 12%\nLimit: 88°C\nHighest this session: 61°C")
     e.set_temp(kind=ASLEEP)
     assert e.tray.tooltip().endswith("\nGPU idle - temperature paused") and "°C" not in e.tray.tooltip()
     assert e.tray.icon_cache_key() == state_icon(e.tray.state.kind).cacheKey()
@@ -296,6 +297,23 @@ def test_thresholds_from_the_card_changed_and_reset(env):
     e.page.reset.click()
     assert (e.page.yellow.value(), e.page.alert.value()) == (75, 86) and e.saved().temp_alert == 0
     assert e.tray._temperature.band == NORMAL
+
+
+def test_the_cards_margin_drives_everything_but_own_temperatures(env):
+    e = env(Settings(temp_enabled=True, temp_sound_enabled=True))
+
+    def at(margin):
+        e.reader.margin = margin
+        e.set_temp(80)  # the number stays the temperature
+        return e.tray._temperature.band, e.t.is_blinking(), len(e.t.player.played)
+
+    assert [at(m) for m in (14, 13, 5, 3, 2, 3, 4, 2, 5, 2)] == [
+        (NORMAL, False, 0), (WARM, False, 0), (HOT, False, 0), (HOT, False, 0), (HOT, True, 1),
+        (HOT, False, 1), (HOT, False, 1), (HOT, True, 1), (HOT, False, 1), (HOT, True, 2)]
+    assert e.tray._temperature.temp == 80
+    e.ctl.open_temperature()
+    e.page.alert.setValue(95)
+    assert at(0)[1] is False  # 80 is below 95
 
 
 def test_polling_interval_applies_at_once(env):

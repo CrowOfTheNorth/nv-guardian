@@ -36,6 +36,8 @@ from nv_guardian.gpu_temp import (
     Thresholds,
     card_thresholds,
     could_work,
+    degrees_past,
+    limits_in_use,
 )
 from nv_guardian.settings import Settings
 from nv_guardian.ui.sound_player import SoundPlayer
@@ -250,8 +252,19 @@ class TemperatureControl(QObject):
         return card_thresholds(self.reading.limit if self.reading else None)
 
     def limits(self) -> Thresholds:
-        s, d = self._settings, self.defaults()
-        return Thresholds(s.temp_yellow or d.yellow, s.temp_red or d.red, s.temp_alert or d.alert)
+        return limits_in_use(self.reading.limit if self.reading else None, self._own())
+
+    def _own(self) -> Thresholds:
+        s = self._settings
+        return Thresholds(s.temp_yellow, s.temp_red, s.temp_alert)
+
+    def past(self) -> Thresholds | None:
+        """How far past each threshold the shown temperature is."""
+        temp = self.shown_temp()
+        if temp is None:
+            return None
+        margin = self.reading.margin if self.simulated is None else None
+        return degrees_past(temp, self.limits(), margin, self._own())
 
     def peak(self) -> int | None:
         card = self.reading.card if self.reading else None
@@ -267,9 +280,8 @@ class TemperatureControl(QObject):
         return self._blink_timer.isActive()
 
     def _show(self) -> None:
-        s, temp, limits = self._settings, self.shown_temp(), self.limits()
-        too_hot = temp is not None and temp >= limits.alert
-        if too_hot and s.temp_blink:
+        s, temp, past = self._settings, self.shown_temp(), self.past()
+        if past is not None and past.alert >= 0 and s.temp_blink:
             if not self._blink_timer.isActive():
                 self._dimmed = False
                 self._blink_timer.start()
@@ -281,13 +293,13 @@ class TemperatureControl(QObject):
         if not s.temp_enabled or not s.temp_sound_enabled:
             self._alarm, self._test_alarm = Alarm(), Alarm()
         elif (self._test_alarm if test else self._alarm).due(
-                temp, limits.alert, s.temp_repeat_seconds, self._clock()):
+                past.alert if past else None, s.temp_repeat_seconds, self._clock()):
             log.info("the GPU is at %d°C%s: playing the sound", temp, " (simulated)" if test else "")
             self._play()
         self._tray.set_temperature_option(self.available, s.temp_enabled)
         if self._page_open():
             r = self.reading
-            self.page.load(s, limits, self.defaults(), r.limit if r else None)
+            self.page.load(s, self.limits(), self.defaults(), r.limit if r else None)
             self.page.show_reading(r, self.available, self.peak())
             self.page.show_simulation(self.simulated)
 
@@ -297,7 +309,7 @@ class TemperatureControl(QObject):
             self._band.reset()
             self._tray.set_temperature(None, self.tooltip())
             return
-        band = HOT if self._blink_timer.isActive() else self._band.update(temp, self.limits())
+        band = HOT if self._blink_timer.isActive() else self._band.update(self.past())
         self._tray.set_temperature(TempLook(temp, band, self._dimmed), self.tooltip(),
                                    simulated=self.simulated is not None)
 
@@ -317,7 +329,8 @@ class TemperatureControl(QObject):
             return []
         facts = [f"fan {r.fan}%" if r.fan is not None else "",
                  f"load {r.load}%" if r.load is not None else ""]
-        lines = [f"{r.card.name}: {r.temp}°C", ", ".join(f for f in facts if f).capitalize(),
+        limit = f"Limit: {r.limit}°C" if r.limit else ""
+        lines = [f"{r.card.name}: {r.temp}°C", ", ".join(f for f in facts if f).capitalize(), limit,
                  f"Highest this session: {self.peak()}°C"]
         return [line for line in lines if line]
 
@@ -325,7 +338,10 @@ class TemperatureControl(QObject):
 
     def _page_changed(self) -> None:
         was = self._settings.temp_enabled
+        own = self._own()
         self.page.apply_to(self._settings)
+        if own != self._own():
+            self._band.reset()  # new thresholds count at once
         if was != self._settings.temp_enabled:
             log.info("GPU temperature on the tray icon: %s", "on" if not was else "off")
         self._save()
@@ -334,6 +350,7 @@ class TemperatureControl(QObject):
     def _reset(self) -> None:
         s = self._settings
         s.temp_yellow = s.temp_red = s.temp_alert = 0
+        self._band.reset()
         self._save()
         self._apply()
 
