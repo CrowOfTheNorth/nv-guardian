@@ -9,7 +9,7 @@
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
-Version:        1.0.0
+Version:        1.0.1
 Release:        1%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
@@ -159,6 +159,11 @@ make -C backend test
 # app itself (Settings / setup).
 %post
 %systemd_post nv-guardian-check.timer nv-guardian-flatpak.service nv-guardian-recover.service
+# 1.0.0 turned this on at install, and a preset only counts then. Now it's only on
+# while there's work for it.
+if [ "$1" -gt 1 ] && [ ! -e /var/lib/nv-guardian/flatpak-pending ]; then
+  systemctl --no-reload disable nv-guardian-flatpak.service >/dev/null 2>&1 || :
+fi
 
 %preun
 # Only reached by a forced removal: dnf refuses while protected.d names us.
@@ -197,5 +202,14 @@ fi
 %{_presetdir}/80-nv-guardian.preset
 
 %changelog
+* Mon Dec 07 2026 CrowOfTheNorth - 1.0.1-1
+- A driver update that has begun to install is finished even if NV Guardian is
+  closed or killed, and its output is kept in /var/lib/nv-guardian/update.log.
+- The next time NV Guardian opens, it says how that update ended.
+- Without a system tray, the window can't be closed during a driver operation.
+- The tray icon also appears if the desktop's tray starts after NV Guardian.
+- nv-guardian-flatpak.service is only on while there is Flatpak work to finish.
+- The uninstall preview also works if dnf's files aren't readable for users.
+
 * Mon Dec 07 2026 CrowOfTheNorth - 1.0.0-1
 - First public release.

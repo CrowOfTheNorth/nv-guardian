@@ -1205,6 +1205,7 @@ echo "# flatpak-sync (fake flatpak: system + user installations, a remote)"
 cat > "$T/fp.sh" <<'EOF'
 source "$SN_T/common.sh"
 main() { "$@"; }
+systemctl() { echo "$1 ${!#}" >> "$SN_T/fp_units"; [[ ! -e $SN_T/fp_no_systemd ]]; }
 flatpak() {
   if [[ $1 == --default-arch ]]; then echo x86_64; return 0; fi
   local inst=system
@@ -1236,7 +1237,8 @@ getent() { printf 'alice:x:1000:1000::%s:/bin/bash\nbob:x:1001:1001::%s:/bin/bas
 runuser() { local u=$2; shift 3; if [[ $1 == env ]]; then shift 2; fi; FP_USER=$u "$@"; }
 EOF
 fp_reset() {
-  rm -rf "${T:?}/fp" "${T:?}/fpsys" "${T:?}/fp_calls" "${T:?}/fp_offline" "${T:?}/fp_install_fails" "${T:?}/home" "${T:?}/state"
+  rm -rf "${T:?}/fp" "${T:?}/fpsys" "${T:?}/fp_calls" "${T:?}/fp_offline" "${T:?}/fp_install_fails" "${T:?}/home" "${T:?}/state" "${T:?}/fp_no_systemd"
+  : > "$T/fp_units"
   mkdir -p "$T/fp" "$T/state"
   : > "$T/have_flatpak"
   printf 'org.freedesktop.Platform.GL.nvidia-620-85-02\t1.4\tflathub\norg.freedesktop.Platform.GL32.nvidia-620-85-02\t1.4\tflathub\norg.freedesktop.Platform.VAAPI.nvidia\t25.08\tflathub\norg.freedesktop.Platform.VAAPI.nvidia\t26.08\tflathub\n' > "$T/fp/system"
@@ -1244,6 +1246,7 @@ fp_reset() {
     org.freedesktop.Platform.GL.nvidia-625-10-01 org.freedesktop.Platform.GL32.nvidia-625-10-01 > "$T/fp/flathub"
 }
 fp_ids() { cut -f1 "$T/fp/$1" | LC_ALL=C sort | paste -sd' '; }
+fp_service() { test "$(tail -n1 "$T/fp_units")" = "${1:+$1 nv-guardian-flatpak.service}"; }   # "": never touched
 vaapi_untouched() { ! grep -E '(install|uninstall).*VAAPI' "$T/fp_calls"; }
 
 rm -f "$T/have_flatpak"
@@ -1261,6 +1264,7 @@ expect "prepare: new GL and GL32 installed, old ones kept" test "$(fp_ids system
 expect "prepare: installed from the remote that has it, same branch" grep -q 'flatpak system install -y --noninteractive flathub runtime/org.freedesktop.Platform.GL.nvidia-625-10-01/x86_64/1.4' "$T/fp_calls"
 expect "prepare: nothing removed" bash -c '! grep -q uninstall "$1"' _ "$T/fp_calls"
 expect "prepare: pending version recorded" test "$(cat "$T/state/flatpak-pending")" = 625.10.01
+expect "prepare: the service for after the restart is turned on" fp_service enable
 expect "prepare: VAAPI never touched" vaapi_untouched
 
 expect "prepare: says installed, not already installed" eval '[[ $OUT == *"system: org.freedesktop.Platform.GL.nvidia-625-10-01 installed"* && $OUT != *"already installed"* ]]'
@@ -1277,6 +1281,9 @@ expect "finish: exit 0" test "$RC" = 0
 expect "finish: old runtimes pruned, VAAPI kept" test "$(fp_ids system)" = "org.freedesktop.Platform.GL.nvidia-625-10-01 org.freedesktop.Platform.GL32.nvidia-625-10-01 org.freedesktop.Platform.VAAPI.nvidia org.freedesktop.Platform.VAAPI.nvidia"
 expect "finish: pending cleared" test ! -e "$T/state/flatpak-pending"
 expect "finish: VAAPI never touched" vaapi_untouched
+expect "finish: the service is off again" fp_service disable
+fp_reset; : > "$T/fp_no_systemd"; sn "$T/fp-prep.sh" cmd_flatpak_sync
+expect "prepare, the service can't be turned on: says what to run instead" eval '[[ -e $T/state/flatpak-pending ]] && grep -q "flatpak-sync --finish" <<<"$ERR"'
 
 # Flathub hasn't published the runtime yet: warn, keep what's there.
 fp_reset
@@ -1338,7 +1345,9 @@ for loaded in "" 625.10.01; do
   expect "no runtimes (loaded: ${loaded:-no}): prepare still records the request" test -e "$T/state/flatpak-pending"
   touch "$T/fp_reboot"; sn "$T/fp-norun.sh" cmd_flatpak_sync
   expect "no runtimes (loaded: ${loaded:-no}): kept until the restart" test "$RC" = 0 -a -e "$T/state/flatpak-pending"
+  expect "no runtimes (loaded: ${loaded:-no}): the service stays on until then" fp_service enable
   rm -f "$T/fp_reboot"; sn "$T/fp-norun.sh" cmd_flatpak_sync
+  expect "no runtimes (loaded: ${loaded:-no}): ... and is off afterwards" fp_service disable
   expect "no runtimes (loaded: ${loaded:-no}): cleared after the restart" test "$RC" = 0 -a ! -e "$T/state/flatpak-pending"
   expect "no runtimes (loaded: ${loaded:-no}): nothing installed or removed" bash -c '! grep -qE " (un)?install " "$1"' _ "$T/fp_calls"
 done
@@ -1346,6 +1355,7 @@ done
 fp_reset; rm -f "$T/nvidia_version"; echo 625.10.01 > "$T/state/flatpak-pending"
 sn "$T/fp-norun.sh" cmd_flatpak_sync
 expect "driver not loaded, runtimes installed: request kept" test "$RC" = 0 -a -e "$T/state/flatpak-pending"
+expect "... and the service isn't turned off" fp_service ""
 # Coming from nouveau: apps, but no NVIDIA runtime yet. What's needed comes from the apps.
 GLX="org.freedesktop.Platform"
 fp_app() {  # DIR ID RUNTIME [GL32]
@@ -1378,7 +1388,7 @@ expect "after the restart, runtimes still missing: finish installs them" eval '[
 for why in fp_offline fp_install_fails; do
   fp_fresh; fp_app "$T/fpsys" com.rec.Order "$GLX/x86_64/26.08"; : > "$T/$why"; echo 625.10.01 > "$T/state/flatpak-pending"
   echo 625.10.01 > "$T/nvidia_version"; sn "$T/fp-fin.sh" cmd_flatpak_sync
-  expect "$why: exit 1, the request stays, never 'in step'" eval '[[ $RC == 1 && -e $T/state/flatpak-pending && $OUT$ERR != *"in step"* && $ERR == *"still missing"* ]]'
+  expect "$why: exit 1, the request and the service stay, never 'in step'" eval '! grep -q disable "$T/fp_units" && [[ $RC == 1 && -e $T/state/flatpak-pending && $OUT$ERR != *"in step"* && $ERR == *"still missing"* ]]'
 done
 fp_fresh; sn "$T/fp-prep.sh" cmd_flatpak_sync
 expect "no apps: says so, never 'in step'" eval '[[ $RC == 0 && $OUT == *"No Flatpak app here needs"* && $OUT != *"in step"* ]]'
@@ -1533,6 +1543,7 @@ expect "preview nouveau: dependent packages and container tools, not the driver"
 expect "preview nouveau: summary from rpm, once" test "$(jqv '.removed[0].summary')" = 'CUDA "tools"'
 expect "preview nouveau: nothing uncertain" test "$(jqv '.may_be_removed | length')" = 0
 expect "preview: same packages as restore" grep -q 'remove -y --noautoremove --store=[^ ]* kmod-nvidia libnvidia-container1 libnvidia-ml nvidia-driver$' "$T/calls"
+expect "preview: dnf doesn't need its own state files, which users can't always read" grep -q -- '--setopt=system_state_dir=[^ ]*/state remove ' "$T/calls"
 expect "preview: every dnf call only stores the plan" bash -c '! grep -v -- " --store=" "$1"' _ "$T/calls"
 pv_reset; sn "$T/preview.sh" restore-preview --json
 expect "preview rpmfusion: what needs the driver may go, container tools stay" test "$RC" = 0 -a "$(jqv .to)" = rpmfusion -a "$(pv_names may_be_removed)" = "cuda-tools gpu-monitor"
@@ -2178,7 +2189,7 @@ rm -rf "${T:?}"/tmp/nv-guardian.*   # a killed run can't remove its work folder
 rm "$U/killed"; update
 expect "next update: removes the key the cut-off run left" eval '[[ $RC = 20 ]] && keys_are "$FED" && only_ours_gone'
 new_machine; offer koji fedora; touch "$U/delete-fails"; update
-expect "key can't be removed: install is fine, warns, tries again later" eval '[[ $RC = 20 && $(cat "$MARK") = "$NEG" ]] && grep -q "couldn.t be removed" <<<"$ERR"'
+expect "key can't be removed: install is fine, warns, tries again later" eval '[[ $RC = 20 && $(cat "$MARK") = "$NEG" ]] && grep -q "couldn.t be removed" <<<"$OUT"'
 new_machine; offer koji fedora; touch "$U/rpmdb-broken"; update
 expect "keys can't be listed: stops before anything, deletes nothing" eval '[[ $RC = 1 && ! -e $U/deleted-keys ]] && untouched'
 new_machine; offer koji fedora; touch "$U/no-negativo"; update
@@ -2241,7 +2252,7 @@ expect "failure right after the hold was written: no hold left in state" test ! 
 
 # Package scripts that fail (release 6 in the VM: all of them, exit 127).
 new_machine; offer koji fedora; touch "$U/one-script-fails"; update
-expect "a failed package script counts, though dnf exits 0" eval '[[ $RC = 43 ]] && as_before && grep -q "package scripts failed" <<<"$ERR"'
+expect "a failed package script counts, though dnf exits 0" eval '[[ $RC = 43 ]] && as_before && grep -q "package scripts failed" <<<"$OUT"'
 new_machine; offer koji fedora; touch "$U/scripts-broken"; update
 expect "no script works, not even to undo: still as before" eval '[[ $RC = 43 ]] && as_before && grep -q "erase without" "$U/log"'
 touch "$U/erase-fails"; update
@@ -2380,7 +2391,7 @@ for why in kernel-fails no-kernel-image install-fails one-script-fails dracut-fa
   working_machine; touch "$U/$why"; update
   expect "update fails ($why): exit 43, everything as before" eval '[[ $RC = 43 ]] && all_back && service_is disable'
 done
-expect "unusable startup image: says so" grep -q "isn't usable" <<<"$ERR"
+expect "unusable startup image: says so" grep -q "isn't usable" <<<"$OUT"
 working_machine; touch "$U/kernel-fails"; update
 expect "update fails before the driver was touched: the driver isn't reinstalled" eval '! grep -q ^back "$U/log"'
 working_machine; sn "$T/up-late.sh" update --yes
@@ -2419,7 +2430,7 @@ fallback_on() {
 no_fallback() { [[ $OUT$ERR != *BASIC-DRIVER* && $OUT$ERR != *"basic graphics driver"* ]] && ! grep -q "args off" "$U/log" && ! grep -rq "until the NVIDIA driver is back" "$M" && ! grep -qs RESULT=nouveau "$T/state/recovery"; }
 blocked_machine; touch "$U/dracut-fails" "$U/no-net"; sn "$T/up-damage.sh" update --yes --progress
 expect "only what's about nouveau went" eval 'grep -qx "options ro my.arg=1 quiet" "$M/boot/loader/entries/id-$OK_.conf" && grep -qx "blacklist nova_core" "$M/usr-modprobe.d/nvidia.conf"'
-expect "no way back to the driver: nouveau may start, and the app is told" eval '[[ $RC = 44 ]] && fallback_on && grep -qx "@@BASIC-DRIVER" <<<"$OUT" && grep -q "The next update puts the NVIDIA driver back" <<<"$ERR"'
+expect "no way back to the driver: nouveau may start, and the app is told" eval '[[ $RC = 44 ]] && fallback_on && grep -qx "@@BASIC-DRIVER" <<<"$OUT" && grep -q "The next update puts the NVIDIA driver back" <<<"$OUT"'
 sn "$T/up.sh" status --json
 expect "status says so too" test "$(jqv .recovery.result)" = nouveau
 rm "${U:?}/dracut-fails" "${U:?}/no-net"; touch "$U/old-image" "$U/resolve-fails"; update
@@ -2621,6 +2632,105 @@ working_machine; echo "tmp 2000" > "$U/df"; update
 expect "... and the same space is enough without it" test "$RC" = 20
 new_machine; offer koji fedora; echo "boot 20" > "$U/df"; update
 expect "first install, too little space: exit 52, nothing changed" eval '[[ $RC = 52 && ! -s $U/fetched ]] && untouched'
+
+# Whoever reads the output goes away (the app is killed): before the first change the run
+# stops, after it the update is finished all the same. With SIGPIPE ignored, as Python
+# leaves it for the helper, and with the default, as in a terminal.
+cat > "$T/up-cut.sh" <<'EOF'
+source "$SN_T/up.sh"
+for f in progress progress_undo dnf dracut; do eval "orig_$(declare -f "$f")"; done
+cut_here() {  # MOMENT
+  local i
+  [[ $(cat "$U/cut") == "$1" ]] || return 0
+  : > "$U/cut"
+  touch "$U/was-cut"
+  kill -KILL "$(cat "$U/reader")"
+  for (( i = 0; i < 100; i++ )); do kill -0 "$(cat "$U/reader")" 2>/dev/null || return 0; sleep 0.05; done
+}
+progress() { orig_progress "$@"; cut_here "step $1"; }
+progress_undo() { orig_progress_undo "$@"; cut_here undo; }
+dnf() {
+  local rc=0
+  if [[ " $* " != *" --store="* && " $* " != *" --downloadonly "* && " $* " != *tsflags=test* && $* == *.rpm* ]]; then
+    if [[ " $* " == *" install "* ]]; then cut_here "dnf, kernel"; else cut_here "dnf, driver"; fi
+    echo "dnf says something"
+  fi
+  orig_dnf "$@" || rc=$?
+  return "$rc"
+}
+dracut() { cut_here dracut; echo "dracut says something"; orig_dracut "$@"; }
+EOF
+cut_update() {  # MOMENT ARGS...
+  local moment=$1 reader; shift
+  echo "$moment" > "$U/cut"; rm -f "$T/fifo"; mkfifo "$T/fifo"
+  cat "$T/fifo" > "$U/seen" & reader=$!
+  echo "$reader" > "$U/reader"
+  RC=0
+  ( if [[ ${DEFAULT_PIPE:-} != 1 ]]; then trap '' PIPE; fi
+    PATH="$T/realbin" HOME="$T/home" TMPDIR="$T/tmp" LC_ALL=C.UTF-8 SN_SCRIPT="$SCRIPT" SN_MACHINE="$T/machine.sh" SN_STUBS="$T/up-cut.sh" \
+      exec "$T/realbin/bash" "$HERE/harness.sh" update --yes --progress "$@" >"$T/fifo" 2>&1 </dev/null ) || RC=$?
+  wait "$reader" 2>/dev/null
+  OUT=$(cat "$U/seen") ERR=$(cat "$T/state/update.log" 2>/dev/null)
+}
+ran() { sn "$T/up.sh" status --json; test "$(jqv '"\(.last_run.result) \(.last_run.kind) \(.last_run.driver)"')" = "$1"; }
+new_complete() {
+  [[ -e $U/was-cut && $RC = 20 && ! -e $T/state/undo && ! -e $T/running && -e $T/reboot-required ]] && held \
+    && grep -qx DRIVER_VER=620.85.02 "$T/state/state" && grep -q "saved_entry=id-$UK" "$M/boot/grub2/grubenv" \
+    && grep -q "^image $UK" "$M/boot/initramfs-$UK.img" && [[ -z $(compgen -G "$T/tmp/nv-guardian.*") ]]
+}
+log_complete() { grep -q "Done. Restart to use kernel $UK" "$T/state/update.log" && grep -q "^@@PROGRESS 11 " "$T/state/update.log" && [[ $(stat -c %a "$T/state/update.log") = 644 ]]; }
+for at in 1 2 3 4 5; do
+  working_machine; cut_update "step $at"
+  expect "reader gone in step $at: stops, nothing changed" eval '[[ -e $U/was-cut && $RC != 0 && $RC != 20 ]] && not_started'
+  expect "... and status says so" eval 'sn "$T/up.sh" status --json; [[ $(jqv .last_run.result) = unchanged ]]'
+done
+for at in "step 6" "dnf, kernel" "step 7" "dnf, driver" "step 8" dracut "step 9" "step 10" "step 11"; do
+  for how in copy without-copy install; do
+    if [[ $how == install && $at == "dnf, kernel" ]]; then continue; fi   # one transaction
+    if [[ $how == install && $at == "step 7" ]]; then continue; fi        # nothing to replace: skipped
+    kind=update args=()
+    case $how in
+      copy) working_machine ;;
+      without-copy) working_machine; rm -rf "${COPY:?}"; args=(--without-copy) ;;
+      install) new_machine; offer koji fedora; kind=install ;;
+    esac
+    cut_update "$at" "${args[@]}"
+    expect "reader gone ($how, $at): the new driver is complete" new_complete
+    expect "... the rest is in the log" log_complete
+    expect "... and status says so" ran "installed $kind 620.85.02"
+  done
+done
+working_machine; DEFAULT_PIPE=1 cut_update "dnf, driver"
+expect "the same from a terminal: the new driver is complete" eval 'new_complete && log_complete'
+for at in dracut undo; do
+  working_machine; touch "$U/dracut-fails"; cut_update "$at"
+  expect "reader gone ($at), then the update fails: undone" eval '[[ -e $U/was-cut && $RC = 43 ]] && all_back'
+  expect "... the undo is in the log, and status says so" eval 'grep -q "being undone" "$T/state/update.log" && ran "undone update 620.85.02"'
+done
+working_machine; rm -rf "${COPY:?}"; touch "$U/dracut-fails"; cut_update dracut --without-copy
+expect "reader gone, no copy, the update fails: status says it didn't finish" eval '[[ $RC != 0 && $RC != 20 && $RC != 43 ]] && ran "failed update 620.85.02"'
+working_machine; cut_update never
+expect "nobody goes away: all the output arrives, the end included" eval '[[ $RC = 20 ]] && log_complete && cmp <(sed -n "/^@@PROGRESS 6 /,\$p" "$U/seen") <(sed 1d "$T/state/update.log")'
+printf 'source "$SN_T/up.sh"\nupdate_log() { echo "$SN_T/no/such/folder/update.log"; }\n' > "$T/up-nolog.sh"
+working_machine; sn "$T/up-nolog.sh" update --yes --progress
+expect "the log can't be written: the update doesn't depend on it" eval '[[ $RC = 20 ]] && grep -q "^    saved a copy" <<<"$OUT"'
+printf 'source "$SN_T/up.sh"\nundo_prepare() { return 1; }\n' > "$T/up-noundo.sh"
+working_machine; sn "$T/up-noundo.sh" update --yes --progress
+expect "what an undo needs can't be saved: nothing changed, and status says that" eval '[[ $RC = 42 ]] && not_started && ran "unchanged update 620.85.02"'
+
+# The record of a run that was killed, or is still going.
+working_machine; sn "$T/up.sh" status --json
+expect "no update yet: no last run" test "$(jqv .last_run)" = null
+rm -rf "${COPY:?}"; touch "$U/killed"; sn "$T/up.sh" update --yes --progress --without-copy 2>/dev/null
+expect "killed while it installs, without a copy: interrupted" ran "interrupted update 620.85.02"
+mkdir -p "$M/proc/4242"; sed -i 's/^PID=.*/PID=4242/' "$T/state/last-run"; printf 'bash\0/usr/bin/nv-guardian-cli\0update\0' > "$M/proc/4242/cmdline"
+expect "that process is still there: running" ran "running update 620.85.02"
+sed -i 's/^BOOT=.*/BOOT=another/' "$T/state/last-run"
+expect "... but since a restart it's another one: interrupted" ran "interrupted update 620.85.02"
+sed -i 's/^RESULT=.*/RESULT=checking/' "$T/state/last-run"
+expect "killed before the first change: unchanged" ran "unchanged update 620.85.02"
+working_machine; sn "$T/up.sh" update --yes --dry-run
+expect "a dry run leaves no record and no log" test "$RC" = 0 -a ! -e "$T/state/last-run" -a ! -e "$T/state/update.log"
 
 # The oldest kernel goes after a good update, not before it.
 working_machine; K1=7.1.1-300.fc45.x86_64 K2=7.2.1-300.fc45.x86_64

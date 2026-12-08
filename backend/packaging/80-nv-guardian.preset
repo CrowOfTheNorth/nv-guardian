@@ -1,11 +1,10 @@
 # SPDX-FileCopyrightText: 2026 CrowOfTheNorth
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The Flatpak oneshot only runs after a driver update queued work for it
-# (ConditionPathExists), so it is safe to enable at install time.
 # The daily check timer stays off until setup (or "nv-guardian-cli timer on")
 # turns it on.
-enable nv-guardian-flatpak.service
 disable nv-guardian-check.timer
 # Turned on by an update before its first change, and off when it is done.
 disable nv-guardian-recover.service
+# Turned on when an update leaves Flatpak work for after the restart, and off when it is done.
+disable nv-guardian-flatpak.service

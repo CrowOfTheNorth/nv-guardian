@@ -21,7 +21,7 @@ install:
 	$(UNIT_SED) systemd/nv-guardian-flatpak.service > $(DESTDIR)$(UNITDIR)/nv-guardian-flatpak.service
 	$(UNIT_SED) systemd/nv-guardian-recover.service > $(DESTDIR)$(UNITDIR)/nv-guardian-recover.service
 	chmod 0644 $(DESTDIR)$(UNITDIR)/nv-guardian-check.service $(DESTDIR)$(UNITDIR)/nv-guardian-flatpak.service $(DESTDIR)$(UNITDIR)/nv-guardian-recover.service
-	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload; systemctl enable nv-guardian-flatpak.service; fi
+	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload; fi
 	@echo "Installed. Next: nv-guardian-cli check"
 
 # Optional: unattended installs. Not installed by default.

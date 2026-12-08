@@ -14,7 +14,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="1.0.0"   # NV Guardian's; keep in step with nv_guardian/__init__.py
+readonly PROG_VERSION="1.0.1"   # NV Guardian's; keep in step with nv_guardian/__init__.py
 # The app reads the state files without root, so a stricter umask from the login
 # session (UMASK 027 in login.defs) must not apply here. What's secret is made 0600/0700.
 umask 022
@@ -173,6 +173,9 @@ KEYS_BEFORE=""
 GRUB_RESTORE=""
 UNDO_ACTIVE=0
 UNDO_LEFT=()
+RUN_RESULT=""           # update: how far this run is (save_run), "" before it has the lock
+RUN_STARTED=""
+OUTPUT_PID=""           # the tee that keeps the output (keep_output)
 NOUVEAU_ON=0   # the NVIDIA driver couldn't be put back, and Fedora's built-in one may start now
 UNDO_ALIVE_PID=""
 SWITCH_ACTIVE=0         # restore has begun to change packages
@@ -225,6 +228,33 @@ progress_undo() {
   printf '@@PROGRESS-UNDO %d %d %s\n' "$PROGRESS_STEP" "$UPDATE_STEPS" "$1"
 }
 
+# From here on, the run no longer depends on whoever reads its output: if the app is
+# closed or killed, or the terminal goes away, tee drops that reader and goes on, and the
+# rest is still in the log. (/dev/null: tee also ends if no output is left, for example
+# with a full disk.) Errors go the same way, so everything stays in order.
+update_log() { printf '%s\n' "$STATE_DIR/update.log"; }
+keep_output() {
+  local f
+  f=$(update_log)
+  rm -rf "${f:?}" || true
+  if ! printf '%s %s, %s\n' "$PROG" "$PROG_VERSION" "$(date -Is)" > "$f"; then f=/dev/null; fi
+  trap '' HUP
+  exec > >(trap '' HUP INT TERM; exec tee -p -a "$f" /dev/null 9>&-) 2>&1
+  OUTPUT_PID=$!
+}
+# The last thing a run does: let tee pass on the rest. Not for ever, in case something
+# that a package script started still holds the output open.
+finish_output() {
+  local i
+  [[ -n $OUTPUT_PID ]] || return 0
+  exec >/dev/null 2>&1
+  for (( i = 0; i < 50; i++ )); do
+    kill -0 "$OUTPUT_PID" || break
+    sleep 0.1
+  done
+  OUTPUT_PID=""
+}
+
 confirm() {
   (( ASSUME_YES )) && return 0
   (( AUTO )) && return 1
@@ -259,6 +289,7 @@ cleanup() {
   if [[ -n $GRUB_RESTORE && $rc -ne 0 ]]; then
     failed_update_default || rc=$EX_LEFTOVERS
   fi
+  end_run "$rc"
   if [[ -n $UNDO_ALIVE_PID ]]; then kill "$UNDO_ALIVE_PID" 2>/dev/null || true; fi
   splash_off
   if [[ $(cat "$RUNNING_FILE" 2>/dev/null) == "$$" ]]; then rm -f "$RUNNING_FILE"; fi
@@ -266,6 +297,7 @@ cleanup() {
   [[ -n $EXCL_STAGE && -d $EXCL_STAGE ]] && rm -rf "$EXCL_STAGE"
   [[ -n $BUILD_DIR && -d $BUILD_DIR ]] && rm -rf "$BUILD_DIR"
   [[ -n $WORKDIR && -d $WORKDIR ]] && rm -rf "$WORKDIR"
+  finish_output
   exit "$rc"
 }
 trap cleanup EXIT
@@ -1353,7 +1385,7 @@ fix_state_modes() {
   for f in "$STATE_DIR" "$KEY_DIR" "$(dirname "$REBOOT_FLAG")"; do
     if [[ -d $f && ! -L $f && ${f##*/} == "$PROJECT" ]]; then chmod 0755 "$f" || true; fi
   done
-  for f in state requests recovery kargs-added flatpak-pending available.state available.json; do
+  for f in state requests recovery last-run update.log kargs-added flatpak-pending available.state available.json; do
     if [[ -f $STATE_DIR/$f && ! -L $STATE_DIR/$f ]]; then chmod 0644 "$STATE_DIR/$f" || true; fi
   done
   if [[ -f $REBOOT_FLAG && ! -L $REBOOT_FLAG ]]; then chmod 0644 "$REBOOT_FLAG" || true; fi
@@ -1372,6 +1404,39 @@ KVER=$KVER
 DRIVER_VER=$DRIVER_VER
 UPDATED=$(date -Is)
 EOF
+}
+
+# How the last update went, for an app that was closed or killed meanwhile. In the file:
+#   checking    still before the first change       installing  changing the driver
+#   unchanged   stopped before changing anything    installed   the new driver is in place
+#   undone      failed, and all is as it was        failed      it didn't finish
+# With the process, so that status can tell a run that's still going from one that was cut off.
+save_run() {  # RESULT
+  (( ! DRY_RUN )) || return 0
+  local f="$STATE_DIR/last-run" kind=update
+  if [[ -z $UPDATING_FROM ]]; then kind=install; fi
+  RUN_RESULT=$1
+  RUN_STARTED=${RUN_STARTED:-$(date -Is)}
+  printf '%s\n' "RESULT=$1" "KIND=$kind" "STARTED=$RUN_STARTED" "AT=$(date -Is)" "DRIVER=${DRIVER_VER:-}" \
+    "PID=$$" "BOOT=$(boot_id)" > "$f.new" && chmod 0644 "$f.new" && mv -f "$f.new" "$f"
+}
+end_run() {  # EXIT-CODE
+  case $RUN_RESULT:$1 in
+    :*|installed:*) return 0 ;;
+    checking:*) save_run unchanged || true ;;
+    *:"$EX_UNDONE") save_run undone || true ;;
+    *) save_run failed || true ;;
+  esac
+}
+run_field() { sed -n "s/^$1=//p" "$STATE_DIR/last-run" 2>/dev/null || true; }
+# The same words for status, but "running" and "interrupted" instead of the first two.
+last_run() {
+  local result pid
+  result=$(run_field RESULT) pid=$(run_field PID)
+  case $result in checking|installing) ;; *) printf '%s\n' "$result"; return 0 ;; esac
+  if [[ $(run_field BOOT) == "$(boot_id)" ]] && is_our_process "$pid"; then echo running
+  elif [[ $result == checking ]]; then echo unchanged
+  else echo interrupted; fi
 }
 
 # What the signed driver replaced, for "Go back to RPM Fusion's driver": rpmfusion, or
@@ -2139,8 +2204,9 @@ cut_off() {
   local pid
   [[ -d $STATE_DIR/undo ]] || return 1
   pid=$(cat "$RUNNING_FILE" 2>/dev/null) || return 0
-  [[ ! $pid =~ ^[0-9]+$ ]] || ! tr '\0' ' ' 2>/dev/null < "$PROC_DIR/$pid/cmdline" | grep -qF "$PROG"
+  ! is_our_process "$pid"
 }
+is_our_process() { [[ $1 =~ ^[0-9]+$ ]] && tr '\0' ' ' 2>/dev/null < "$PROC_DIR/$1/cmdline" | grep -qF "$PROG"; }
 
 # Keeps the time in $STATE_DIR/undo/alive current for as long as this run, or a
 # dnf it started, holds the lock.
@@ -2682,6 +2748,9 @@ cmd_update() {
   wait_for_lock "$UPDATE_LOCK_WAIT"
   stop_old_tool
   mkdir -p "$STATE_DIR"
+  installed_kmod_info
+  if installed_is_ublue; then UPDATING_FROM=$INST_KERNEL; fi
+  save_run checking || true
   # Before the first dnf command: which signing keys does the system have?
   if (( ! DRY_RUN )); then negativo_cleanup; fi   # left by a run that was cut off
   KEYS_BEFORE=$(system_keys) || die "can't read the system's signing keys (rpm -qa gpg-pubkey)"
@@ -2702,7 +2771,8 @@ cmd_update() {
     if [[ ! -d $STATE_DIR/undo ]]; then recover_off; fi
   fi
   load_state
-  installed_kmod_info
+  installed_kmod_info   # again: the undo may have changed it
+  UPDATING_FROM=""
   if installed_is_ublue; then UPDATING_FROM=$INST_KERNEL; fi
   progress 2 "$UPDATE_STEPS" "Downloading the new driver"
   # Don't download 800 MB first if its kernel can't be had anyway.
@@ -2822,6 +2892,7 @@ cmd_update() {
   fi
   excludes_prepare
 
+  keep_output
   # A first install is one transaction. An update adds the kernel first, then swaps the driver.
   if [[ -z $UPDATING_FROM ]]; then
     progress 6 "$UPDATE_STEPS" "Installing the new kernel and driver"
@@ -2843,6 +2914,8 @@ cmd_update() {
   else
     GRUB_RESTORE=$OLD_DEFAULT
   fi
+  save_run installing || die "couldn't write to $STATE_DIR"   # right before the first change
+  sync
   if [[ -n $UPDATING_FROM ]]; then
     add_kernel_first
     if (( UNDO_ACTIVE )); then touch "$STATE_DIR/undo/swapping"; sync; fi
@@ -2913,6 +2986,7 @@ cmd_update() {
   sync
   if [[ -d $STATE_DIR/undo ]]; then rm -rf "${STATE_DIR:?}/undo.done"; mv "$STATE_DIR/undo" "$STATE_DIR/undo.done"; fi
   GRUB_RESTORE="" UNDO_ACTIVE=0
+  save_run installed || true
   recover_off
   rm -rf "${STATE_DIR:?}/undo.done" "${STATE_DIR:?}/recovery" "${CACHE_DIR:?}/kernel"
   if save_copy "$RPMDIR"; then
@@ -3927,7 +4001,19 @@ fp_prune() {
 # Nothing left to do after the restart. Before it the request stays: an app installed
 # until then may still need a runtime.
 fp_clear_pending() {
-  if [[ ! -e $REBOOT_FLAG ]] && (( ! DRY_RUN )); then rm -f "$(fp_pending_file)"; fi
+  if [[ ! -e $REBOOT_FLAG ]] && (( ! DRY_RUN )); then fp_unqueue; fi
+}
+# The service is only on while there's a request for it.
+fp_queue() {  # VERSION
+  mkdir -p "$STATE_DIR"
+  printf '%s\n' "$1" > "$(fp_pending_file)"
+  chmod 0644 "$(fp_pending_file)"
+  systemctl enable "$FP_FINISH_SERVICE" >/dev/null 2>&1 \
+    || warn "couldn't turn on $FP_FINISH_SERVICE. After the restart, run: sudo $PROG flatpak-sync --finish"
+}
+fp_unqueue() {
+  rm -f "$(fp_pending_file)"
+  systemctl disable "$FP_FINISH_SERVICE" >/dev/null 2>&1 || true
 }
 
 # Before the reboot: install the runtimes for the driver just installed; keep the old ones.
@@ -3937,11 +4023,7 @@ fp_prepare() {
   while read -r inst; do
     fp_ensure "$inst" "$ver" || ok=1
   done < <(fp_installations)
-  if (( ! DRY_RUN )); then
-    mkdir -p "$STATE_DIR"
-    printf '%s\n' "$ver" > "$(fp_pending_file)"
-    chmod 0644 "$(fp_pending_file)"
-  fi
+  if (( ! DRY_RUN )); then fp_queue "$ver"; fi
   fp_report "$ver" || ok=1
   return "$ok"
 }
@@ -3989,7 +4071,7 @@ fp_finish() {
     fp_prune "$inst" "$keep"
   done < <(fp_installations)
   if [[ -n $pending && $pending == "$loaded" ]] && (( ok == 0 && ! DRY_RUN )); then
-    rm -f "$(fp_pending_file)"
+    fp_unqueue
   fi
   return "$ok"
 }
@@ -4635,7 +4717,8 @@ cmd_restore() {
   # Only now, with the other driver in place, do the hold and the protection go.
   remove_excludes
   run systemctl disable --now "$CHECK_TIMER" "$UPDATE_TIMER" 2>/dev/null || true
-  run rm -f "$STATE_DIR/state" "$STATE_DIR/replaced-driver" "$STATE_DIR/available.state" "$STATE_DIR/available.json" "$(fp_pending_file)"
+  run rm -f "$STATE_DIR/state" "$STATE_DIR/replaced-driver" "$STATE_DIR/available.state" "$STATE_DIR/available.json" "$STATE_DIR/last-run" "$(update_log)"
+  (( DRY_RUN )) || fp_unqueue
   unprotect_backend
   SWITCH_ACTIVE=0
   if (( DRY_RUN )); then log "Dry run finished; nothing was changed"; return 0; fi
@@ -4654,7 +4737,10 @@ removal_plan() {  # NAME...
   local d n
   (( $# )) || return 0
   d=$(mktemp -d "$WORKDIR/plan.XXXXXXXX")
-  if ! dnf_noexcl remove -y --noautoremove --store="$d/t" "$@" </dev/null >"$d/log" 2>&1 \
+  # An empty state folder: dnf only keeps there why a package was installed, which doesn't
+  # matter here. With UMASK 027, "sudo dnf" makes the real one unreadable for users.
+  mkdir "$d/state"
+  if ! dnf_noexcl --setopt=system_state_dir="$d/state" remove -y --noautoremove --store="$d/t" "$@" </dev/null >"$d/log" 2>&1 \
      || ! read_plan "$d/t" >"$d/plan" || [[ ! -s $d/plan ]]; then
     cat "$d/log" >&2
     return 1
@@ -5138,6 +5224,12 @@ cmd_status() {
       printf '"recovery":{"result":%s,"at":%s,"left":%s},' "$(json_str "$rresult")" "$(json_opt "$rat")" "$(json_str_array "${rleft[@]}")"
     else
       printf '"recovery":null,'
+    fi
+    if [[ -n $(run_field RESULT) ]]; then
+      printf '"last_run":{"result":%s,"kind":%s,"started":%s,"at":%s,"driver":%s},' "$(json_str "$(last_run)")" \
+        "$(json_str "$(run_field KIND)")" "$(json_opt "$(run_field STARTED)")" "$(json_opt "$(run_field AT)")" "$(json_opt "$(run_field DRIVER)")"
+    else
+      printf '"last_run":null,'
     fi
     printf '"boot_id":%s,' "$(json_opt "$(boot_id)")"
     printf '"requested_in_boot":{"enroll":%s,"delete":%s,"kargs":%s,"updates":%s}' \

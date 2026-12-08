@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
   "root": false,
   "fedora_release": "45",
   "image": "ghcr.io/ublue-os/akmods-nvidia-open:main-45",

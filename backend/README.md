@@ -30,8 +30,8 @@ sudo make install
 Most people get it as part of the **nv-guardian** RPM, which contains both NV
 Guardian and this tool. The RPM installs the script
 as `/usr/bin/nv-guardian-cli`, the daily check timer (off until setup turns it
-on) and `nv-guardian-flatpak.service` (enabled; it only runs after an update
-queued Flatpak work).
+on) and `nv-guardian-flatpak.service` (off; an update that
+leaves Flatpak work for after the restart turns it on).
 
 ## Use
 
@@ -72,8 +72,8 @@ If you really want unattended installs, `sudo make install-auto-update` adds an
 optional `nv-guardian-update.timer` that runs `update --auto`. It's not
 installed by default.
 
-`make install` also installs and enables `nv-guardian-flatpak.service`, a
-oneshot that only runs after an update queued Flatpak work (see "Flatpak games"),
+`make install` also installs `nv-guardian-flatpak.service`, a oneshot that is
+only on while Flatpak work is queued for after a restart (see "Flatpak games"),
 and `nv-guardian-recover.service`, which stays off except during an update (see
 "When an update fails").
 
@@ -125,7 +125,8 @@ nv-guardian-cli check                      # the flatpak_runtime item says wheth
   the restart, `nv-guardian-flatpak.service` runs `flatpak-sync --finish` once:
   it installs the runtimes for the driver that is actually loaded, then removes
   older ones. If the new driver didn't load (you booted an older kernel),
-  nothing is installed or removed.
+  nothing is installed or removed. `--prepare` turns the service on, and it goes off
+  again once the work is done.
 - Only the kinds you already have (`GL`, `GL32`) are installed, from the
   remote that already provides them (usually `flathub`), for the system
   installation and for each user's own installation.
@@ -291,6 +292,15 @@ that there's no card, with `test_no_gpu`); another restart won't help by itself.
 `driver_library_mismatch` is only ever true while a driver is loaded.
 `flatpak_sync_pending` is cleared after the restart, by `nv-guardian-flatpak.service`,
 once the runtimes match or if there are none.
+
+`last_run` in `status --json` says how the last `update` went, for a front end that was
+closed meanwhile: `result`, `kind` (`update`, or `install` for the first one), `started`,
+`at` and `driver`; `null` if there was none. `result` is `running`, `unchanged` (stopped
+before changing anything, or there was nothing to do), `installed`, `undone`, `failed`, or
+`interrupted` (the process is gone, for example after a power cut; with a safety copy,
+`recovery` then says more). Until the first change, `update` stops if nobody reads its
+output any more. From step 6 on it carries on to the end, errors go to stdout like
+everything else, and `/var/lib/nv-guardian/update.log` has the output from there on.
 
 `status --json` also reports `boot_id` (this boot) and `requested_in_boot`
 (`enroll`, `delete`, `kargs`, `updates`): the boot in which `setup`, `mok-cleanup`,
