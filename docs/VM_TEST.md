@@ -133,7 +133,7 @@ Check:
 rpm -q nv-guardian
 rpm -qi nv-guardian | grep -E 'Vendor|Packager'   # expect: CrowOfTheNorth
 systemctl is-enabled nv-guardian-check.timer nv-guardian-flatpak.service
-                                  # expect: disabled, enabled
+                                  # expect: disabled, disabled
 nv-guardian-cli status --json | grep -o '"test_no_gpu":[a-z]*'    # expect: true
 ls -Z /usr/bin/nv-guardian        # expect: bin_t (not xserver_exec_t)
 ```
@@ -586,6 +586,102 @@ sudo mv /usr/bin/skopeo.real /usr/bin/skopeo; sudo mv /root/safety-copy /var/lib
 
 Update once more, without any of the tricks. It must finish, and after a restart `uname -r` and
 `rpm -q kmod-nvidia` show the new versions.
+
+### 9g. NV Guardian is closed or killed during an update
+
+Each part starts from the snapshot "older driver", with the new RPM installed over the old one as
+described in 9a. First check what the new package did to the Flatpak service:
+
+```bash
+rpm -q nv-guardian                                      # expect: 1.0.1 or newer
+systemctl is-enabled nv-guardian-flatpak.service        # expect: disabled
+```
+
+This shows how an update ended, as the app sees it:
+
+```bash
+cat > ~/run.sh <<'EOF'
+nv-guardian-cli status --json | grep -oE '"last_run":(null|\{[^}]*\})'
+tail -n 3 /var/lib/nv-guardian/update.log
+EOF
+```
+
+**1. Closing the window without a tray.** Quit NV Guardian from its tray icon. Open Konsole, then
+take the panel and its tray away:
+
+```bash
+systemctl --user stop plasma-plasmashell.service
+```
+
+Press Alt+Space, type "NV Guardian" and press Enter. The window opens. **Wait three minutes**, until
+it has stopped looking for a tray, then start the update. During "Replacing the old driver", close the window:
+
+- It stays open and says "Please wait: a driver operation is still running." **OK** closes only
+  that message, and the progress goes on behind it.
+- The update finishes and asks for a restart. Now the window closes, and NV Guardian ends:
+  `pgrep -x nv-guardian` shows nothing.
+
+```bash
+bash ~/run.sh                  # expect: "result":"installed", and "Done. Restart to use kernel …"
+systemctl is-enabled nv-guardian-flatpak.service    # expect: enabled (work for after the restart)
+systemctl --user start plasma-plasmashell.service
+```
+
+Open NV Guardian again: it must **not** say how the update ended, because you saw it. Restart the VM:
+
+```bash
+uname -r; rpm -q kmod-nvidia                        # expect: the new versions
+systemctl is-enabled nv-guardian-flatpak.service    # expect: disabled (give it a minute)
+```
+
+**2. The tray comes late.** This can be done in the same VM. Quit NV Guardian, stop the panel as
+above, start NV Guardian with Alt+Space and close its window. Within two minutes run
+`systemctl --user start plasma-plasmashell.service`. The tray icon must appear, and open the window.
+
+**3. Killed while it installs.** From the snapshot. Start the update from the app. During "Replacing
+the old driver":
+
+```bash
+pkill -KILL -x nv-guardian; sleep 1; bash ~/run.sh    # expect: "result":"running"
+```
+
+Open NV Guardian again right away. Home and a notification say that the update is still running and not to turn off
+the computer. Leave it open. A few minutes later they say that the update finished while NV Guardian was
+closed, which driver is installed, and to restart. Don't click **OK** yet:
+
+```bash
+bash ~/run.sh                  # expect: "result":"installed", and "Done. Restart to use kernel …"
+systemctl is-enabled nv-guardian-recover.service        # expect: disabled
+sudo ls /var/lib/nv-guardian/undo                       # expect: No such file or directory
+sudo ausearch -m avc -ts boot | grep -E 'nv-guardian-cli|rpm|dracut|tee'    # expect: nothing
+```
+
+In Settings, **Copy diagnostics** must contain "Last driver update (/var/lib/nv-guardian/update.log)".
+Restart. `uname -r` and `rpm -q kmod-nvidia` show the new versions. NV Guardian still says that the
+update finished, now without asking for a restart. **OK** hides it, also after quitting and opening NV Guardian again.
+
+**4. Killed, opened only after the end.** From the snapshot, as in 3, but kill it during "Preparing the
+system to start with the new driver", and open NV Guardian once `bash ~/run.sh` says `installed`. The
+message must be there at once.
+
+**5. Killed during the download.** From the snapshot. Kill it during "Downloading the new driver".
+Wait until `bash ~/run.sh` says `unchanged` (it stops at its next output, which can take until the
+download is done; there's no log file in this case). Open NV Guardian: the update "stopped before
+anything was changed", and the notification offers **View update**.
+
+```bash
+bash ~/state.sh | diff ~/before.txt - && echo same      # expect: same
+```
+
+**6. Killed, and then the update fails.** From the snapshot. Make the startup image fail as in 9b, start
+the update, and kill NV Guardian during "Replacing the old driver". When `bash ~/run.sh` says `undone`, put
+`dracut` back and open NV Guardian: the update "didn't work, so NV Guardian put everything back the way
+it was". The state must be the same as before (the command in 5).
+
+**7. Killed without a way back.** From the snapshot. Do 9f up to the question, choose to update anyway,
+and kill NV Guardian during "Replacing the old driver". The update must finish as in 3. This is the case that
+1.0.0 could leave half done. Afterwards put `skopeo` back as in 9f, but not the old copy:
+the update saved a new one.
 
 ## Not covered here
 

@@ -321,7 +321,7 @@ Both test suites run in `%check`. An RPM you build yourself is unsigned.
 | From | Installs |
 |---|---|
 | the app | The Python package; `/usr/bin/nv-guardian`; the root helpers `helper` and `check-helper` in `/usr/libexec/nv-guardian/` and their polkit policy; the two app menu entries (**NV Guardian**, **Uninstall NV Guardian**); the icon in `/usr/share/icons/hicolor/<size>/apps/nv-guardian.png`; AppStream metadata (`io.github.CrowOfTheNorth.NVGuardian`) |
-| `backend/` | `/usr/bin/nv-guardian-cli`, the daily check timer (off until setup turns it on), `nv-guardian-flatpak.service` (enabled; only does work after an update) |
+| `backend/` | `/usr/bin/nv-guardian-cli`, the daily check timer (off until setup turns it on), `nv-guardian-flatpak.service` (off; on only while an update left Flatpak work) |
 
 The autostart entry (Settings) is written per user when the setting is on; in
 an installed copy it runs `/usr/bin/nv-guardian` with the theme
@@ -604,3 +604,19 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
 - **Restart or problem?** Setup asks for a restart only while nv-guardian-cli
   reports one as pending. If the driver still isn't running afterwards, it
   shows what may be wrong instead of asking again.
+
+## An update without the app (1.0.1)
+
+- **Root never depends on the app once it changes something.** Until step 6, `update` stops
+  when its output can't be written, and nothing has changed. From then on the output goes through
+  `tee -p`, which drops a reader that's gone, and into `/var/lib/nv-guardian/update.log`
+  (`keep_output`). Copy diagnostics includes that log if this app didn't see the update itself.
+- **`last-run`** in the state folder says how the update ended (`last_run` in `status --json`).
+  The app saves `update_started` in its settings before an update and clears it when it sees the
+  end. If it's still there at the next start and the status has a run that began later, Home and a
+  notification say how that one ended. A `recovery` that hasn't been read comes first.
+- **Closing the window** (`ui/tray_watch.py`): with a tray it only hides. Without one, it's refused
+  while an action runs. The tray is looked for every 2 seconds for 2 minutes after the start; until
+  then the app also stays if its window is closed. On Plasma, Qt notices a tray that comes late.
+  With Qt's generic and GNOME themes, an icon object made before the tray never shows up; a new
+  one does (tried with PySide6 6.11.2).
