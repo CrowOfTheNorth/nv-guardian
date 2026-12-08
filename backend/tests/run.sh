@@ -1772,6 +1772,32 @@ expect "purge: key copy removed" test ! -e "$T/pki"
 expect "purge: only the kernel arguments it added removed" test "$(cat "$T/grub")" = 'GRUB_CMDLINE_LINUX="rhgb quiet intel_iommu=on"'
 expect "purge: the script itself removed last" test ! -e "$T/self/nv-guardian-cli"
 expect "purge: lists what it removed" grep -q "removed: $T/units/nv-guardian-check.timer" <<<"$OUT"
+# Like the real systemctl: "disable --now" with a unit that isn't installed turns the others
+# off, but stops none. $T/sd has the installed units; .on = enabled, .active = running.
+cat > "$T/sd.sh" <<'EOF'
+systemctl() {
+  local u now=0 missing=0 cmd=$1; shift
+  if [[ ${1:-} == --now ]]; then now=1; shift; fi
+  case $cmd in
+    is-enabled) if [[ ! -e $SN_T/sd/$1 ]]; then echo not-found; return 4; fi
+                if [[ -e $SN_T/sd/$1.on ]]; then echo enabled; else echo disabled; return 1; fi ;;
+    disable|stop)
+      for u in "$@"; do [[ -e $SN_T/sd/$u ]] || missing=1; [[ $cmd == stop ]] || rm -f "$SN_T/sd/$u.on"; done
+      if (( missing )); then return 5; fi
+      if (( now )) || [[ $cmd == stop ]]; then for u in "$@"; do rm -f "$SN_T/sd/$u.active"; done; fi ;;
+  esac
+}
+EOF
+printf 'source "$SN_T/nouveau.sh"\nsource "$SN_T/sd.sh"\n' > "$T/nouveau-sd.sh"
+printf 'source "$SN_T/purge.sh"\nsource "$SN_T/sd.sh"\n' > "$T/purge-sd.sh"
+sd_reset() {  # as the RPM installs it: no update timer. The check waits for the lock
+  rm -rf "${T:?}/sd"; mkdir "$T/sd"
+  touch "$T/sd/nv-guardian-check."{timer,timer.on,timer.active,service,service.active}
+}
+nouveau_reset; sd_reset; sn "$T/nouveau-sd.sh" restore --to nouveau --yes
+expect "restore: the daily check is off and stopped, without an update timer" eval '[[ $RC = 0 ]] && ! compgen -G "$T/sd/*.on" && ! compgen -G "$T/sd/*.active"'
+purge_reset; sd_reset; rm "$T/sd/nv-guardian-check.timer.on"; sn "$T/purge-sd.sh" purge --yes
+expect "purge: a timer that's off but still running is stopped" eval '[[ $RC = 0 && ! -e $T/state ]] && ! compgen -G "$T/sd/*.active"'
 purge_reset; mkdir -p "$T/old/actions.d"
 sn "$T/purge.sh" purge --yes --put-back-old-tools
 expect "purge --put-back-old-tools: fortnite-on-linux's override back" test "$(cat "$T/overrides/80-fortnite-on-linux.repo")" = "[x]"

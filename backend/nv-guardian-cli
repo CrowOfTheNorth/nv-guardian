@@ -4703,6 +4703,19 @@ restore_to_rpmfusion() {
   rf_verify
 }
 
+# No daily check during or after an uninstall: it would make $STATE_DIR again. One unit at a
+# time: if one of them isn't installed (the RPM has no update timer), "disable --now" turns
+# the others off, but doesn't stop them. Only with the lock: a check or update that has
+# started is then still waiting for it, and can be stopped.
+stop_checks() {
+  local u
+  for u in "$CHECK_TIMER" "$UPDATE_TIMER"; do
+    if [[ $(unit_state "$u") == "not installed" ]]; then continue; fi
+    run systemctl disable --now "$u" || warn "couldn't turn off $u"
+    run systemctl stop "${u%.timer}.service" || warn "couldn't stop ${u%.timer}.service"
+  done
+}
+
 cmd_restore() {
   need_root restore
   # Read the password before anything else can touch stdin.
@@ -4719,7 +4732,7 @@ cmd_restore() {
   if [[ $RESTORE_TO == nouveau ]]; then restore_to_nouveau; else restore_to_rpmfusion; fi
   # Only now, with the other driver in place, do the hold and the protection go.
   remove_excludes
-  run systemctl disable --now "$CHECK_TIMER" "$UPDATE_TIMER" 2>/dev/null || true
+  stop_checks
   run rm -f "$STATE_DIR/state" "$STATE_DIR/replaced-driver" "$STATE_DIR/available.state" "$STATE_DIR/available.json" "$STATE_DIR/last-run" "$(update_log)"
   (( DRY_RUN )) || fp_unqueue
   unprotect_backend
@@ -4868,6 +4881,7 @@ cmd_purge() {
 
   if (( ! DRY_RUN )); then negativo_cleanup; fi   # the key only if an update was cut off
 
+  stop_checks   # also if the timer is turned off but still running
   local u f files=() dirs=() d
   for u in "$CHECK_TIMER" "${PROJECT}-check.service" "$UPDATE_TIMER" "${PROJECT}-update.service" "$FP_FINISH_SERVICE" "$RECOVER_SERVICE"; do
     if [[ $(unit_state "$u") == enabled ]]; then run systemctl disable --now "$u" || true; fi

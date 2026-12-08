@@ -214,6 +214,8 @@ fi
 - Fixed: without a system tray, the window can't be closed during a driver operation.
 - Fixed: the tray icon also appears if the desktop's tray starts after NV Guardian.
 - Fixed: nv-guardian-flatpak.service is only on while there is Flatpak work to finish.
+- Fixed: the uninstall stops the daily check, which could leave an empty
+  /var/lib/nv-guardian behind.
 - Fixed: the uninstall preview also works if dnf's files aren't readable for users.
 
 * Mon Dec 07 2026 CrowOfTheNorth - 1.0.0-1
