@@ -14,7 +14,7 @@
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly PROG_VERSION="0.2.0.dev0"   # NV Guardian's; keep in step with nv_guardian/__init__.py
+readonly PROG_VERSION="1.0.0"   # NV Guardian's; keep in step with nv_guardian/__init__.py
 # The app reads the state files without root, so a stricter umask from the login
 # session (UMASK 027 in login.defs) must not apply here. What's secret is made 0600/0700.
 umask 022

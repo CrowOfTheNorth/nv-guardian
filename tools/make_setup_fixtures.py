@@ -71,7 +71,7 @@ OLD_FILES = {
 def status(boot: str, **changes) -> dict:
     """Universal Blue driver, key enrolled, everything done; ``changes`` override."""
     s = {
-        "version": "0.2.0", "root": False, "fedora_release": "45",
+        "version": "1.0.0", "root": False, "fedora_release": "45",
         "image": "ghcr.io/ublue-os/akmods-nvidia-open:main-45",
         "running_kernel": KERNEL, "loaded_driver": DRIVER, "module_signer": "ublue kernel",
         "installed_kmod": {"driver": DRIVER, "kernel": KERNEL, "signer": "ublue kernel"},
@@ -123,7 +123,7 @@ def check(*failing: str, warn: tuple[str, ...] = ()) -> dict:
         else:
             items.append({"id": cid, "status": "pass", "message": msg, "fix_hint": None})
     overall = "fail" if failing else "warn" if warn else "pass"
-    return {"version": "0.4.0", "kernel": KERNEL, "overall": overall,
+    return {"version": "1.0.0", "kernel": KERNEL, "overall": overall,
             "fails": len(failing), "warns": len(warn), "checks": items}
 
 
@@ -339,7 +339,7 @@ def phase4b_fixtures() -> None:
     write_state(d, status("boot-1"), check(), kargs(False))
     write_available(d, update=True, flatpak_runtime_available=False)
 
-    # Set up before 0.4.0 with nvidia-flatpak-sync still active: take over, then remove.
+    # Set up with an early version, with nvidia-flatpak-sync still active: take over, then remove.
     d = fixture("old-flatpak-sync")
     write_state(d, status("boot-1", nvidia_flatpak_sync=True), check(), kargs(False))
     write_available(d, update=False)

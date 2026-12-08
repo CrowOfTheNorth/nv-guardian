@@ -12,6 +12,7 @@ CLAUDE.md
 STATUS.md
 REBUILD_PLAN.md
 CURRENT_STATE.md
-# Screenshots stay out until they're retaken; only the banner is in.
+# Only the banner and the README's screenshots.
 docs/img/*
 !docs/img/nv-guardian-banner.png
+!docs/img/screenshot-*.png

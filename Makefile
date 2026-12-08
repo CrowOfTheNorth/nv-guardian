@@ -33,14 +33,14 @@ uninstall-helper:
 # the last commit (git archive HEAD), never from uncommitted files.
 # Needs mock: sudo dnf install mock; sudo usermod -aG mock $$USER; log in again.
 PYVERSION := $(shell sed -n 's/^__version__ = "\(.*\)"/\1/p' nv_guardian/__init__.py)
-SPEC_PYVERSION := $(shell sed -n 's/^%global pyversion *//p' nv-guardian.spec)
+SPEC_VERSION := $(shell sed -n 's/^Version: *//p' nv-guardian.spec)
 CLI_VERSION := $(shell sed -n 's/^readonly PROG_VERSION="\([^"]*\)".*/\1/p' backend/nv-guardian-cli)
 MOCK_ROOT ?= fedora-45-x86_64
 DIST ?= $(CURDIR)/dist
 TARBALL_REF ?= HEAD
 
 tarball:
-	@test "$(PYVERSION)" = "$(SPEC_PYVERSION)" || { echo "nv_guardian is $(PYVERSION) but nv-guardian.spec says $(SPEC_PYVERSION)"; exit 1; }
+	@test "$(PYVERSION)" = "$(SPEC_VERSION)" || { echo "nv_guardian is $(PYVERSION) but nv-guardian.spec says $(SPEC_VERSION)"; exit 1; }
 	@test "$(PYVERSION)" = "$(CLI_VERSION)" || { echo "nv_guardian is $(PYVERSION) but nv-guardian-cli says $(CLI_VERSION)"; exit 1; }
 	@git diff --quiet HEAD || echo "warning: uncommitted changes are NOT in the RPM (it builds from $(TARBALL_REF))"
 	mkdir -p $(DIST)

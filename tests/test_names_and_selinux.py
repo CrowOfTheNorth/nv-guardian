@@ -84,7 +84,7 @@ def test_one_version_number():
 
     cli = (REPO / "backend/nv-guardian-cli").read_text()
     assert re.search(r'^readonly PROG_VERSION="([^"]+)"', cli, re.M).group(1) == __version__
-    assert re.search(r"^%global pyversion (\S+)$", (REPO / "nv-guardian.spec").read_text(), re.M).group(1) == __version__
+    assert re.search(r"^Version:\s+(\S+)$", (REPO / "nv-guardian.spec").read_text(), re.M).group(1) == __version__
 
 
 # ---- the app --------------------------------------------------------------------------

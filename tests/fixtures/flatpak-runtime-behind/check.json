@@ -1,5 +1,5 @@
 {
-  "version": "0.4.0",
+  "version": "1.0.0",
   "kernel": "7.3.6-300.fc45.x86_64",
   "overall": "warn",
   "fails": 0,
