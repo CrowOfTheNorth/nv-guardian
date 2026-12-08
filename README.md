@@ -28,7 +28,7 @@ accepted. NV Guardian brings that driver to regular Fedora:
 - **GPU temperature (optional):** shows your graphics card's temperature on the tray icon, and
   can blink or play a sound when the card gets too hot. Turn it on under **Settings** → **GPU
   temperature**.
-- **Guided uninstall:** puts RPM Fusion's NVIDIA driver or Fedora's basic driver back.
+- **Guided uninstall:** puts RPM Fusion's NVIDIA driver or Fedora's basic Nouveau driver back.
 
 ![The Home page](docs/img/screenshot-home.png)
 
