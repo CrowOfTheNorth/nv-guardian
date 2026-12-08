@@ -37,8 +37,9 @@ def _count(directory: str, action: str) -> int:
     except (OSError, ValueError):
         runs = {}
     runs[action] = int(runs.get(action, 0)) + 1
-    with open(runs_file, "w", encoding="utf-8") as fh:
+    with open(runs_file + ".new", "w", encoding="utf-8") as fh:
         json.dump(runs, fh)
+    os.replace(runs_file + ".new", runs_file)  # the tests read it meanwhile
     return runs[action]
 
 
