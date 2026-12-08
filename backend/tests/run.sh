@@ -2729,6 +2729,11 @@ sed -i 's/^BOOT=.*/BOOT=another/' "$T/state/last-run"
 expect "... but since a restart it's another one: interrupted" ran "interrupted update 620.85.02"
 sed -i 's/^RESULT=.*/RESULT=checking/' "$T/state/last-run"
 expect "killed before the first change: unchanged" ran "unchanged update 620.85.02"
+printf 'source "$SN_T/up.sh"\nsave_copy() { kill -KILL $$; }\n' > "$T/up-late.sh"
+working_machine; sn "$T/up-late.sh" update --yes --progress 2>/dev/null
+expect "killed once the new driver is in place: installed" ran "installed update 620.85.02"
+mkdir -p "$M/proc/4242"; sed -i 's/^PID=.*/PID=4242/' "$T/state/last-run"; printf 'bash\0/usr/bin/nv-guardian-cli\0update\0' > "$M/proc/4242/cmdline"
+expect "... but while that process is still there: running, so nobody is told too early" ran "running update 620.85.02"
 working_machine; sn "$T/up.sh" update --yes --dry-run
 expect "a dry run leaves no record and no log" test "$RC" = 0 -a ! -e "$T/state/last-run" -a ! -e "$T/state/update.log"
 

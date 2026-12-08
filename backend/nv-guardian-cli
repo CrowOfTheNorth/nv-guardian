@@ -1408,7 +1408,8 @@ EOF
 
 # How the last update went, for an app that was closed or killed meanwhile. In the file:
 #   checking    still before the first change       installing  changing the driver
-#   unchanged   stopped before changing anything    installed   the new driver is in place
+#   finishing   the new driver is in place, and only the last bits are left to do
+#   unchanged   stopped before changing anything    installed   done
 #   undone      failed, and all is as it was        failed      it didn't finish
 # With the process, so that status can tell a run that's still going from one that was cut off.
 save_run() {  # RESULT
@@ -1422,20 +1423,22 @@ save_run() {  # RESULT
 }
 end_run() {  # EXIT-CODE
   case $RUN_RESULT:$1 in
-    :*|installed:*) return 0 ;;
+    :*) return 0 ;;
+    finishing:*) save_run installed || true ;;
     checking:*) save_run unchanged || true ;;
     *:"$EX_UNDONE") save_run undone || true ;;
     *) save_run failed || true ;;
   esac
 }
 run_field() { sed -n "s/^$1=//p" "$STATE_DIR/last-run" 2>/dev/null || true; }
-# The same words for status, but "running" and "interrupted" instead of the first two.
+# The same words for status, but the first three become "running" while the process is there.
 last_run() {
   local result pid
   result=$(run_field RESULT) pid=$(run_field PID)
-  case $result in checking|installing) ;; *) printf '%s\n' "$result"; return 0 ;; esac
+  case $result in checking|installing|finishing) ;; *) printf '%s\n' "$result"; return 0 ;; esac
   if [[ $(run_field BOOT) == "$(boot_id)" ]] && is_our_process "$pid"; then echo running
   elif [[ $result == checking ]]; then echo unchanged
+  elif [[ $result == finishing ]]; then echo installed
   else echo interrupted; fi
 }
 
@@ -2986,7 +2989,7 @@ cmd_update() {
   sync
   if [[ -d $STATE_DIR/undo ]]; then rm -rf "${STATE_DIR:?}/undo.done"; mv "$STATE_DIR/undo" "$STATE_DIR/undo.done"; fi
   GRUB_RESTORE="" UNDO_ACTIVE=0
-  save_run installed || true
+  save_run finishing || true
   recover_off
   rm -rf "${STATE_DIR:?}/undo.done" "${STATE_DIR:?}/recovery" "${CACHE_DIR:?}/kernel"
   if save_copy "$RPMDIR"; then
