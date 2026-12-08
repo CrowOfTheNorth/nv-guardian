@@ -696,9 +696,8 @@ sudo dnf install ~/Downloads/nv-guardian-1.0.0-1.fc45.noarch.rpm
 rpm -q nv-guardian                                  # expect: 1.0.0-1
 ```
 
-1. Open NV Guardian. In **Settings**, set **"Remind me later" default** to **1 week**, and tick **Use my
-   system colors** and **Start NV Guardian when I sign in**. If one is already like that, change it the
-   other way. Leave the popups on; 9g needs them.
+1. Open NV Guardian. In **Settings**, set **"Remind me later" default** to **1 week** and tick **Use my
+   system colors**. Leave the popups and the start at sign-in as they are; 9g needs them.
 2. Close the window and take a screenshot of the tray icon. Quit NV Guardian from the tray, then:
 
 ```bash
