@@ -166,6 +166,8 @@ SNOOZE_CHOICES_DAYS = (1, 3, 7)
 
 # Background refresh of status/check (the timer does the actual update check).
 REFRESH_INTERVAL_MS = 30 * 60 * 1000
+RUNNING_INTERVAL_MS = 10_000  # while an update goes on that this app can't follow
+WAIT_TEXT = "Please wait: a driver operation is still running."
 # After "isn't available right now": how often to look again (no password needed).
 DRIVER_RECHECK_MS = 3 * 60 * 60 * 1000
 

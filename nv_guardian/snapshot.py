@@ -159,6 +159,37 @@ def recovery_note(st: StatusInfo | None) -> tuple[str, str]:
     return INTERRUPTED_TITLE, recovery_text(st)
 
 
+RUN_RUNNING = "running"
+
+
+def run_note(st: StatusInfo) -> tuple[str, str]:
+    """How an update ended that went on without NV Guardian: title and text, or ("", "")."""
+    first = st.last_run_kind == "install"
+    what = "driver installation" if first else "driver update"
+    again = ("Open Setup to try again." if first else
+             "You can start the update again whenever you like.")
+    driver = f"NVIDIA driver {st.last_run_driver}" if st.last_run_driver else "The new NVIDIA driver"
+    if st.last_run == RUN_RUNNING:
+        return (f"{what.capitalize()} still running",
+                f"The {what} is still running. Please don't turn off your computer. NV Guardian "
+                "tells you when it's done.")
+    if st.last_run == "installed":
+        return (f"{what.capitalize()} finished",
+                f"The {what} finished while NV Guardian was closed. {driver} is installed."
+                + (" Restart your computer to use it." if st.reboot_required else ""))
+    if st.last_run == "undone":
+        return (f"{what.capitalize()} didn't work",
+                f"The last {what} didn't work, so NV Guardian put everything back the way it was. {again}")
+    if st.last_run == "unchanged":
+        return (f"{what.capitalize()} stopped",
+                f"The last {what} stopped before anything was changed. {again}")
+    if st.last_run in ("failed", "interrupted"):
+        return (f"{what.capitalize()} didn't finish",
+                f"The last {what} didn't finish, so your NVIDIA driver may not work. "
+                + ("Open Setup to finish it." if first else "Install the update again to finish it."))
+    return "", ""
+
+
 def no_card_expected(st: StatusInfo) -> bool:
     """A test machine (TEST_NO_GPU=1) without a card: the driver can't start there."""
     return st.test_no_gpu and st.nvidia_gpu is not True

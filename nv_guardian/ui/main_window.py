@@ -31,13 +31,14 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMessageBox,
     QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from nv_guardian.constants import APP_NAME
+from nv_guardian.constants import APP_NAME, WAIT_TEXT
 from nv_guardian.ui.resources import app_icon
 from nv_guardian.ui.theme import mark_label
 
@@ -126,6 +127,8 @@ class MainWindow(QMainWindow):
         fake); ``detect_fn``: GPU detection for the Home page."""
         super().__init__()
         self._label = label
+        self.may_close = lambda: True  # TrayWatch: not during a driver operation without a tray
+        self.wait_box: QMessageBox | None = None
         self.setWindowTitle(f"{APP_NAME} [{label}]" if label else APP_NAME)
         self.setWindowIcon(app_icon())
         self.resize(WINDOW_SIZE)
@@ -328,5 +331,15 @@ class MainWindow(QMainWindow):
         self.page_requested.emit(key)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt name)
+        if not self.may_close():
+            event.ignore()
+            self.say_wait()
+            return
         self.closed.emit()
         super().closeEvent(event)
+
+    def say_wait(self) -> None:
+        if self.wait_box is None:
+            self.wait_box = QMessageBox(QMessageBox.Icon.Information, APP_NAME, WAIT_TEXT,
+                                        QMessageBox.StandardButton.Ok, self)
+        self.wait_box.open()  # doesn't block: the operation's progress goes on behind it

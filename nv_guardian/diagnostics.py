@@ -32,6 +32,7 @@ LOG_MAX_BYTES = 512 * 1024
 LOG_BACKUPS = 3
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 DIAG_LOG_LINES = 200
+DIAG_UPDATE_LINES = 2000
 OS_RELEASE = Path("/etc/os-release")
 
 _file_handler: logging.Handler | None = None
@@ -121,7 +122,8 @@ def _section(title: str, body: str | None) -> list[str]:
 
 
 def build_diagnostics(*, backend: str, raw: dict[str, str | None] | None,
-                      update_output: Iterable[str] = (), log_path: Path | None = None,
+                      update_output: Iterable[str] = (), update_log: Path | None = None,
+                      log_path: Path | None = None,
                       setup_complete: bool | None = None, now: datetime | None = None) -> str:
     raw = raw or {}
     when = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
@@ -140,6 +142,10 @@ def build_diagnostics(*, backend: str, raw: dict[str, str | None] | None,
     output = list(update_output)
     lines += _section("Last driver update (this session)",
                       "\n".join(output) if output else "(no driver update run since NV Guardian started)")
+    # What nv-guardian-cli kept itself: complete even if NV Guardian was closed or killed.
+    kept = [] if output else tail(update_log, DIAG_UPDATE_LINES)
+    if kept:
+        lines += _section(f"Last driver update ({update_log})", "\n".join(kept))
     log_lines = tail(log_path)
     lines += _section(f"Log: last {len(log_lines)} lines of {log_path or 'the log file'}",
                       "\n".join(log_lines) if log_lines else None)

@@ -70,6 +70,9 @@ class Settings:
     # The last install stopped because the driver wasn't available: keep looking.
     waiting_for_driver: bool = False
     recovery_seen: str | None = None  # when the recovery happened that was already read
+    # When the driver update began whose end wasn't seen: NV Guardian was closed or killed
+    # meanwhile, so it says how it ended at the next start. ISO 8601, UTC.
+    update_started: str | None = None
     use_system_colors: bool = False  # False: NV Guardian's own dark look
     window_geometry: str | None = None  # main window size/position (Qt saveGeometry, hex)
 

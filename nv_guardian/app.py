@@ -85,6 +85,7 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     from nv_guardian.ui.resources import app_icon, clear_cache
     from nv_guardian.ui import theme
     from nv_guardian.ui.tray import TrayIcon
+    from nv_guardian.ui.tray_watch import TrayWatch
     from nv_guardian.settings import load_settings
 
     from nv_guardian.diagnostics import setup_file_logging
@@ -155,13 +156,9 @@ def run_gui(qt_argv: list[str], args: argparse.Namespace | None = None) -> int:
     elif args.show and not main.isVisible():
         controller.open_home()
 
-    if TrayIcon.is_available():
-        app.setQuitOnLastWindowClosed(False)
-        tray.show()
-    else:
-        # No tray (e.g. some sessions): run as a normal window instead.
-        log.warning("no system tray available; showing the main window instead")
-        controller.open_home()
+    watch = TrayWatch(app, tray, main, busy=controller.busy, open_window=controller.open_home,
+                      quit_app=quit_app)
+    watch.start()
 
     code = app.exec()
     instance.close()

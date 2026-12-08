@@ -125,7 +125,7 @@ class HomePage(QWidget):
         layout.addWidget(self.summary_label)
         self._summary = ("", "Reading status…")
 
-        # An update was cut off and recovered at the next start.
+        # An update was cut off and recovered at the next start, or ended without this app.
         self.recovery_card, rl = card()
         self.recovery_label = QLabel()
         self.recovery_label.setWordWrap(True)
@@ -220,11 +220,12 @@ class HomePage(QWidget):
         mark, text = self._summary
         return f"{mark} {text}".strip()
 
-    def show_recovery(self, text: str, restored: bool) -> None:
-        """``text``: "" hides it. A repair is offered only if there's one to do."""
+    def show_recovery(self, text: str, restored: bool | None) -> None:
+        """``text``: "" hides it. A repair is offered only if there's one to do.
+        ``restored``: None for an update that's still running (no button)."""
         self.recovery_label.setText(text)
-        self.recovery_button.setVisible(restored)
-        self.repair_button.setVisible(not restored)
+        self.recovery_button.setVisible(restored is True)
+        self.repair_button.setVisible(restored is False)
         self.recovery_card.setVisible(bool(text))
 
     def set_details_visible(self, visible: bool) -> None:

@@ -158,6 +158,12 @@ class StatusInfo:
     recovery: str | None = None
     recovery_at: str | None = None
     recovery_left: list[str] = field(default_factory=list)
+    # The last driver update or first install: "running", "unchanged", "installed", "undone",
+    # "failed" or "interrupted" (None: none yet, or an older nv-guardian-cli).
+    last_run: str | None = None
+    last_run_kind: str | None = None              # "update" or "install"
+    last_run_started: str | None = None
+    last_run_driver: str | None = None
     nvidia_gpu: bool | None = None
     nvidia_packages: bool | None = None           # any NVIDIA driver package installed
     flatpak_nvidia_runtimes: bool | None = None
@@ -178,6 +184,7 @@ class StatusInfo:
         req = d.get("requested_in_boot") if isinstance(d.get("requested_in_boot"), dict) else {}
         moks = d.get("foreign_moks") if isinstance(d.get("foreign_moks"), list) else []
         rec = d.get("recovery") if isinstance(d.get("recovery"), dict) else {}
+        run = d.get("last_run") if isinstance(d.get("last_run"), dict) else {}
         left = rec.get("left") if isinstance(rec.get("left"), list) else []
         backups = d.get("old_tool_backups") if isinstance(d.get("old_tool_backups"), list) else []
         return cls(
@@ -209,6 +216,10 @@ class StatusInfo:
             recovery=_str(rec, "result"),
             recovery_at=_str(rec, "at"),
             recovery_left=[x for x in left if isinstance(x, str) and x],
+            last_run=_str(run, "result"),
+            last_run_kind=_str(run, "kind"),
+            last_run_started=_str(run, "started"),
+            last_run_driver=_str(run, "driver"),
             nvidia_gpu=_bool(d, "nvidia_gpu"),
             nvidia_packages=_bool(d, "nvidia_packages"),
             flatpak_nvidia_runtimes=_bool(d, "flatpak_nvidia_runtimes"),

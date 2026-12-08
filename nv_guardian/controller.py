@@ -29,6 +29,7 @@ from __future__ import annotations
 import logging
 from collections import deque
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
@@ -53,10 +54,12 @@ from nv_guardian.constants import (
     NO_COPY_SHORT,
     PKEXEC_CANCELLED_EXITS,
     REFRESH_INTERVAL_MS,
+    RUNNING_INTERVAL_MS,
     SUCCESS_EXITS,
     TOPIC_SNAPSHOT_CHANGED,
     UPDATES_DONE,
     UPDATES_STOPPED,
+    WAIT_TEXT,
     update_failed_text,
 )
 from nv_guardian.diagnostics import build_diagnostics, current_log_path
@@ -81,6 +84,8 @@ from nv_guardian.snapshot import (
     popup_text,
     recovery_note,
     recovery_text,
+    RUN_RUNNING,
+    run_note,
     update_headline,
 )
 from nv_guardian.state import StateStore
@@ -119,6 +124,7 @@ CHECK_OK_EXITS = frozenset({0, EXIT_UPDATE_AVAILABLE})
 SETTINGS_ACTIONS = ("timer-on", "timer-off", "restore", "remove-old-tool",
                     "remove-old-flatpak-sync")
 FLATPAK_BACKUP = "nvidia-flatpak-sync.actions.bak"
+UPDATE_ACTIONS = ("update", "update-without-copy")
 OUTPUT_KEEP_LINES = 2000
 PREVIEW_TIMEOUT_MS = 60_000
 TRAY_HINT = (f"{APP_NAME} is in your system tray and will let you know when a new driver is "
@@ -199,7 +205,13 @@ class AppController(QObject):
         self._ready_timer = QTimer(self)
         self._ready_timer.setInterval(DRIVER_RECHECK_MS)
         self._ready_timer.timeout.connect(self.look_for_driver)
+        # An update goes on that an earlier NV Guardian started: see how it ends.
+        self._running_timer = QTimer(self)
+        self._running_timer.setSingleShot(True)
+        self._running_timer.setInterval(RUNNING_INTERVAL_MS)
+        self._running_timer.timeout.connect(self.refresh)
         self._started = False
+        self._stopped = False
         # Output of the latest run of each helper action (for diagnostics).
         self._outputs: dict[str, deque[str]] = {}
         self._current_action = ""
@@ -216,6 +228,7 @@ class AppController(QObject):
         self._tray_hint = False  # setup just finished; not said yet
         self._last_update = "update"  # or "update-without-copy"
         self._recovery_told: str | None = None  # the recovery a notification was sent for
+        self._run_told = ""  # what a notification said about an update that ended without us
         self._repair_told = False  # the update or repair that just failed said so itself
         self._preview_loader = RemovalPreviewLoader(backend, self)
         self._preview_loader.loaded.connect(self._on_removal_preview)
@@ -296,6 +309,8 @@ class AppController(QObject):
     def stop(self) -> None:
         if self._started and self.main.isVisible():
             self._save_geometry()
+        self._stopped = True
+        self._running_timer.stop()
         self._tray_hint = False  # quitting closes the window too
         self._preview_timer.stop()
         self._timer.stop()
@@ -314,7 +329,7 @@ class AppController(QObject):
 
     def can_quit(self) -> bool:
         if self.busy():
-            self.message.emit(APP_NAME, "Please wait: a driver operation is still running.")
+            self.message.emit(APP_NAME, WAIT_TEXT)
             return False
         return True
 
@@ -946,6 +961,7 @@ class AppController(QObject):
             backend=self.backend.describe(),
             raw=self.snapshot.raw if self.snapshot else None,
             update_output=self._outputs.get(self._last_update, ()),
+            update_log=Path(self.backend.available_path).with_name("update.log"),
             log_path=current_log_path(),
             setup_complete=self.settings.setup_complete)
 
@@ -981,6 +997,9 @@ class AppController(QObject):
         except ValueError:
             log.error("refusing unknown helper action %r", action)
             return False
+        if action in UPDATE_ACTIONS:  # on the disk first, in case this app doesn't see the end
+            self.settings.update_started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            self._save()
         self._on_action_started(action)
         self.runner.run(action, cmd, stdin)
         self.update_tray()
@@ -1014,8 +1033,47 @@ class AppController(QObject):
             self._fill_update_page(present=True)
             self.start_update()
 
+    def _unheard_run(self) -> bool:
+        """Does the status report an update that was started here, but whose end we didn't see?"""
+        st, began = self.snapshot.status, self.settings.update_started
+        if st is None or not began or not st.last_run_started or self.busy():
+            return False
+        try:
+            return datetime.fromisoformat(st.last_run_started) >= datetime.fromisoformat(began)
+        except (ValueError, TypeError):
+            return False
+
+    def _run_heard(self) -> None:
+        if self.settings.update_started is not None:
+            self.settings.update_started = None
+            self._save()
+
+    def _show_run(self) -> bool:
+        """Say how such an update ended, or that it's still running."""
+        st = self.snapshot.status
+        title, text = run_note(st)
+        if not text:
+            return False
+        running, key = st.last_run == RUN_RUNNING, self._update_key()
+        self.home.show_recovery(text, None if running else True)
+        if running:
+            self._running_timer.start()
+        if key is not None:
+            self._prompted.add(key)  # not a second popup
+        if st.last_run != self._run_told:
+            self._run_told = st.last_run
+            if key is not None and not running and st.last_run != "installed":
+                self.notifications.notify_action(title, text, "View update", self.open_update_window)
+            else:
+                self.message.emit(title, text)
+        return True
+
     def _recovery_seen(self) -> None:
         st = self.snapshot.status
+        if self._unheard_run():
+            self._run_heard()
+            self._show_recovery()
+            return
         self.settings.recovery_seen = st.recovery_at if st is not None else None
         self._save()
         self._show_recovery()
@@ -1024,7 +1082,12 @@ class AppController(QObject):
         st = self.snapshot.status
         text = recovery_text(st)
         restored = st is not None and st.recovery == "restored"
-        if not text or (restored and st.recovery_at == self.settings.recovery_seen):
+        seen = not text or (restored and st.recovery_at == self.settings.recovery_seen)
+        if self._unheard_run():
+            if (seen or st.last_run == RUN_RUNNING) and self._show_run():
+                return
+            self._run_heard()  # the recovery says it
+        if seen:
             self.home.show_recovery("", True)
             return
         self.home.show_recovery(text, restored)
@@ -1099,7 +1162,9 @@ class AppController(QObject):
 
     def _on_action_finished(self, action: str, code: int) -> None:
         cancelled = code in PKEXEC_CANCELLED_EXITS
-        updating = action in ("update", "update-without-copy")
+        updating = action in UPDATE_ACTIONS
+        if updating and not self._stopped:
+            self._run_heard()
         if updating:
             self._repair_told = (code == EXIT_LEFTOVERS
                                  or needs_repair(self.snapshot.status if self.snapshot else None))
