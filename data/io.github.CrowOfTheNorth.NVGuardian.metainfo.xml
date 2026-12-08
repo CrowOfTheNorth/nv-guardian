@@ -37,7 +37,21 @@
   <url type="donation">https://github.com/sponsors/CrowOfTheNorth</url>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="1.0.1" date="2026-12-07"/>
+    <release version="1.1.0" date="2026-12-08">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>Your graphics card's temperature on the tray icon (off by default, in Settings)</li>
+          <li>An optional alert when the card gets too hot: a blinking number and a sound</li>
+        </ul>
+        <p>Fixed:</p>
+        <ul>
+          <li>A driver update finishes even if NV Guardian is closed, and NV Guardian says how it ended</li>
+          <li>The tray icon also appears if the desktop's tray starts late</li>
+          <li>Smaller fixes for Flatpak games and the uninstall preview</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-07"/>
   </releases>
 </component>

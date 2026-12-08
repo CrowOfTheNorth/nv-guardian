@@ -5,7 +5,7 @@
 NV Guardian is a tray app for Fedora KDE. It installs an NVIDIA driver that anti-cheat games
 such as Fortnite accept, and keeps it up to date, with Secure Boot on.
 
-**Version 1.0.1**
+**Version 1.1.0**
 
 ## What it does
 
@@ -25,6 +25,9 @@ accepted. NV Guardian brings that driver to regular Fedora:
 - **Game compatibility check:** shows in plain words what's ready for anti-cheat and what isn't.
 - **Flatpak games:** keeps the graphics files that Flatpak apps such as Steam or Heroic use
   matched to your driver.
+- **GPU temperature (optional):** shows your graphics card's temperature on the tray icon, and
+  can blink or play a sound when the card gets too hot. Turn it on under **Settings** → **GPU
+  temperature**.
 - **Guided uninstall:** puts RPM Fusion's NVIDIA driver or Fedora's basic driver back.
 
 ![The Home page](docs/img/screenshot-home.png)

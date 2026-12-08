@@ -3,4 +3,4 @@
 
 """NV Guardian (package nv_guardian): tray app for the Universal Blue signed NVIDIA driver."""
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"

@@ -63,6 +63,8 @@ decisions at the end are listed by phase.
   now and the blue-screen steps if a key was queued). After NV Guardian took
   over from fortnite-on-linux it also offers **Remove fortnite-on-linux**.
   Stored in `~/.config/nv-guardian/settings.json` (honours `XDG_CONFIG_HOME`).
+- **GPU temperature page** (a button in Settings, no sidebar entry; also "Show GPU temperature" in
+  the tray menu): see "GPU temperature (1.1.0)" below.
 - **Starting:** on a first run (setup not confirmed yet) the window opens at
   the Setup page. Once setup is confirmed, NV Guardian starts in the tray
   only; the window opens from a tray click, the tray menu or a popup button.
@@ -379,6 +381,9 @@ suite runs in the RPM's `%check` under mock.
 | `nv_guardian/settings.py` | Settings file, skip/snooze rules, autostart file | new |
 | `nv_guardian/fake_helper.py` | Replays fixture output for `--fake-backend` | new (replaces `NG_USE_MOCK*`) |
 | `nv_guardian/driver_info.py` | GPU + loaded driver detection (`/sys/module/nvidia/version`, `nvidia-smi`, `lspci`) | `daemon/driver_checker.py` (`get_installed_info`) |
+| `nv_guardian/gpu_temp.py` | GPU temperature: NVML (ctypes), `nvidia-smi` fallback, power-down rules, thresholds, alarm | new |
+| `nv_guardian/sounds.py` | Short sounds of the desktop's theme, copies of the user's own | new |
+| `nv_guardian/ui/temperature.py`, `temperature_page.py`, `temp_icon.py`, `sound_player.py` | Reads and shows it; its page; the number on the icon; `pw-play` | new |
 | `nv_guardian/versions.py` | Version compare; `bump_version` keeps zero padding | `shared/versions.py` + `visual_test.py` helper (fixed) |
 | `nv_guardian/events.py` | In-process event bus | `shared/event_bus.py` |
 | `nv_guardian/models.py`, `state.py`, `constants.py` | JSON contracts (`available.json`, `status`, `check`), state, constants | `shared/models.py`, `daemon/state.py`, `shared/constants.py` |
@@ -605,7 +610,7 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   reports one as pending. If the driver still isn't running afterwards, it
   shows what may be wrong instead of asking again.
 
-## An update without the app (1.0.1)
+## An update without the app (1.1.0)
 
 - **Root never depends on the app once it changes something.** Until step 6, `update` stops
   when its output can't be written, and nothing has changed. From then on the output goes through
@@ -620,3 +625,26 @@ D-Bus scaffolding, `docs/roadmap.md`, the stale backup file, the old packaging s
   then the app also stays if its window is closed. On Plasma, Qt notices a tray that comes late.
   With Qt's generic and GNOME themes, an icon object made before the tray never shows up; a new
   one does (tried with PySide6 6.11.2).
+
+## GPU temperature (1.1.0)
+
+- **Reading:** `libnvidia-ml.so.1` through ctypes, started once and closed on exit; one-shot `nvidia-smi`
+  runs only if that fails. Nothing is read unless the setting is on or the page is open, and nothing is
+  asked at all while the `nvidia` module isn't loaded, because both would try to load it.
+- **Thresholds:** the card's highest operating temperature (or where it slows down) minus 13, 5 and 2; an
+  RTX 5080 says 88, so 75/83/86. 75/85/90 if the card doesn't say. In the settings, 0 means "the card's".
+  Choosing another card forgets changed ones. Colors go back 2 degrees below their threshold.
+- **Laptops:** a suspended card (`runtime_status`) is never touched. An awake one needs more: in driver
+  620.85.02 every call takes a power reference (`rmapiPrologue`, `_rmapiRefGpuAccessNeeded` in
+  `src/nvidia/src/kernel/rmapi/rmapi.c`), and the card powers down only after two checks 5 seconds apart
+  without one (`timerCallbackForIdlePreConditions`, `GC6_PRECONDITION_CHECK_TIME` in `dynamic-power.c`).
+  Polling every 5 seconds would keep it on forever. So if a card can power down, has no load and isn't
+  warm, it's left alone for 20 seconds after each read. With coarse-grained power management an open NVML
+  is enough to keep it on, so NVML is closed for that time. The references are taken on all cards at
+  once, so on a PC with two, reading one can keep the other awake. Not tried on a real laptop.
+- **Sound:** `pw-play` with `state.restore-props=false`. Without it, WirePlumber applies what it remembers
+  for notifications (muted, for some users) and saves our volume for all of them. Cut off after 5 seconds.
+- **Test alert:** the simulated temperature is only in memory and takes the reading's place; the card
+  isn't read meanwhile. It has its own alarm, so it doesn't use up a real one. `MainWindow.page_shown` and
+  `closed` end it, minimizing doesn't.
+- **Icon:** a new one is made only if the number, color, blink half or status dot changed.

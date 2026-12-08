@@ -9,7 +9,7 @@
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
-Version:        1.0.1
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
@@ -202,14 +202,19 @@ fi
 %{_presetdir}/80-nv-guardian.preset
 
 %changelog
-* Mon Dec 07 2026 CrowOfTheNorth - 1.0.1-1
-- A driver update that has begun to install is finished even if NV Guardian is
-  closed or killed, and its output is kept in /var/lib/nv-guardian/update.log.
-- The next time NV Guardian opens, it says how that update ended.
-- Without a system tray, the window can't be closed during a driver operation.
-- The tray icon also appears if the desktop's tray starts after NV Guardian.
-- nv-guardian-flatpak.service is only on while there is Flatpak work to finish.
-- The uninstall preview also works if dnf's files aren't readable for users.
+* Tue Dec 08 2026 CrowOfTheNorth - 1.1.0-1
+- New: the GPU temperature on the tray icon (off by default; Settings, GPU
+  temperature). White, yellow or red by the card's own limit.
+- New: an optional alert when the card is too hot: a blinking number and a sound,
+  which can be tried out with a simulated temperature.
+- New: "Show GPU temperature" in the tray icon's menu.
+- Fixed: a driver update that has begun to install is finished even if NV Guardian
+  is closed or killed; its output is kept in /var/lib/nv-guardian/update.log.
+- Fixed: the next time NV Guardian opens, it says how that update ended.
+- Fixed: without a system tray, the window can't be closed during a driver operation.
+- Fixed: the tray icon also appears if the desktop's tray starts after NV Guardian.
+- Fixed: nv-guardian-flatpak.service is only on while there is Flatpak work to finish.
+- Fixed: the uninstall preview also works if dnf's files aren't readable for users.
 
 * Mon Dec 07 2026 CrowOfTheNorth - 1.0.0-1
 - First public release.

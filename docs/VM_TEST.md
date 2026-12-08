@@ -593,7 +593,7 @@ Each part starts from the snapshot "older driver", with the new RPM installed ov
 described in 9a. First check what the new package did to the Flatpak service:
 
 ```bash
-rpm -q nv-guardian                                      # expect: 1.0.1 or newer
+rpm -q nv-guardian                                      # expect: 1.1.0 or newer
 systemctl is-enabled nv-guardian-flatpak.service        # expect: disabled
 ```
 
