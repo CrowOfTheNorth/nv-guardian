@@ -34,6 +34,8 @@ accepted. NV Guardian brings that driver to regular Fedora:
 
 ![The Game compatibility page](docs/img/screenshot-game-compatibility.png)
 
+![The Settings page, with the GPU temperature section](docs/img/screenshot-settings.png)
+
 ## What you need
 
 - **Graphics card:** GeForce GTX 16 series, RTX 20 series or newer. Older cards aren't supported.
