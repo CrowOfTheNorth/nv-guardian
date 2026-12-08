@@ -97,6 +97,8 @@ NV Guardian is free. If it helps you, you can support its development on
 NV Guardian relies on Universal Blue's signed drivers. Consider
 [supporting them](https://universal-blue.org/) too.
 
+![The About page, with the support links and credits](docs/img/screenshot-about.png)
+
 ## Credits
 
 - [Universal Blue](https://universal-blue.org/): builds and signs the NVIDIA driver
