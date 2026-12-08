@@ -16,7 +16,8 @@ accepted. NV Guardian brings that driver to regular Fedora:
 
 - **Guided setup:** checks your PC, then takes you through every step, including the blue
   security screen at startup. It takes 2–3 restarts and about 15 minutes, or longer if Fedora
-  needs updates first.
+  needs updates first. It installs the driver together with the exact Fedora kernel it was
+  built for, unless you already have that kernel.
 - **Driver updates:** checks for new drivers and tells you. Nothing is installed until you
   click **Update now**.
 - **A way back:** it keeps a copy of your current driver during an update, so it can put it back
@@ -68,6 +69,13 @@ When a new driver is ready, a popup offers **Update now**, **Remind me** and **S
 version**. The driver and Fedora's kernel have to match, so NV Guardian updates them together
 and holds both back from normal Fedora updates. New kernels therefore arrive a little later,
 once Universal Blue has built a driver for them.
+
+Fedora often moves to a newer kernel before Universal Blue has built a driver for it, and the
+older kernel then disappears from Fedora's normal download servers. NV Guardian can still get
+the exact kernel the driver needs: it looks in Fedora's repos first, then in Fedora's archive of
+past updates, then in Koji, Fedora's build system. It checks every kernel package against
+Fedora's signing key before installing it, so the kernel is Fedora's own, not a third-party
+build. If none of them has that kernel, nothing is changed.
 
 <!-- SCREENSHOT 4: the Driver update page.
      Save it as docs/img/screenshot-driver-update.png, then replace this whole comment with:
