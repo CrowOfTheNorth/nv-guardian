@@ -11,8 +11,11 @@ defaults:
 jobs:
   shellcheck:
     runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:45   # the ShellCheck that "make lint" uses
     steps:
       - uses: actions/checkout@v4
+      - name: Tools
+        run: dnf -y install ShellCheck
       - name: ShellCheck
         run: shellcheck nv-guardian-cli tests/run.sh tests/harness.sh
       - name: Syntax
@@ -22,10 +25,11 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:45   # the tests need Fedora's dnf
     steps:
       - uses: actions/checkout@v4
       - name: Tools
-        run: sudo apt-get update && sudo apt-get install -y jq openssl
+        run: dnf -y install coreutils diffutils dnf5 findutils gawk grep jq openssl sed util-linux-core
       - name: Offline tests (stubbed root and network commands)
         run: bash tests/run.sh
       - name: JSON output validates with jq
