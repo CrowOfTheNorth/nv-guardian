@@ -2038,7 +2038,7 @@ rpm() {
     *" gpg-pubkey "*) echo 4f50a6114cd5c6976a7f1179655a4b02f577861e ;;
     *" -qpl "*) echo /lib/modules/7.3.6-300.fc45.x86_64/extra/nvidia/nvidia.ko.xz ;;
     *" -qp "*"SHA256HEADER"*) sed -n 2p "${!#}" ;;
-    *" -q "*"SHA256HEADER"*) printf 'a%.0s' {1..64}; echo ;;
+    *" -q "*"SHA256HEADER"*) grep -qxF -- "${!#}" "$U/pkgs" || { echo "package ${!#} is not installed"; return 1; }; printf 'a%.0s' {1..64}; echo ;;
     *" -qp "*"NEVRA"*) f=${!#}; f=${f##*/}; echo "${f%.rpm}" ;;
     *" -qp "*"NAME"*) sed -n 2p "${!#}" ;;
     *" -qp "*) printf 620.85.02 ;;
@@ -2411,6 +2411,51 @@ expect "update: the service was on during it, and is off again" eval 'grep -qx "
 expect "update: the kernel and the swap are steps of their own" eval '[[ $(grep -oE "^@@PROGRESS[A-Z-]* [67] .*" <<<"$OUT" | paste -sd"|") == "@@PROGRESS 6 11 Installing the new kernel|@@PROGRESS 7 11 Replacing the old driver" ]]'
 expect "update: step 4 is the copy" grep -qx '@@PROGRESS 4 11 Saving a copy of your current driver' <<<"$OUT"
 expect "update: only one image downloaded" test "$(grep -c image "$U/fetched")" = 1
+
+# The same driver version for a new kernel (a real PC, 620.85.02 for 7.3.7 and 7.3.8): the module
+# package has the installed one's name and version. Like dnf5, "install" leaves those out.
+cat > "$T/same-version.sh" <<'EOF'
+source "$SN_T/common.sh"
+D="$SN_T/same"
+rpm() {   # a package file has its name and version, and its header's checksum
+  case "$*" in
+    *"-qp --qf %{NEVRA}"*) sed -n 1p "${!#}"; ;;
+    *"-qp --qf %{SHA256HEADER}"*) sed -n 2p "${!#}" ;;
+    *"-q --qf %{SHA256HEADER}"*) awk -v n="${!#}" '$1 == n { print $2; ok = 1 } END { exit !ok }' "$D/installed" ;;
+    *) return 1 ;;
+  esac
+}
+dnf() {
+  local a action="" n
+  for a in "$@"; do
+    case $a in --action=*) action=${a#*=}; continue ;; /*.rpm) ;; *) continue ;; esac
+    n=$(sed -n 1p "$a")
+    if grep -q "^$n " "$D/installed"; then
+      if [[ $action == reinstall && ! -e $D/leaves-out ]]; then printf 'Reinstall\t@commandline\t%s\nReplaced\t@System\t%s\n' "$n" "$n"; fi
+    elif [[ $action == install ]]; then printf 'Install\t@commandline\t%s\n' "$n"
+    else echo "not installed: $n" >&2; return 1; fi
+  done
+}
+fedora_release() { echo 45; }
+main() {
+  WORKDIR="$D"; KERNEL_FILES=(); KMOD_RPM="$D/kmod.rpm" NVRPMS=("$D/driver.rpm" "$D/new.rpm")
+  : > "$D/verified-kernel"; sha256sum "$D"/*.rpm > "$D/verified-image"
+  dnf_install_driver -y > "$SN_T/same-plan"; verify_local_packages "$SN_T/same-plan"
+}
+EOF
+same_version() {  # HEADER of the installed module package
+  rm -rf "${T:?}/same"; mkdir "$T/same"; h() { printf "$1%.0s" {1..64}; }
+  printf 'kmod-nvidia-3:620.85.02-2.fc45.x86_64\n%s\n' "$(h b)" > "$T/same/kmod.rpm"
+  printf 'nvidia-driver-3:620.85.02-1.fc45.x86_64\n%s\n' "$(h c)" > "$T/same/driver.rpm"
+  printf 'nvidia-extra-3:620.85.02-1.fc45.x86_64\n%s\n' "$(h d)" > "$T/same/new.rpm"
+  printf 'kmod-nvidia-3:620.85.02-2.fc45.x86_64 %s\nnvidia-driver-3:620.85.02-1.fc45.x86_64 %s\n' "$(h "$1")" "$(h c)" > "$T/same/installed"
+}
+same_version a; sn "$T/same-version.sh"
+expect "same driver version, other kernel: the module package is replaced, what's the same stays" test "$RC $(awk '{ print $1, $3 }' "$T/same-plan" | paste -sd'|')" = "0 Reinstall kmod-nvidia-3:620.85.02-2.fc45.x86_64|Replaced kmod-nvidia-3:620.85.02-2.fc45.x86_64|Install nvidia-extra-3:620.85.02-1.fc45.x86_64"
+same_version b; sn "$T/same-version.sh"
+expect "the module package is already this build: left alone" test "$RC $(cut -f3 "$T/same-plan")" = "0 nvidia-extra-3:620.85.02-1.fc45.x86_64"
+same_version a; touch "$T/same/leaves-out"; sn "$T/same-version.sh"
+expect "dnf would leave the module package out: stops before any change (exit 42)" eval '[[ $RC = 42 && $ERR == *"dnf would leave out: kmod-nvidia-3:620.85.02-2.fc45.x86_64. Nothing was changed."* ]]'
 
 # Every stage can fail, and the old driver is back.
 for why in kernel-fails no-kernel-image install-fails one-script-fails dracut-fails dracut-garbage; do

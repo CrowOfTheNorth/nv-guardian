@@ -1772,9 +1772,18 @@ negativo_cleanup() {
 # stays, so undoing it never has to bring one back (see trim_kernels).
 # RPM Fusion's packages (OLD_DRIVER) go in the same transaction: its module for
 # the same kernel has the same files as ours.
+# A new kernel often comes with the same driver version. Universal Blue's module package
+# then has the same name and version as the installed one, though it's for another kernel,
+# and dnf's install would skip it as "already installed". So those are reinstalled.
 OLD_DRIVER=() OLD_DEFAULT=""
 dnf_install_driver() {  # extra dnf options... (after negativo_prepare)
-  local neg_repo old=()
+  local neg_repo old=() f new=("${KERNEL_FILES[@]}") rebuilt=() actions=()
+  for f in "$KMOD_RPM" "${NVRPMS[@]}"; do
+    case $(installed_build "$f") in same) ;; other) rebuilt+=("$f") ;; *) new+=("$f") ;; esac
+  done
+  if (( ${#rebuilt[@]} )); then actions+=(--action=reinstall "${rebuilt[@]}"); fi
+  if (( ${#new[@]} )); then actions+=(--action=install "${new[@]}"); fi
+  (( ${#actions[@]} + ${#OLD_DRIVER[@]} )) || return 0   # an earlier update got this far
   # shellcheck disable=SC2059
   neg_repo=$(printf "$NEGATIVO_REPO_BASE" "$(fedora_release)")
   if (( ${#OLD_DRIVER[@]} )); then old=(--setopt=clean_requirements_on_remove=False --action=remove "${OLD_DRIVER[@]}"); fi
@@ -1783,7 +1792,16 @@ dnf_install_driver() {  # extra dnf options... (after negativo_prepare)
     --setopt="$NEGATIVO_REPO_ID.gpgcheck=1" \
     --setopt="$NEGATIVO_REPO_ID.gpgkey=file://$WORKDIR/negativo17.key" \
     --setopt="$NEGATIVO_REPO_ID.includepkgs=nvidia-driver-selinux" \
-    "$@" "${old[@]}" --action=install "${KERNEL_FILES[@]}" "$KMOD_RPM" "${NVRPMS[@]}"
+    "$@" "${old[@]}" "${actions[@]}"
+}
+
+# Is the package in FILE installed? "same": exactly this build, "other": another build with
+# the same name and version, "none": not this version.
+installed_build() {  # FILE
+  local n have
+  n=$(rpm -qp --qf '%{NEVRA}' "$1" 2>/dev/null) && [[ -n $n ]] || { echo none; return 0; }
+  have=$(rpm -q --qf '%{SHA256HEADER}\n' "$n" 2>/dev/null) || { echo none; return 0; }
+  if [[ $have =~ ^[0-9a-f]{64}$ && $have == "$(rpm -qp --qf '%{SHA256HEADER}' "$1" 2>/dev/null)" ]]; then echo same; else echo other; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1843,7 +1861,7 @@ early_updates_check() {
 # dnf doesn't check the signature of package files it's given by path ("skipped
 # OpenPGP checks for N packages from repository: @commandline"). So right
 # before it gets them: is each one still the file that was verified, and does
-# dnf plan to install only those?
+# dnf plan to install only those, and all that aren't installed yet?
 verify_local_packages() {  # PLAN
   local f files=("${KERNEL_FILES[@]}" "$KMOD_RPM" "${NVRPMS[@]}") sums="$WORKDIR/verified" other
   cat "$WORKDIR/verified-kernel" "$WORKDIR/verified-image" > "$sums"
@@ -1857,6 +1875,10 @@ verify_local_packages() {  # PLAN
   awk -F'\t' '$2 == "@commandline" { print $3 }' "$1" | LC_ALL=C sort > "$WORKDIR/want"
   other=$(LC_ALL=C comm -13 "$WORKDIR/have" "$WORKDIR/want")
   [[ -z $other ]] || die_code "$EX_UNVERIFIED" "dnf would install files that weren't verified: $(paste -sd' ' <<<"$other")"
+  other=$(for f in "${files[@]}"; do
+            if [[ $(installed_build "$f") != same ]]; then rpm -qp --qf '%{NEVRA}\n' "$f" 2>/dev/null; fi
+          done | sed 's/-0:/-/' | LC_ALL=C sort | LC_ALL=C comm -23 - "$WORKDIR/want")
+  [[ -z $other ]] || die_code "$EX_NOT_FETCHED" "dnf would leave out: $(paste -sd' ' <<<"$other"). Nothing was changed."
   log "All ${#files[@]} package files were verified by $PROG before dnf gets them"
   for f in "${KERNEL_FILES[@]}"; do info "${f##*/}: signed by Fedora"; done
   for f in "$KMOD_RPM" "${NVRPMS[@]}"; do info "${f##*/}: from the image signed by Universal Blue"; done
