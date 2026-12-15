@@ -158,7 +158,8 @@ changes all of it to Plasma's colors and back, without a restart.
 1. Open **NV Guardian** from the app menu. The sidebar shows a red
    **TEST MODE (no NVIDIA graphics card)** tag. If the window doesn't open on
    Setup, click **Setup**.
-2. **System check** should show a green "Everything looks good" and stay until
+2. **System check** should show a green "Everything looks good", with "Memory protection
+   (IOMMU) found. Setup turns it on with the startup settings", and stay until
    you click **Continue**. If you get firmware instructions instead, go back to
    step 3.
 3. Follow the steps: the overview, then the **startup settings** for

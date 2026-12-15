@@ -83,7 +83,9 @@ decisions at the end are listed by phase.
   1. Unsupported (Atomic Fedora, no NVIDIA card, pre-Turing card) or the
      driver status can't be read → explains why, nothing to do.
   2. Firmware settings off (Secure Boot, TPM, IOMMU) → what to change in the
-     BIOS/UEFI, **Check again**.
+     BIOS/UEFI, **Check again**. An Intel IOMMU that the firmware offers (ACPI's
+     DMAR table) but Fedora hasn't turned on yet isn't one of these: step 4 adds
+     `intel_iommu=on`. If it's still off after that restart, it is.
   3. "System check: Everything looks good" with what passed, until **Continue**;
      then "What will happen" (only when the driver is really being switched).
   4. Startup settings missing → **Apply**, then restart.

@@ -67,6 +67,7 @@ OS_RELEASE="$M/os-release"
 PROC_CMDLINE="$M/cmdline"
 TPM_VERSION_FILE="$M/tpm_version_major"
 IOMMU_DIR="$M/iommu"
+DMAR_TABLE="$M/DMAR"
 LOCKDOWN_FILE="$M/lockdown"
 LSM_FILE="$M/lsm"
 KEXEC_FILE="$M/kexec_load_disabled"
@@ -2907,6 +2908,24 @@ sn "$T/healthy.sh" check --json
 expect "ready machine: check exits 0" test "$RC" = 0
 expect "ready machine: overall pass" test "$(jqv .overall)" = pass
 expect "ready machine: every check passes" test "$(statuses)" = "secure_boot=pass,tpm=pass,iommu=pass,lockdown=pass,kexec=pass,bpf_lsm=pass,unsigned_modules=pass,module_signer=pass,foreign_mok=pass,akmod_installed=pass,gpu_blacklist=pass,kargs=pass,flatpak_runtime=pass"
+
+# The IOMMU: Fedora leaves Intel's off until intel_iommu=on is there, so the folder is empty.
+iommu_check() { sn "$T/healthy.sh" check --json; jqv '.checks[]|select(.id=="iommu")|.status + ": " + (.fix_hint // "")'; }
+IOMMU_FIRMWARE="fail: Enable SVM/IOMMU (AMD) or VT-d (Intel) in your firmware settings."
+rmdir "$M/iommu/dmar0"
+expect "no IOMMU at all: a firmware problem" test "$(iommu_check)" = "$IOMMU_FIRMWARE"
+printf '%s\n' "${FULL/ intel_iommu=on/}" > "$M/cmdline"
+expect "no IOMMU at all, before the kernel arguments: a firmware problem (AMD too)" test "$(iommu_check)" = "$IOMMU_FIRMWARE"
+: > "$M/DMAR"
+expect "Intel IOMMU not turned on yet: the kernel arguments fix it, not the firmware" test "$(iommu_check)" = "warn: sudo nv-guardian-cli kargs --apply, then restart"
+sn "$T/healthy.sh" check --json
+expect "... and the kernel arguments are what fails" test "$RC $(jqv '[.checks[]|select(.status=="fail")|.id]|join(",")')" = "30 kargs"
+printf '%s\n' "$FULL" > "$M/cmdline"
+expect "Intel IOMMU still off with intel_iommu=on: a firmware problem" test "$(iommu_check)" = "$IOMMU_FIRMWARE"
+mkdir "$M/iommu/dmar0"
+expect "Intel IOMMU on: passes" test "$(iommu_check)" = "pass: "
+rm "$M/DMAR"
+
 echo 8192 > "$M/tainted"
 sn "$T/healthy.sh" check --json
 expect "taint flag E: unsigned_modules fails" test "$(jqv '.checks[]|select(.id=="unsigned_modules")|.status')" = fail

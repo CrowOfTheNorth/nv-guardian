@@ -83,6 +83,7 @@ OS_RELEASE="/etc/os-release"
 PROC_CMDLINE="/proc/cmdline"
 TPM_VERSION_FILE="/sys/class/tpm/tpm0/tpm_version_major"
 IOMMU_DIR="/sys/class/iommu"
+DMAR_TABLE="/sys/firmware/acpi/tables/DMAR"   # there if the firmware offers an Intel IOMMU
 LOCKDOWN_FILE="/sys/kernel/security/lockdown"
 LSM_FILE="/sys/kernel/security/lsm"
 KEXEC_FILE="/proc/sys/kernel/kexec_load_disabled"
@@ -5002,6 +5003,10 @@ run_checks() {
   local iommu=("$IOMMU_DIR"/*)
   if (( ${#iommu[@]} )); then
     record iommu pass "IOMMU active"
+  elif [[ -e $DMAR_TABLE ]] && ! cmdline_has_arg "$(read_cmdline)" intel_iommu=on; then
+    # Fedora leaves an Intel IOMMU off until the kernel is told to use it, which is
+    # what "kargs --apply" does. The firmware setting is fine.
+    record iommu warn "Intel IOMMU found, but not turned on in Fedora yet" "sudo $PROG kargs --apply, then restart"
   else
     record iommu fail "IOMMU not active" "Enable SVM/IOMMU (AMD) or VT-d (Intel) in your firmware settings."
   fi

@@ -119,6 +119,8 @@ CHECKED_LINES = {
     "tpm": "TPM security chip found",
     "iommu": "Memory protection (IOMMU) is turned on",
 }
+# An Intel IOMMU that Fedora hasn't turned on yet; the startup settings do that.
+CHECKED_IOMMU_LATER = "Memory protection (IOMMU) found. Setup turns it on with the startup settings"
 
 INTRO_TITLE = "What will happen"
 # The driver being replaced, as it's called in INTRO_TEXT and INSTALL_TEXT.
@@ -622,6 +624,8 @@ class SetupAssistant(QObject):
         lines = [f"NVIDIA graphics card found: {html.escape(g.name)}"
                  for g in self.facts.system.nvidia_gpus if g.supported is not False]
         lines += [text for check, text in CHECKED_LINES.items() if check in passed]
+        if any(i.id == "iommu" and i.status == "warn" for i in self.facts.check.items):
+            lines.append(CHECKED_IOMMU_LATER)
         for line in lines:
             p.add_text(f'<span style="color:{green}">✔</span> {line}')
         p.add_button("later", "Not now", self._close)

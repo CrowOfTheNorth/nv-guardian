@@ -35,7 +35,7 @@ from nv_guardian.setup_stage import (
     SetupFacts,
     derive_stage,
 )
-from nv_guardian.ui.setup_assistant import PAGE_OLD_TOOL
+from nv_guardian.ui.setup_assistant import CHECKED_IOMMU_LATER, PAGE_CHECKED, PAGE_OLD_TOOL
 
 RTX_5080 = ("01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GB203 "
             "[GeForce RTX 5080] [10de:2c02] (rev a1)")
@@ -164,6 +164,26 @@ def test_firmware_problems_come_with_fixes():
     r = derive_stage(facts_from("setup-firmware"))
     assert len(r.problems) == len(r.fixes) == 2
     assert "Secure Boot" in r.fixes[0] and "IOMMU" in r.fixes[1]
+
+
+def iommu_is(checks: list, status: str):
+    for c in checks:
+        if c["id"] == "iommu":
+            c["status"] = status
+
+
+def test_an_intel_iommu_that_is_still_off_goes_on_to_the_startup_settings():
+    """Fedora leaves it off until Setup adds intel_iommu=on, so the firmware isn't the problem."""
+    f = facts_from("setup-fresh")
+    d = json.loads((FIXTURES / "setup-fresh" / "check.json").read_text())
+    iommu_is(d["checks"], "warn")
+    f.check = CheckResult.from_dict(d)
+    assert derive_stage(f).stage == STAGE_KARGS
+    # The restart didn't turn it on either: now it is the firmware.
+    f = fresh_state("after-reboot-1")
+    next(i for i in f.check.items if i.id == "iommu").status = "fail"
+    r = derive_stage(f)
+    assert r.stage == STAGE_FIRMWARE and "VT-d" in r.fixes[0]
 
 
 def test_other_failures():
@@ -530,6 +550,18 @@ def test_update_without_its_kernel_is_never_offered():
     assert AvailableInfo.from_dict(d).has_update
     assert AvailableInfo.from_dict({**d, "kernel_available": True}).has_update
     assert not AvailableInfo.from_dict({**d, "kernel_available": False}).has_update
+
+
+def test_system_check_names_an_intel_iommu_that_is_still_off(qapp, setup_env):
+    ctl, _, d = setup_env("setup-fresh")
+    check = json.loads((d / "check.json").read_text())
+    iommu_is(check["checks"], "warn")
+    (d / "check.json").write_text(json.dumps(check))
+    a = open_at(qapp, ctl, PAGE_CHECKED)
+    labels = " ".join(w.text() for w in a.page.findChildren(type(a.page.title_label)))
+    assert CHECKED_IOMMU_LATER in labels and "(IOMMU) is turned on" not in labels
+    click(qapp, a, "continue")
+    assert wait_until(qapp, lambda: a.page_name not in (PAGE_CHECKED, STAGE_FIRMWARE))
 
 
 def test_firmware_and_unsupported_pages(qapp, setup_env):
