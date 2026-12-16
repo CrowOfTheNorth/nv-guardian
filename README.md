@@ -5,7 +5,7 @@
 NV Guardian is a tray app for Fedora KDE. It installs an NVIDIA driver that anti-cheat games
 such as Fortnite accept, and keeps it up to date, with Secure Boot on.
 
-**Version 1.1.1**
+**Version 1.1.2**
 
 ## What it does
 

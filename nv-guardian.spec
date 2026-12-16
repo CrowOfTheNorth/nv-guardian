@@ -9,7 +9,7 @@
 %global metainfo_id io.github.CrowOfTheNorth.NVGuardian
 
 Name:           nv-guardian
-Version:        1.1.1
+Version:        1.1.2
 Release:        1%{?dist}
 Summary:        Keep the signed NVIDIA driver up to date for anti-cheat games
 License:        GPL-3.0-or-later
@@ -202,6 +202,10 @@ fi
 %{_presetdir}/80-nv-guardian.preset
 
 %changelog
+* Tue Dec 15 2026 CrowOfTheNorth - 1.1.2-1
+- Fixed: on many Intel computers, Setup asked for a BIOS setting (IOMMU) that was
+  already on, and didn't go on. Fedora leaves it off; Setup now turns it on.
+
 * Tue Dec 08 2026 CrowOfTheNorth - 1.1.1-1
 - Fixed: an update to a new kernel with the same driver version failed and was
   undone. dnf took the driver module for the new kernel for the installed one.
