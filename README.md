@@ -40,6 +40,7 @@ accepted. NV Guardian brings that driver to regular Fedora:
 
 - **Graphics card:** GeForce GTX 16 series, RTX 20 series or newer. Older cards aren't supported.
 - **System:** Fedora 45 KDE on a 64-bit Intel or AMD PC. Not for Atomic editions such as Kinoite.
+  **Fedora 44 users:** upgrade to Fedora 45 first.
 - **BIOS/UEFI settings:** Secure Boot, TPM 2.0 and IOMMU turned on. Setup checks them and tells
   you what to change.
 
