@@ -45,12 +45,22 @@ accepted. NV Guardian brings that driver to regular Fedora:
 
 ## Install
 
-Open a terminal and run:
+Open a terminal. First install all Fedora updates and restart:
+
+```bash
+sudo dnf upgrade --refresh
+sudo systemctl reboot
+```
+
+Then install NV Guardian:
 
 ```bash
 sudo dnf copr enable thecrow/nv-guardian
 sudo dnf install nv-guardian
 ```
+
+Don't skip the updates and the restart. On a Fedora that isn't up to date, installing NV Guardian
+can also update the desktop while you're using it, and it may stop responding.
 
 Then open **NV Guardian** from your app menu and follow the setup. Installing the package
 doesn't change your driver; that only happens in setup, after you agree.
