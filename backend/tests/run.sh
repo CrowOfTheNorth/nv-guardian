@@ -2297,13 +2297,31 @@ expect "... and nothing is recorded as replaced" test ! -e "$T/state/replaced-dr
 rm "$U/install-fails"; echo akmod-nvidia > "$U/old-driver"; update
 expect "RPM Fusion's driver replaced: recorded" test "$RC:$(cat "$T/state/replaced-driver")" = 20:rpmfusion
 
+# Makes the last time a run was alive older: "backdate_alive '1 hour ago'". A run that was
+# killed leaves its undo_keep_alive loop behind for a moment, and one last touch from that
+# would make it new again. So wait until none of its processes is left.
+backdate_alive() {
+  local f a left=1 _
+  for _ in {1..300}; do
+    left=0
+    for f in /proc/[0-9]*/cmdline; do
+      a=""; { IFS= read -r -d '' a < "$f"; } 2>/dev/null || true
+      if [[ $a == "$T/realbin/bash" ]]; then left=1; break; fi
+    done
+    (( left )) || break
+    sleep 0.1
+  done
+  (( ! left )) || echo "a killed run's processes are still there" >&2
+  touch -d "$1" "$T/state/undo/alive"
+}
+
 # Cut off in the middle.
 cut_off() { new_machine; offer koji fedora; touch "$U/killed"; update 2>/dev/null; rm -rf "${T:?}"/tmp/nv-guardian.* "$U/killed"; touch "$U/resolve-fails"; }
 cut_off
 expect "cut off: nouveau is off and the record is there" test -e "$M/usr-modprobe.d/nvidia.conf" -a -e "$T/state/undo/alive"
 update
 expect "cut off, next update: arguments, grubenv and the rest exactly as before" eval '[[ $RC = 42 ]] && as_before'
-cut_off; touch -d '1 hour ago' "$T/state/undo/alive"   # hours later, after a restart:
+cut_off; backdate_alive '1 hour ago'   # hours later, after a restart:
 find "$M/boot" "$T/grub" "$T/kernel_cmdline" -type f -exec touch -d '1 hour ago' {} +
 sed -i 's/^boot_success=.*/boot_success=0/' "$M/boot/grub2/grubenv"
 echo "options ro rd.driver.blacklist=nouveau,nova-core my.arg=1 added.later=1" > "$M/boot/loader/entries/id-7.2.11-300.fc45.x86_64.conf"
@@ -2508,10 +2526,10 @@ expect "status says so too" test "$(jqv .recovery.result)" = nouveau
 rm "${U:?}/dracut-fails" "${U:?}/no-net"; touch "$U/old-image" "$U/resolve-fails"; update
 expect "next update, online: the old driver and every block are back first, exactly" eval '[[ $RC = 42 ]] && all_back && grep -qx RESULT=restored "$T/state/recovery"'
 blocked_machine; touch "$U/dracut-fails" "$U/no-net"; sn "$T/up-damage.sh" update --yes --progress
-touch -d '3 hours ago' "$T/state/undo/alive"; rm "${U:?}/dracut-fails" "${U:?}/no-net"; touch "$U/old-image" "$U/resolve-fails"; update
+backdate_alive '3 hours ago'; rm "${U:?}/dracut-fails" "${U:?}/no-net"; touch "$U/old-image" "$U/resolve-fails"; update
 expect "the same hours later: our own changes aren't taken for somebody else's" eval '[[ $RC = 42 ]] && all_back'
 blocked_machine; touch "$U/dracut-fails" "$U/no-net"; sn "$T/up-damage.sh" update --yes --progress
-touch -d '3 hours ago' "$T/state/undo/alive"; echo "# mine" >> "$M/etc-modprobe.d/guide.conf"; rm "${U:?}/dracut-fails" "${U:?}/no-net"; touch "$U/old-image" "$U/resolve-fails"; update
+backdate_alive '3 hours ago'; echo "# mine" >> "$M/etc-modprobe.d/guide.conf"; rm "${U:?}/dracut-fails" "${U:?}/no-net"; touch "$U/old-image" "$U/resolve-fails"; update
 expect "a file the user changed since keeps the change, and blocks again" eval '[[ $RC = 42 ]] && grep -qx "# mine" "$M/etc-modprobe.d/guide.conf" && grep -qx "options nouveau modeset=0" "$M/etc-modprobe.d/guide.conf"'
 # Still offline the next time, and then an install that fails as well.
 blocked_machine; touch "$U/dracut-fails" "$U/no-net"; sn "$T/up-damage.sh" update --yes --progress; touch "$U/offline" "$U/offline-fedora"; update
